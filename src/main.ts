@@ -33,6 +33,7 @@ if (import.meta.env.DEV) {
   const shot = /[#&]shot=([\w.-]+)/.exec(window.location.hash);
   if (shot) {
     const name = shot[1];
+    const shotDelay = parseInt(/[#&]shotdelay=(\d+)/.exec(window.location.hash)?.[1] ?? '1200', 10);
     const begin = performance.now();
     const waitReady = (): void => {
       const done = byId('loading').classList.contains('done');
@@ -51,7 +52,9 @@ if (import.meta.env.DEV) {
             /* 存图服务未起时静默（页面本身仍可人看） */
           });
         });
-      }, 1200);
+        // QA `#shotdelay=<ms>`：默认 1200（加载屏放行后稳定即拍）；动态工况（飞坡/压路缘）
+        // 可调大，让车进入行驶态后再拍。注意倒计时 3s，车 GO 后按 autopilot 加速。
+      }, shotDelay);
     };
     window.setTimeout(waitReady, 250);
   }

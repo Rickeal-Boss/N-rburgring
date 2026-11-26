@@ -42,7 +42,7 @@ function wrapAngle(a: number): number {
  * @param out 待写的 DriveInput
  * @param cruiseKmh 直道巡航目标（验收口径 55~65，默认 60）
  */
-export function autopilotInput(state: DriveState, out: DriveInput, cruiseKmh = 60): void {
+export function autopilotInput(state: DriveState, out: DriveInput, cruiseKmh = 60, offLat = 0): void {
   const track = getTrack();
   const v = state.speed;
   const av = Math.abs(v);
@@ -50,9 +50,13 @@ export function autopilotInput(state: DriveState, out: DriveInput, cruiseKmh = 6
   const look = clamp(8 + av * 0.9, 8, 45);
 
   // ── 转向：纯追踪（车 → 前视点 的几何曲率）─────────────────────────
-  const target = track.at(state.s + look);
-  const dx = target.center.x - state.x;
-  const dz = target.center.z - state.z;
+  // QA `#offlat=<m>`：把目标点沿 track.right 横向偏移（压路缘/草地极端工况测试），
+  // 默认 0 = 沿中心线，生产零开销。
+  const f = track.at(state.s + look);
+  const tx = f.center.x + f.right.x * offLat;
+  const tz = f.center.z + f.right.z * offLat;
+  const dx = tx - state.x;
+  const dz = tz - state.z;
   const ld = Math.max(5, Math.hypot(dx, dz));
   const alpha = wrapAngle(Math.atan2(dx, dz) - state.heading);
   const delta = Math.atan((2 * Math.sin(alpha) * DRIVE_MODEL.wheelbaseM) / ld);

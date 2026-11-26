@@ -2337,11 +2337,13 @@ export async function loadExternalShell(
       // R143-F1 玻璃白点火点：超光滑暗玻璃（rough 0.06 + clearcoat 1/0.05 + env 1.6）镜面
       // 反射程序化天空/env 产生离散 2-4px 近纯白 fireflies。抬高 roughness 到 0.22、清漆层
       // 降到 0.5/0.15、env 降到 1.0 ⇒ 反射展宽 + 减强度，治白点但保湿润反光观感不过度衰减。
-      roughness: 0.22,
+      // V42 真机目检（侧视/座舱视角）：F1 值下侧窗仍见离散白点 fireflies 未除净 ⇒ 再抬
+      // roughness 0.4、env 0.6、清漆 0.4/0.22（反射再展宽减强度，读作微磨砂安全玻璃）。
+      roughness: 0.4,
       metalness: 0,
-      envMapIntensity: 1.0,
-      clearcoat: 0.5,
-      clearcoatRoughness: 0.15,
+      envMapIntensity: 0.6,
+      clearcoat: 0.4,
+      clearcoatRoughness: 0.22,
       side: THREE.DoubleSide,
       depthWrite: false
     });
@@ -2377,8 +2379,8 @@ export async function loadExternalShell(
     // 暗面板）未被触及 ⇒ 天窗白点 328→328 未减。该材质**不来自 glass.glb**（glass.glb 全部
     // mesh 已被上方 glassMat 覆盖，若天窗在其内 F1 早已生效），而是 body.glb 内独立 mesh
     // （comp='sunroof-glass'）的 GLB 直出材质 —— 故这里对 body 场景内 sculptMaterial.id==='glass'
-    // 的材质应用与 F1 玻璃同值反射抑制（roughness 0.22 / clearcoat 0.5 / clearcoatRoughness 0.15 /
-    // envMapIntensity 1.0），展宽反射 + 减强度，治天窗白点。
+    // 的材质应用与 F1 玻璃同值反射抑制（roughness 0.4 / clearcoat 0.4 / clearcoatRoughness 0.22 /
+    // envMapIntensity 0.6，V42 与 glassMat 同步再抬），展宽反射 + 减强度，治天窗白点。
     bodyGltf.scene.traverse((o) => {
       const mesh = o as THREE.Mesh;
       if (!mesh.isMesh) return;
@@ -2386,10 +2388,10 @@ export async function loadExternalShell(
         | (THREE.MeshPhysicalMaterial & { userData?: { sculptMaterial?: { id?: string } } })
         | undefined;
       if (!m || m.userData?.sculptMaterial?.id !== 'glass') return;
-      m.roughness = 0.22;
-      m.clearcoat = 0.5;
-      m.clearcoatRoughness = 0.15;
-      m.envMapIntensity = 1.0;
+      m.roughness = 0.4;
+      m.clearcoat = 0.4;
+      m.clearcoatRoughness = 0.22;
+      m.envMapIntensity = 0.6;
       m.needsUpdate = true;
     });
     // ── R155 撤线：车顶板 paint-upper 局部化改在 createV800Model 落地 ─────────────

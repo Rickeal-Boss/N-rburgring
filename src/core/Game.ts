@@ -160,6 +160,8 @@ export class Game {
   private readonly topCam = /[#&]topcam=([\d.]+),([\d.]+)/.exec(window.location.hash);
   /** QA：`#s=<米>` 直接把车放到指定弧长（截图/分段目检用） */
   private readonly teleportS = /[#&]s=([\d.]+)/.exec(window.location.hash)?.[1];
+  /** QA：`#offlat=<米>` 自动驾驶目标横向偏移（压路缘/草地极端工况测试，默认 0 中心线） */
+  private readonly offLat = parseFloat(/[#&]offlat=([-\d.]+)/.exec(window.location.hash)?.[1] ?? '0');
 
   private readonly onResize = (): void => this.resize();
   private readonly onOrientation = (): void => {
@@ -449,7 +451,7 @@ export class Game {
     this.prevZ = st.z;
     this.prevHeading = st.heading;
 
-    if (this.autoDrive) autopilotInput(st, this.input);
+    if (this.autoDrive) autopilotInput(st, this.input, 60, this.offLat);
     this.drive.step(step, this.input);
 
     const ev = this.lap.step(this.drive.state.s, this.drive.state.speed, step * 1000);
