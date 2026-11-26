@@ -150,3 +150,52 @@ export function roadTexture(anisotropy: number): THREE.CanvasTexture {
   tex.anisotropy = anisotropy;
   return tex;
 }
+
+/**
+ * Karussell 混凝土坡面贴图（V43，AC 式拟真）：
+ * 真实纽北 Karussell 是 **30° 内坡浅灰混凝土**（区别于沥青），板缝横向（垂直行车方向）
+ * 每 3-4m 一道。本贴图读作浅灰混凝土骨料 + 横向板缝/judder 横槽。
+ *
+ * 尺度：256×256。横 = 路宽 14m；纵 = 8m/tile（带网格 v=s/8），bake 2 条横向板缝
+ * （v=0 与 v=0.5 ⇒ 4m 一道，RepeatWrapping 无缝）。零新增 mesh/DC（随混凝土带 +1 小纹理）。
+ */
+export function karussellConcreteTexture(anisotropy: number): THREE.CanvasTexture {
+  const size = 256;
+  const [canvas, ctx] = makeCanvas(size, size);
+  // 浅灰混凝土基色（亮于沥青，读作混凝土 vs 沥青）
+  ctx.fillStyle = '#b6b5b1';
+  ctx.fillRect(0, 0, size, size);
+  // 混凝土骨料噪点（细密灰粒，低 alpha）
+  paintNoise(ctx, size, size, 9000, 0.12);
+  // 纵向（沿行车）轻微明度 patch —— 混凝土浇筑/风化差异
+  const rng = makeLcg(0x3c0ffee);
+  for (let i = 0; i < 8; i++) {
+    const shade = Math.floor(166 + rng() * 26);
+    ctx.fillStyle = `rgba(${shade},${shade - 2},${shade - 6},${(0.10 + rng() * 0.12).toFixed(3)})`;
+    ctx.fillRect(rng() * size, 0, 12 + rng() * 30, size);
+  }
+  // 横向板缝（judder/板接缝）：v=s/8、4m 一道 ⇒ v=0（顶部，wrap 到 v=1）与 v=0.5 各一
+  // 细深灰线，读作混凝土板间缝；线略抖动（非绝对直线，读作手工浇筑）
+  const joint = (y: number): void => {
+    ctx.strokeStyle = 'rgba(70,68,64,0.55)';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.lineTo(size, y);
+    ctx.stroke();
+    // 缝旁 1px 浅色高光（读作板缘磨损）
+    ctx.strokeStyle = 'rgba(210,209,205,0.35)';
+    ctx.lineWidth = 0.8;
+    ctx.beginPath();
+    ctx.moveTo(0, y + 2.4);
+    ctx.lineTo(size, y + 2.4);
+    ctx.stroke();
+  };
+  joint(1.5);
+  joint(size / 2 + 1.5);
+  const tex = canvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = anisotropy;
+  return tex;
+}

@@ -16,12 +16,12 @@
  * 立柱不投影（castShadow=false），远景不参与阴影 pass；路面只 receiveShadow。
  */
 import * as THREE from 'three';
-import { getTrack, getCurrentMode, selectApexes } from '../track/nordschleife';
+import { getTrack, getCurrentMode, selectApexes, KARUSSELL_S } from '../track/nordschleife';
 import { KERB_LIP } from '../track/surface';
 import { mergeSafe } from '../util/geo';
 import { makeLcg } from '../util/math';
 import { canvasTexture, makeCanvas, textTexture } from '../util/canvasTex';
-import { createSoilTexture, roadTexture } from './scene/roadTexture';
+import { createSoilTexture, roadTexture, karussellConcreteTexture } from './scene/roadTexture';
 import { terrainPoint } from './Landscape';
 
 /** 路缘石板白（R27_PALETTE.stoneWhite：旧仓 castle 石材族同色） */
@@ -339,6 +339,58 @@ function strip(x0: number, y0: number, x1: number, y1: number, u0 = 0, u1 = 1): 
     { x: x0, y: y0, u: u0 },
     { x: x1, y: y1, u: u1 }
   ];
+}
+
+/**
+ * 弧长区间 ribbon（V43，Karussell 混凝土带用）：只沿 s∈[s0,s1] 放样，非闭合。
+ * 与 buildRibbon 同口径（`f.center + f.right·x + f.up·y` 沿 bank 面），v 从 s0 起算
+ * （v = Δs/vScale），供独立混凝土带等**局部**贴条使用（buildRibbon 恒闭合全环）。
+ */
+function buildRangeRibbon(
+  s0: number,
+  s1: number,
+  columns: readonly Column[],
+  step: number,
+  vScale: number
+): THREE.BufferGeometry {
+  const track = getTrack();
+  const n = Math.max(2, Math.round((s1 - s0) / step));
+  const stepA = (s1 - s0) / n;
+  const rings = n + 1;
+  const cols = columns.length;
+  const pos = new Float32Array(rings * cols * 3);
+  const uv = new Float32Array(rings * cols * 2);
+  const index: number[] = [];
+  for (let i = 0; i < rings; i++) {
+    const s = s0 + i * stepA;
+    const f = track.at(s);
+    for (let c = 0; c < cols; c++) {
+      const col = columns[c];
+      const o = (i * cols + c) * 3;
+      pos[o] = f.center.x + f.right.x * col.x + f.up.x * col.y;
+      pos[o + 1] = f.center.y + f.right.y * col.x + f.up.y * col.y;
+      pos[o + 2] = f.center.z + f.right.z * col.x + f.up.z * col.y;
+      const t = (i * cols + c) * 2;
+      uv[t] = col.u;
+      uv[t + 1] = (i * stepA) / vScale;
+    }
+  }
+  for (let i = 0; i < n; i++) {
+    for (let c = 0; c < cols - 1; c++) {
+      const l0 = i * cols + c;
+      const l1 = (i + 1) * cols + c;
+      const r0 = l0 + 1;
+      const r1 = l1 + 1;
+      index.push(l0, l1, r0, r0, l1, r1);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  geo.setIndex(index);
+  geo.computeVertexNormals();
+  geo.computeBoundingSphere();
+  return geo;
 }
 
 /**
@@ -701,6 +753,44 @@ export class Track {
     road.name = 'road-surface';
     road.receiveShadow = true;
     this.group.add(road);
+
+    /* ── Karussell 混凝土坡面带（V43，AC 式拟真）────────────────────────
+     * 真实纽北 Karussell 是 30° 内坡**浅灰混凝土**（板缝横向每 3-4m），区别于沥青。
+     * 在 Karussell 满坡段（s∈[20600,20750]，core 20645-20705 满 30° + 两端 50m blend）
+     * 叠一条独立混凝土带（buildRangeRibbon，+0.015m 抬升 + polygonOffset 防 z-fight），
+     * 读作「碗底是混凝土、其余沥青」。+1 DC / +1 小纹理 / ~150 tri，P0 可忽略。
+     * ⚠ 用 KARUSSELL_S 权威值（几何 20675），勿用 cornerData km 标签（15300）。 */
+    {
+      const concTex = karussellConcreteTexture(anisotropy);
+      this.textures.push(concTex);
+      const concMat = new THREE.MeshStandardMaterial({
+        map: concTex,
+        roughness: 0.82,
+        metalness: 0.0,
+        envMapIntensity: 0.2,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1
+      });
+      this.materials.push(concMat);
+      const KARR_S0 = KARUSSELL_S - 75;
+      const KARR_S1 = KARUSSELL_S + 75;
+      const concGeo = buildRangeRibbon(
+        KARR_S0,
+        KARR_S1,
+        [
+          { x: -7, y: 0.015, u: 0 },
+          { x: 7, y: 0.015, u: 1 }
+        ],
+        4,
+        8
+      );
+      this.geometries.push(concGeo);
+      const conc = new THREE.Mesh(concGeo, concMat);
+      conc.name = 'karussell-concrete';
+      conc.receiveShadow = true;
+      this.group.add(conc);
+    }
 
     /* ── 白石路缘（|x| ∈ [7, 8.4]，真实凸起石条 KERB_LIP=0.10）────────────
      * V2 红白交替贴图（色已烘焙进 kerbTexture，材质色纯白）。
