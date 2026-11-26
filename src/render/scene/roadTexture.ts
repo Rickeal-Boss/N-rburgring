@@ -46,52 +46,32 @@ export function createSoilTexture(): THREE.CanvasTexture {
 }
 
 /**
- * 石板铺装贴图（R27 三带 + R28 加强拼缝，逐字沿用旧仓 Road.ts）。
+ * 沥青路面贴图（V41 拟真化：石板铺装 → 连续沥青赛道路面）。
  *
- * 三带：横向三等分 —— 中央 0.333W 车行带 `#413f3d`，两侧各 0.333W 边带 `#bdb3a4`。
- * 尺度：1024px = 路宽 14m ⇒ 73.1px/m；纵向 880px = 一个 repeat 周期，由调用方
- * `v = s/12`（12m）定为 73.3px/m。两向密度一致 ⇒ 2.4m 条石 ≈ 176px 正方形。
- * 干石材哑光：roughness 0.9 均匀、不用 roughnessMap（铁律 34：水平面镜反射教训）。
+ * 背景：旧仓迁移的「石板大道」铺装（三带浅边 + 2.4m 条石灰缝）读作**石板拼块**，
+ * 非真实赛道（纽北是连续沥青）。本波按 AC 风格改为**连续沥青**：近均匀深灰基色、
+ * 中央车行带略深（磨损/橡胶沉积），无石板灰缝/条石明暗网格；保留 V3 裂缝/修补
+ * （真实沥青老化特征）与 bakeRoadMarkings 的中线/边线/轮迹磨损（叠加层不动）。
+ *
+ * 尺度：1024px = 路宽 14m ⇒ 73.1px/m；纵向 880px = 12m repeat（`v = s/12`）。
+ * 沥青哑光：roughness 0.9 均匀、不用 roughnessMap（铁律 34：水平面镜反射教训）。
  */
 export function roadTexture(anisotropy: number): THREE.CanvasTexture {
   const size = 1024;
   const height = 880;
   const [canvas, ctx] = makeCanvas(size, height);
-  // 三带底色：两侧浅边带先铺满，中央深车行带压上（V §7.2）
-  const band = Math.round(size / 3);
-  ctx.fillStyle = '#bdb3a4';
+  // 沥青基色：近均匀深灰（中央车行带略深 ≈ 磨损/走线橡胶沉积，读作旧沥青）
+  ctx.fillStyle = '#413e3b';
   ctx.fillRect(0, 0, size, height);
-  ctx.fillStyle = '#413f3d';
+  // 中央车行带（中间 1/3）压深一档，边缘略浅 —— 读作中央走线区旧化 vs 路缘新沥青
+  const band = Math.round(size / 3);
+  ctx.fillStyle = '#3a3734';
   ctx.fillRect(band, 0, size - 2 * band, height);
-  paintNoise(ctx, size, height, 60000, 0.22);
+  // 沥青骨料噪点（低 alpha 灰粒，细密度 —— 读作沥青表面颗粒感）
+  paintNoise(ctx, size, height, 90000, 0.10);
 
+  // 横向 px/m（V3 裂缝/补丁按米→px 换算；与 bakeRoadMarkings 的 pxM 同口径）
   const pxPerM = size / TRACK.roadWidth;
-  const tile = pxPerM * 2.4; // 2.4m 条石
-  const random = makeLcg(4471);
-
-  // 逐块条石的明暗抖动（±11%，低于白石的 ±13% —— 铺装细节对比 4.7 更弱）
-  for (let y = 0; y < height; y += tile) {
-    for (let x = -tile; x < size + tile; x += tile) {
-      const g = Math.floor(-14 + random() * 28);
-      ctx.fillStyle = `rgba(${128 + g},${128 + g},${128 + g},0.2)`;
-      ctx.fillRect(x, y, tile, tile);
-    }
-  }
-  // 灰缝：错缝砌（每行错半块）——G10 加强：更宽更深的缝，石块分割线要读得出来
-  ctx.lineWidth = 4.5;
-  ctx.strokeStyle = 'rgba(18,17,16,0.72)';
-  for (let row = 0, y = 0; y <= height; y += tile, row += 1) {
-    ctx.beginPath();
-    ctx.moveTo(0, y);
-    ctx.lineTo(size, y);
-    ctx.stroke();
-    for (let x = (row % 2 ? tile / 2 : 0) - tile; x < size + tile; x += tile) {
-      ctx.beginPath();
-      ctx.moveTo(x, y);
-      ctx.lineTo(x, y + tile);
-      ctx.stroke();
-    }
-  }
 
   /* ── V3 沥青磨损/裂缝/修补（加法层，不动上面任何既有数值）─────────────
    * 只在既有画布上叠绘，零新增 mesh/材质/DC（贴图烘焙）。
