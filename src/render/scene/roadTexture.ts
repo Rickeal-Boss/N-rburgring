@@ -175,20 +175,21 @@ export function karussellConcreteTexture(anisotropy: number): THREE.CanvasTextur
     ctx.fillRect(rng() * size, 0, 12 + rng() * 30, size);
   }
   // 横向板缝（judder/板接缝）：v=s/8、4m 一道 ⇒ v=0（顶部，wrap 到 v=1）与 v=0.5 各一
-  // 细深灰线，读作混凝土板间缝；线略抖动（非绝对直线，读作手工浇筑）
+  // 深灰线，读作混凝土板间缝（V45 加浓：rgba(70,68,64,0.55)→rgba(56,54,50,0.80)、宽 1.6→2.2，
+  // 使板缝在近距/中距读得出 AC 式横槽；线略抖动（非绝对直线，读作手工浇筑））
   const joint = (y: number): void => {
-    ctx.strokeStyle = 'rgba(70,68,64,0.55)';
-    ctx.lineWidth = 1.6;
+    ctx.strokeStyle = 'rgba(56,54,50,0.80)';
+    ctx.lineWidth = 2.2;
     ctx.beginPath();
     ctx.moveTo(0, y);
     ctx.lineTo(size, y);
     ctx.stroke();
     // 缝旁 1px 浅色高光（读作板缘磨损）
-    ctx.strokeStyle = 'rgba(210,209,205,0.35)';
-    ctx.lineWidth = 0.8;
+    ctx.strokeStyle = 'rgba(212,211,207,0.42)';
+    ctx.lineWidth = 0.9;
     ctx.beginPath();
-    ctx.moveTo(0, y + 2.4);
-    ctx.lineTo(size, y + 2.4);
+    ctx.moveTo(0, y + 2.8);
+    ctx.lineTo(size, y + 2.8);
     ctx.stroke();
   };
   joint(1.5);

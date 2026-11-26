@@ -366,14 +366,17 @@ export class Nordschleife {
     }
 
     // Karussell：北环最急 RIGHT 弯（s≈20675，曲率峰 0.032 → 半径≈31m，单一方向）
-    // 注入 30° 混凝土内坡（AC 式 Karussell 机制：车"掉入"陡坡、g·sin(bank) 提供侧向支撑、
-    // surfaceHeight 经 right.y·lateral 天然读出"碗"面）。方向=现有 RIGHT 弯内倾（bank 正=右低）。
-    // 核心 s∈[20645,20705] 满 30°，两端 50m smoothstep 起落。结构性注入（平滑后叠加，不被防海豚跳抹平）。
+    // 注入 17° 混凝土内坡（V44：30°→14°注入，因真实 Karussell 坡约 17°±1°——研究多源
+    // 证实中文"30°"系误传；base bank ~3° 使峰值 ≈17°。方向（LEFT 发卡）与 180° 转角
+    // 修正留 V45 专项，此处只改坡度量值）。AC 式 Karussell 机制：车"掉入"陡坡、
+    // g·sin(bank) 提供侧向支撑、surfaceHeight 经 right.y·lateral 天然读出"碗"面。
+    // 方向=现有 RIGHT 弯内倾（bank 正=右低）。
+    // 核心 s∈[20645,20705] 满坡，两端 50m smoothstep 起落。结构性注入（平滑后叠加，不被防海豚跳抹平）。
     const KARR = {
       center: KARUSSELL_S,
       halfCore: 30,
       halfBlend: 50,
-      bank: (30 * Math.PI) / 180,
+      bank: (14 * Math.PI) / 180,
       dir: +1 // RIGHT 弯 → +1（右低，与 rawBank sign 一致）
     };
     const karussellBank = (s: number): number => {
