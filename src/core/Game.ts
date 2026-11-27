@@ -180,6 +180,11 @@ export class Game {
     // QA `#track=<mode>`：在场景组件构建前设好激活模式（getTrack() 自此返回对应赛道）
     this.mode = this.trackHash ?? 'nordschleife';
     setTrackMode(this.mode);
+    // ⚠ V50 修：`private readonly drive = new Drive()` 是**字段初始化器**，早于本构造体运行 ⇒
+    //   构造时 getTrack() 仍返回默认北环，resetToStart() 把车放到**北环**起点；若 `#track=suedschleife`
+    //   南环菜单背景会把车显示在错位（北环起点世界坐标落在南环场景的地台/草地处）。
+    //   此处 setTrackMode 之后**重放**到正确赛道起点（startRun 还会再 resetToStart，冗余无害）。
+    this.drive.resetToStart();
     // Hud 是字段初始化器（早于本构造体、按默认北环建图）⇒ 按实际模式重算小地图/标签
     this.hud.setTrack(this.mode);
     this.renderer = createRenderer(container, quality);
