@@ -429,12 +429,13 @@ function bakeRoadMarkings(tex: THREE.CanvasTexture): void {
   }
 
   // 中央行车带轮迹磨损：两道低 alpha 暗纹（中心到边缘渐变，不形成硬黑条）
+  // V47 加浓：0.09→0.13（研究"赛车线黑胶带"；读得出橡胶沉积，仍渐变不硬黑条）
   for (const side of [-1, 1]) {
     const wx = xToPx(side * 1.2);
     const ww = 0.34 * pxM;
     const grad = ctx.createLinearGradient(wx - ww / 2, 0, wx + ww / 2, 0);
     grad.addColorStop(0, 'rgba(0,0,0,0)');
-    grad.addColorStop(0.5, 'rgba(22,20,17,0.09)');
+    grad.addColorStop(0.5, 'rgba(22,20,17,0.13)');
     grad.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.fillStyle = grad;
     ctx.fillRect(wx - ww / 2, 0, ww, H);
