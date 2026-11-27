@@ -22,6 +22,10 @@ import { nextCornerAt } from '../track/cornerData';
 import { clamp, damp } from '../util/math';
 import { FREE_BODY_IMPACT_OSC } from '../config/freeBodyFeel';
 
+/** V52：轮距半宽 m（manifest.hubs world |x| 实测 0.850/0.870/0.865/0.888，取 ~0.87）。
+ *  用于按**左右轮迹**路面高程定车身高度/侧倾（AC 式路缘「顶一下」拟真）。 */
+const HALF_TRACK_M = 0.87;
+
 /* ══ 标定表（集中一处，便于复算） ══════════════════════════════════════════ */
 export const DRIVE_MODEL = {
   /** 计算质量（VEHICLE.totalMassKg 同源） */
@@ -541,7 +545,16 @@ export class Drive {
     // 原实现 st.y=surfaceHeight 每帧硬贴（车永不腾空）。真实北环 Flugplatz/Schwedenkreuz/
     // Pflanzgarten 是标志性飞坡：过坡顶时表面骤降、车保留上坡垂直惯性 → 腾空（轮胎离地），
     // 落地后侧向抓地瞬降（landingGrip），须稳住重心再转向 —— 读作「跳台」手感。
-    const surfaceY = surfaceHeight(s, lateral);
+    // V52 AC 式路缘/路肩拟真：按**左右轮迹**路面高程定车身高度与侧倾（原只按车中心采样）。
+    // 压路缘时车中心在路缘内缘(lat≈7.0)：原 body 贴 roadY、右轮在 8.0 石条平台(roadY+0.15)
+    // ⇒ 右轮沉入石条 0.15m 且无侧倾（AC 应读作「顶一下」右高左低）。现按左右轮迹平均定高、
+    // 按高程差定侧倾：右轮上石条 → body 升 (hL+hR)/2、右高左低 atan((hR−hL)/轮距)。
+    // 车中心在路面（正常驾驶/横坡/飞坡对称）hL≈hR ⇒ 零变化；仅近路缘/路肩边缘生效，
+    // 故 V39 飞坡垂直动力学、横坡、正常手感均不受影响（回归断言覆盖）。
+    const hL = surfaceHeight(s, lateral - HALF_TRACK_M);
+    const hR = surfaceHeight(s, lateral + HALF_TRACK_M);
+    const surfaceY = (hL + hR) / 2;
+    const surfTilt = Math.atan2(hR - hL, HALF_TRACK_M * 2); // 右高=+（step9 视觉 roll 取 +surfTilt）
     this.landingTimer = Math.max(0, this.landingTimer - dt);
     if (!this.surfaceInit) {
       // 首帧：直接贴地初始化（不计算 vGround，防 lastSurfaceY=0 爆掉）
@@ -608,9 +621,14 @@ export class Drive {
     /* ── 9. 视觉姿态（R156 二阶悬挂 + 路面坡度/横倾）─────────────────── */
     const latAccel = st.yawRate * vAvg; // 正 = 左转（与旧仓 roll 目标同号）
     // 路肩「顶一下」侧倾扰动：压上高凸路缘，车身朝路内微倾（视觉小颠簸，≤0.012rad）。
-    const curbRoll = curbMag > 0 ? -Math.sign(lateral) * curbMag * 0.012 : 0;
+    // V52：路缘/路肩侧倾由物理高程差驱动 `+surfTilt`（surfTilt=atan((hR−hL)/轮距)，
+    // 已含横坡；右轮上石条 surfTilt>0 → 右高左低，与压路缘「顶一下」AC 读法一致）。
+    // ⚠ 原式 `-bank - surfTilt` 双重计横坡（surfTilt≈bank）且 kerb 方向反（×4 放大+vision
+    // 判「物理错误」实锤）。现弃独立 `-bank`（坡道 +surfTilt ≡ 原 -bank，KARR 同被 0.16 钳制），
+    // 只由 surfTilt 一个项表达横坡+路缘总侧倾。curbMag 的**物理**破坏（curbYaw 横摆推内 +
+    // 纵向 drag）保留不动（「保持我们自己的」）。
     const rollTarget =
-      suspensionTarget(latAccel, D.rollMaxRad, D.rollRefMs2, 0.7, 7.0) - bank + curbRoll;
+      suspensionTarget(latAccel, D.rollMaxRad, D.rollRefMs2, 0.7, 7.0) + surfTilt;
     const pitchTarget =
       suspensionTarget(st.accel, D.pitchMaxRad, D.pitchRefMs2, 0.7, 11.0) +
       Math.atan(f.grade);
