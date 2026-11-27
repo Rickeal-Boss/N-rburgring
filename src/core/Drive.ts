@@ -20,11 +20,39 @@ import { getTrack } from '../track/nordschleife';
 import { surfaceHeight, gripAt } from '../track/surface';
 import { nextCornerAt } from '../track/cornerData';
 import { clamp, damp } from '../util/math';
-import { FREE_BODY_IMPACT_OSC } from '../config/freeBodyFeel';
+import { FREE_BODY_IMPACT_OSC, FREE_BODY_ROAD_VIB } from '../config/freeBodyFeel';
 
 /** V52：轮距半宽 m（manifest.hubs world |x| 实测 0.850/0.870/0.865/0.888，取 ~0.87）。
  *  用于按**左右轮迹**路面高程定车身高度/侧倾（AC 式路缘「顶一下」拟真）。 */
 const HALF_TRACK_M = 0.87;
+
+/* ── V54 路面激励振动（AC 式「砾石/路缘颠簸」）──────────────────────────────
+ * 确定性正弦和（弧长 s 采样，固定频率可预测）→ 纯函数，可直接测；零改路径物理，
+ * 只叠视觉姿态。⚠ 不能走 rollTarget：常态悬挂二阶 ω=8.5（R156）会把 ~15Hz 高频滤掉，
+ * 必须注入在 stepSuspension 输出之后（step 9 末尾，与 R126 撞墙晃动同层独立叠加）。
+ * 频率 ∝ 车速（AC 式：越快颠簸越密）；正弦和近似宽频嗡嗡（非纯音）。 */
+const VIB_W1 = Math.PI * 2 * FREE_BODY_ROAD_VIB.freq1; // rad/m → 13.3m/s≈12Hz
+const VIB_W2 = Math.PI * 2 * FREE_BODY_ROAD_VIB.freq2; // ≈20Hz
+const VIB_W3 = Math.PI * 2 * FREE_BODY_ROAD_VIB.freq3; // ≈28Hz
+/** 路面激励振动（纯函数 of 弧长/横向/车速）。返回叠加到 st.roll/st.pitch 的视觉增量。 */
+export function roadVibFor(s: number, latAbs: number, speedKmh: number): { roll: number; pitch: number } {
+  const V = FREE_BODY_ROAD_VIB;
+  // 表面粗糙度包络：路缘带（7.5→8.8，硬而规则，权重 0.7）+ 砾石带（8.8→9.8，松散满幅）
+  const kerbK = latAbs >= 7.5 && latAbs < 8.8 ? clamp((latAbs - 7.5) / (V.kerbFullLat - 7.5), 0, 1) * V.kerbWeight : 0;
+  const gravelK = latAbs >= 8.8 ? clamp((latAbs - 8.8) / (V.gravelFullLat - 8.8), 0, 1) : 0;
+  const roughK = Math.max(kerbK, gravelK);
+  const vK = clamp(speedKmh / V.speedRefKmh, 0, 1); // 0→~50km/h 线性到满；静止无
+  const env = roughK * vK;
+  if (env < 1e-4) return { roll: 0, pitch: 0 };
+  // 三频正弦和（非整倍数 ⇒ 不共拍，宽频嗡嗡感；±1 峰值包络）
+  const roll =
+    (Math.sin(s * VIB_W1) * 0.5 + Math.sin(s * VIB_W2 + 1.3) * 0.3 + Math.sin(s * VIB_W3 + 2.1) * 0.2) *
+    V.rollAmp * env;
+  const pitch =
+    (Math.sin(s * VIB_W1 * 0.87 + 0.7) * 0.5 + Math.sin(s * VIB_W2 * 0.83 + 3.9) * 0.3 + Math.sin(s * VIB_W3 * 0.81 + 5.2) * 0.2) *
+    V.pitchAmp * env;
+  return { roll, pitch };
+}
 
 /* ══ 标定表（集中一处，便于复算） ══════════════════════════════════════════ */
 export const DRIVE_MODEL = {
@@ -288,6 +316,9 @@ export class Drive {
   private landingTimer = 0;
   /** 首帧表面初始化标志（防 lastSurfaceY=0 导致 vGround 爆掉误腾空） */
   private surfaceInit = false;
+  /** V54 路面激励振动：连续弧长累加器 m（st.s 被 closestS 量化到 ~4m 档，不能直接用；
+   *  累加 |speed|·dt 得单调连续弧长，正弦平滑振荡，频率∝车速，AC 式） */
+  private vibDist = 0;
   private impactCooldown = 0;
   private readonly telemetryObj: DriveTelemetry = {
     speedKmh: 0,
@@ -357,6 +388,7 @@ export class Drive {
     this.lastSurfaceY = 0;
     this.landingTimer = 0;
     this.surfaceInit = false;
+    this.vibDist = 0; // 传送重置振动相位（连续性对感知无碍，测试可复现）
     this.onBodyPose?.(0, 0);
   }
 
@@ -659,8 +691,16 @@ export class Drive {
       this.impactPitchOscVel += pitchAcc * dt;
       this.impactPitchOsc += this.impactPitchOscVel * dt;
     }
-    st.roll = clamp(this.rollBody + this.impactRollOsc, -D.rollLimitRad, D.rollLimitRad);
-    st.pitch = clamp(this.pitchBody + this.impactPitchOsc, -D.pitchLimitRad, D.pitchLimitRad);
+    // V54 路面激励振动（AC 式「砾石/路缘颠簸」）：高频噪声叠加在最终视觉姿态上。
+    // 只叠 st.roll/st.pitch（body.rotation + applyWheelSuspension），零改路径物理
+    // （摩擦圆/灵魂 12/off-camber/飞坡/路缘物理破坏全部不动）。包络随表面带 × 速度
+    // 平滑进出（env 连续，无跳变）；与 R126 撞墙晃动独立叠加。⚠ 勿回退——若改回走
+    // rollTarget，常态悬挂二阶会把高频滤掉，颠簸消失（V53 探针 adjDiff=0.00081 实锤）。
+    // ⚠ 用 vibDist（连续弧长）非 st.s（closestS 量化 ~4m 档，正弦走阶梯不振荡，实锤）。
+    this.vibDist += Math.abs(st.speed) * dt;
+    const vib = roadVibFor(this.vibDist, Math.abs(st.lateral), Math.abs(st.speed) * MS_TO_KMH);
+    st.roll = clamp(this.rollBody + this.impactRollOsc + vib.roll, -D.rollLimitRad, D.rollLimitRad);
+    st.pitch = clamp(this.pitchBody + this.impactPitchOsc + vib.pitch, -D.pitchLimitRad, D.pitchLimitRad);
     this.onBodyPose?.(st.roll, st.pitch);
   }
 

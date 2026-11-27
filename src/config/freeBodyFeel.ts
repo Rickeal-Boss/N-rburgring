@@ -87,3 +87,38 @@ export const FREE_BODY_SUSPENSION = Object.freeze({
 export const R161_SCRATCH_GATE_MS = 3.0;
 /** 擦墙划痕铺痕间隔 m（每刮擦路径 0.8m 铺一段，镜像 SkidMarks 路面 0.8m 节流） */
 export const R161_SCRATCH_STEP_M = 0.8;
+
+/**
+ * V54 · 路面激励振动（AC 式「砾石/路缘颠簸」手感）。
+ *
+ * 为什么：V21 已刻画砾石抓地深度渐变 + 路缘物理破坏（curbYaw 横摆推内 + 纵向 drag），
+ * V52 补路缘侧倾（surfTilt 左右轮迹），但**车身在砾石/路缘上仍完全平滑**——V53 探针
+ * lat=9.5 车身 Y 高频分量 adjDiff≈0.00081（几乎为零），读作「开在水泥上」而非 AC 的
+ * 「压上砾石车身高频颠簸+摇晃」。本通道注入**高频路面噪声**补全「赛道细节条件模拟」。
+ *
+ * 模型：表面粗糙度包络（砾石带/路缘带 × 速度）→ 确定性值噪声（弧长 s 采样，可测）→
+ * 直接叠加在 st.roll/st.pitch（视觉姿态，零改路径物理）。
+ * ⚠ 不能走 rollTarget——常态悬挂二阶 ω=8.5（R156）会把 ~15Hz 高频滤掉，须注入在
+ * stepSuspension 输出之后（与 R126 撞墙晃动同层，独立叠加）。
+ *
+ * 零改：摩擦圆/灵魂 12/off-camber/飞坡垂直动力学/路缘物理破坏（curbYaw+drag）/
+ * 纵向重力/悬挂幅值标定。只叠视觉姿态（body.rotation + applyWheelSuspension）。
+ */
+export const FREE_BODY_ROAD_VIB = Object.freeze({
+  /** 侧倾振动幅值上限 rad（±0.045 ≈ 2.6°，砾石满深+高速；AC 砾石颠簸量级） */
+  rollAmp: 0.045,
+  /** 俯仰振动幅值上限 rad（±0.03 ≈ 1.7°） */
+  pitchAmp: 0.03,
+  /** 速度因子半速点 km/h（0→~50 线性到满；静止无、低速不抖） */
+  speedRefKmh: 50,
+  /** 砾石带满幅深度点 |lateral|（8.8→9.8 线性到满，与 gravelDepth 同源） */
+  gravelFullLat: 9.8,
+  /** 路缘带满幅深度点 |lateral|（7.5→8.8 线性到满，与 curbDepth 同源） */
+  kerbFullLat: 8.8,
+  /** 路缘相对砾石的振动权重（路缘硬而高但较规则，颠簸略轻） */
+  kerbWeight: 0.7,
+  /** 三频正弦和（cycles/m，非整倍数不共拍）：12/20/28Hz @13.3m/s（AC 式宽频嗡嗡） */
+  freq1: 0.9,
+  freq2: 1.5,
+  freq3: 2.1
+} as const);
