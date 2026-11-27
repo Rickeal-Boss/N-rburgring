@@ -10,7 +10,7 @@
  *   ② 云改成两层 fbm 相乘，重云（cloudAmount 0.85）时仍读得出层理。
  */
 import * as THREE from 'three';
-import { FogExp2 } from 'three';
+import { Fog } from 'three';
 import { PMREMGenerator } from 'three';
 import { ACTIVE_ENV, type EnvPreset } from '../../config/environment';
 
@@ -440,7 +440,7 @@ export class Environment {
     this.sky.renderOrder = -10;
     this.scene.add(this.sky);
     this.scene.environment = bakeEnvironment(renderer, sunDir, envMapSize, preset);
-    this.scene.fog = new FogExp2(preset.fog.color, preset.fog.density);
+    this.scene.fog = new Fog(preset.fog.color, preset.fog.near, preset.fog.far);
     // R87：游戏场景设背景色，根治 cabin 风挡/车顶玻璃区域露出纯黑清屏（渲染器默认清屏为黑）。
     // 取值与雾色(0x9c9384)/地平线暖晕(0xd8c9b2)同族暖灰，内外协调；天空球(半径5000)仍覆盖
     // 直接视野，背景色主要兜住透射 pass 与任何几何缺口，确保风挡开口透出天空/道路而非黑底。

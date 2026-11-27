@@ -25,7 +25,8 @@ export interface EnvPreset {
   id: string;
   sun: { elevationDeg: number; azimuthDeg: number; color: number; intensity: number };
   sky: { zenith: number; mid: number; horizon: number; ground: number; sunColor: number; cloudAmount: number };
-  fog: { color: number; density: number };
+  /** 场景雾：V49b 由 FogExp2 改**线性 Fog(near,far)**（视点相关空气透视，软融地平线硬边） */
+  fog: { color: number; near: number; far: number };
   hemi: { sky: number; ground: number; intensity: number };
   fill: { color: number; intensity: number };
   rim: { color: number; intensity: number };
@@ -88,10 +89,12 @@ const WHITE_CATHEDRAL: EnvPreset = {
     // 采样：远景塔尖在霾里仍可辨。0xa89c8e → 0x9c9384（略暗、略中性）：
     // 偏亮偏黄的雾会把白石往奶黄推（R26b 实证：arcade 300m 外两道拱廊被糊成平灰）。
     color: 0x9c9384,
-    // 12e-5（14 → 12，历史 38e-5）。three 的 FogExp2 是 exp(−(d·ρ)²)：
-    // 400m 处 0.23%、1.5km 处 3.2%、3km 处 12.1%（旧 38e-5 分别是 2.3% / 27.7% / 72.7%）。
-    // 目标：300m 外的第二道拱廊仍保留纵深感（R26b 时 14e-5 仍偏厚）。
-    density: 12e-5
+    // V49b 线性 Fog(near,far)：near=250 内清晰（赛道细节/赛车线/路缘近景不受影响），
+    // 250→2200 渐入雾色（视点相关空气透视）——地形远缘(1400m)≈63%雾、远山环(2200m+)≈100%雾，
+    // 与天空地平线融成一片，根治「地形暗剪影 vs 亮远山带」直线地平线（vision 高判）。
+    // 旧 FogExp2 density 12e-5 在 1400m 仅 2.8% 雾（几乎不动），是地平线硬边根因。
+    near: 250,
+    far: 2200
   },
   hemi: {
     // 逆光下正面唯一的「面光」：天空冷蓝灰 + 地面暖褐。
