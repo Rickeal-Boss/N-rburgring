@@ -48,8 +48,11 @@ const THIRD_H_MAX = 200;
 const OUTER_RADIUS_SCALE = 1.4;
 /** V2 第三层半径倍数（最远，大气透视） */
 const THIRD_RADIUS_SCALE = 1.9;
-/** V2 山脊顶点色：基部略暗（沉入雾霭）、脊线 1.0（勾出天光高光/背光层次） */
-const RIDGE_BASE_TINT = 0.85;
+/** V2 山脊顶点色：基部略暗（沉入雾霭）、脊线 1.0（勾出天光高光/背光层次）。
+ *  V49 地平线雾霭软化：0.85 → **0.50**（近）/0.48（外）/0.45（第三）——
+ *  远山**脚部**加深到≈地形暗色（87,81,59），与地形软融合（消 Δ44 硬边），
+ *  脊线保持亮（151）⇒ 读作「暗雾脚 → 亮脊线 → 软接天空」的大气渐变剖面。 */
+const RIDGE_BASE_TINT = 0.5;
 /** 赛道支撑距离之外再留的缓冲 m（保证环永远在赛道外侧） */
 const BUFFER = 900;
 /** 半径下限 m（任务书 2200~3200 的下沿；赛道不占的方向就按这个来） */
@@ -93,12 +96,13 @@ export class FarHills {
     // V2 第三层：×1.9、H 130~200、最浅（空气透视第三层）。各环相位错开（0/1.3/2.6），
     // 让外层在相邻内层的「低谷」处露出脊峰 ⇒ 三层山脊互相嵌套，地平线读出纵深。
     // V3 谷底雾霭：基部 tint 按圈递降（0.85 / 0.83 / 0.80），山脚逐层沉入雾带（零新增 mesh）。
+    // V49 地平线雾霭软化：递降加深为 0.50 / 0.48 / 0.45（远山脚≈地形暗色，软融合 Δ44 硬边）。
     this.parts.push(this.buildRing(scene, samples, cx, cz, baseY, 1, NEAR_H_MIN, NEAR_H_MAX, HILL_COLOR_NEAR, 'far-hills', 0, RIDGE_BASE_TINT));
     this.parts.push(
-      this.buildRing(scene, samples, cx, cz, baseY, OUTER_RADIUS_SCALE, OUTER_H_MIN, OUTER_H_MAX, HILL_COLOR_OUTER, 'far-hills-outer', 1.3, 0.83)
+      this.buildRing(scene, samples, cx, cz, baseY, OUTER_RADIUS_SCALE, OUTER_H_MIN, OUTER_H_MAX, HILL_COLOR_OUTER, 'far-hills-outer', 1.3, 0.48)
     );
     this.parts.push(
-      this.buildRing(scene, samples, cx, cz, baseY, THIRD_RADIUS_SCALE, THIRD_H_MIN, THIRD_H_MAX, HILL_COLOR_THIRD, 'far-hills-third', 2.6, 0.80)
+      this.buildRing(scene, samples, cx, cz, baseY, THIRD_RADIUS_SCALE, THIRD_H_MIN, THIRD_H_MAX, HILL_COLOR_THIRD, 'far-hills-third', 2.6, 0.45)
     );
   }
 
@@ -149,6 +153,7 @@ export class FarHills {
       // V2 背光/高光层次：基部略暗（沉入雾霭），脊线 1.0（勾出天光高光）。
       // 顶点色与 material.color 相乘 ⇒ 相对明暗由这条渐变提供，读作「山脊亮、山脚雾」。
       // V3：基部 tint 按圈递降（近 0.85 / 外 0.83 / 第三 0.80），山脚逐层沉入谷底雾霭。
+      // V49：递降加深为 0.50/0.48/0.45 —— 远山脚加深到≈地形暗色，软融合地平线硬边。
       col[o] = baseTint;
       col[o + 1] = baseTint;
       col[o + 2] = baseTint;
