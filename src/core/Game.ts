@@ -49,7 +49,7 @@ import { clamp, lerp } from '../util/math';
 import { Hud } from '../ui/Hud';
 import { Menu } from '../ui/Menu';
 import { autopilotInput } from './AutoPilot';
-import { Drive, type DriveInput } from './Drive';
+import { Drive, getDriveModel, type DriveInput } from './Drive';
 import { formatLapTime, LapTimer, type LapState } from './LapTimer';
 import { Loop } from './Loop';
 
@@ -107,7 +107,9 @@ export class Game {
   private readonly menu: Menu;
   private readonly loop: Loop;
   private readonly qualityGovernor: AdaptiveQuality;
-  private readonly drive = new Drive();
+  /** V56：按车注入驱动模型（`#car=r7` → R7 轿跑物理；缺省/其它 = V800 基线）。
+   *  字段初始器早于本构造体，但 window.location.hash 全局可用，直接在此读。 */
+  private readonly drive = new Drive(getDriveModel(/[#&]car=([a-zA-Z0-9_-]+)/.exec(window.location.hash)?.[1] ?? ''));
   /** 当前赛道模式（北环默认；换赛道时经 selectTrack 重设，与 nordschleife.currentMode 同步） */
   private mode: TrackMode = 'nordschleife';
   /** 圈速计时（换赛道时重设，key 按赛道分轨，互不污染） */

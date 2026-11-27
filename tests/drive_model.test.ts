@@ -14,7 +14,7 @@
  *   · R 复位后 lateral ≈ 0
  */
 import { describe, expect, it } from 'vitest';
-import { Drive, DRIVE_MODEL, IDLE_INPUT, type DriveInput } from '../src/core/Drive';
+import { Drive, DRIVE_MODEL, getDriveModel, IDLE_INPUT, type DriveInput } from '../src/core/Drive';
 import { autopilotInput } from '../src/core/AutoPilot';
 import { GRAVITY, MS_TO_KMH } from '../src/config/physics';
 
@@ -172,5 +172,55 @@ describe('drive model calibration', () => {
     drive.resetToTrack();
     expect(Math.abs(drive.state.lateral)).toBeLessThan(1e-6);
     expect(drive.state.speed).toBe(0);
+  });
+
+  it('R7 每车物理（V56）：模型分化 + 0-100 快于 V800', () => {
+    // 模型分化：R7 更轻 / 更高功率 / 更短轴距 / 更高附着；轨道属性继承 V800
+    const r7 = getDriveModel('r7');
+    expect(r7).not.toBe(DRIVE_MODEL);
+    expect(r7.massKg).toBeLessThan(DRIVE_MODEL.massKg);
+    expect(r7.powerW).toBeGreaterThan(DRIVE_MODEL.powerW);
+    expect(r7.wheelbaseM).toBeLessThan(DRIVE_MODEL.wheelbaseM);
+    expect(r7.tyreMu).toBeGreaterThan(DRIVE_MODEL.tyreMu);
+    expect(r7.railLimit).toBe(DRIVE_MODEL.railLimit);
+    expect(r7.shoulderGrip).toBe(DRIVE_MODEL.shoulderGrip);
+    expect(r7.startOffsetM).toBe(DRIVE_MODEL.startOffsetM);
+    expect(getDriveModel('v800')).toBe(DRIVE_MODEL);
+    expect(getDriveModel('')).toBe(DRIVE_MODEL);
+
+    // 性能：R7 0-100 明显快于 V800（轻 + 功率），两车同赛道同直道对比
+    const driveV = new Drive();
+    const driveR = new Drive(getDriveModel('r7'));
+    driveV.teleportTo(STRAIGHT_S);
+    driveR.teleportTo(STRAIGHT_S);
+    const zeroTo = (drive: Drive): number => {
+      let t = 0;
+      for (let i = 0; i < HZ * 12; i++) {
+        drive.step(DT, autopilotWrite(drive, 200));
+        t += DT;
+        if (drive.state.speed * MS_TO_KMH >= 100) return t;
+      }
+      return Infinity;
+    };
+    const tV = zeroTo(driveV);
+    const tR = zeroTo(driveR);
+    expect(tV).toBeGreaterThan(4.5);
+    expect(tV).toBeLessThan(6.5);
+    expect(tR).toBeLessThan(tV - 0.5); // 轻 45% + 功率 + 低风阻 ⇒ 至少快 0.5s
+  });
+
+  it('R7 满舵乱开也不穿护栏且无 NaN（V56，轻/高功/高附着稳定性）', () => {
+    const drive = new Drive(getDriveModel('r7'));
+    drive.resetToStart();
+    let maxLat = 0;
+    run(drive, 25, (input) => {
+      input.throttle = 1;
+      input.steer = Math.sin(drive.state.s * 0.02) > 0 ? 1 : -1;
+      maxLat = Math.max(maxLat, Math.abs(drive.state.lateral));
+    });
+    expect(maxLat).toBeLessThanOrEqual(10.7);
+    expect(Number.isFinite(drive.state.x)).toBe(true);
+    expect(Number.isFinite(drive.state.y)).toBe(true);
+    expect(Number.isFinite(drive.state.speed)).toBe(true);
   });
 });

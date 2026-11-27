@@ -150,6 +150,35 @@ export const DRIVE_MODEL = {
   landingGripFactor: 0.8
 } as const;
 
+/** 驱动模型形状：DRIVE_MODEL 各键放宽为 number（供按车覆盖，R7 与 V800 同构） */
+export type DriveModel = { readonly [K in keyof typeof DRIVE_MODEL]: number };
+
+/**
+ * R7 每车物理（V53 登记待续①，本轮落地）——用户 GLB 紫色 R7 为**运动轿跑**（非旧仓
+ * 智界R7 SUV），按轿跑合理假设并注明：更轻（1850 vs 3300kg）、更高功率（400 vs 390kW）、
+ * 更短轴距（2.92 vs 3.43m）、更低风阻（Cd 0.30 / 迎风 2.2㎡）、运动胎更高附着（μ0.95 vs
+ * 0.92）、转向更利落（yawResponseTau 0.06 vs 0.07 / maxYawRate 1.0 vs 0.9）。极速保持
+ * 200km/h（赛道一致，圈速可比）。轨道属性（railLimit / shoulderGrip / gravelGripFloor /
+ * landingGrip 系 / startOffsetM）继承 V800 —— 赛道不变，勿改。
+ */
+export const DRIVE_MODEL_R7: DriveModel = {
+  ...DRIVE_MODEL,
+  massKg: 1850,
+  powerW: 400000,
+  dragCd: 0.3,
+  frontalAreaM2: 2.2,
+  wheelbaseM: 2.92,
+  tyreMu: 0.95,
+  maxYawRate: 1.0,
+  yawResponseTau: 0.06,
+  driveLimitN: 0.92 * GRAVITY * 1850 * 0.82
+};
+
+/** 按车取驱动模型（缺省/未知 = V800 基线，逐位不变） */
+export function getDriveModel(carId: string): DriveModel {
+  return carId === 'r7' ? DRIVE_MODEL_R7 : DRIVE_MODEL;
+}
+
 /** 驾驶输入（0..1 / −1..1） */
 export interface DriveInput {
   /** 油门 0..1 */
@@ -251,24 +280,24 @@ export function suspensionTarget(
 }
 
 /** 速度敏感转角上限（18km/h 34° → 60km/h 27.5°(0.48rad)，中间线性；D2 校准） */
-export function steerLimitFor(speedKmh: number): number {
+export function steerLimitFor(speedKmh: number, model: DriveModel = DRIVE_MODEL): number {
   const t = clamp(
-    (speedKmh - DRIVE_MODEL.steerLowKmh) / (DRIVE_MODEL.steerHighKmh - DRIVE_MODEL.steerLowKmh),
+    (speedKmh - model.steerLowKmh) / (model.steerHighKmh - model.steerLowKmh),
     0,
     1
   );
-  return DRIVE_MODEL.steerLowRad + (DRIVE_MODEL.steerHighRad - DRIVE_MODEL.steerLowRad) * t;
+  return model.steerLowRad + (model.steerHighRad - model.steerLowRad) * t;
 }
 
 /** 转向输入一阶时间常数（回正更快：× steerReturnRatio） */
-export function steerTauFor(speedKmh: number, returning = false): number {
+export function steerTauFor(speedKmh: number, returning = false, model: DriveModel = DRIVE_MODEL): number {
   const t = clamp(
-    (speedKmh - DRIVE_MODEL.steerLowKmh) / (DRIVE_MODEL.steerHighKmh - DRIVE_MODEL.steerLowKmh),
+    (speedKmh - model.steerLowKmh) / (model.steerHighKmh - model.steerLowKmh),
     0,
     1
   );
-  const base = DRIVE_MODEL.steerTauLow + (DRIVE_MODEL.steerTauHigh - DRIVE_MODEL.steerTauLow) * t;
-  return returning ? base * DRIVE_MODEL.steerReturnRatio : base;
+  const base = model.steerTauLow + (model.steerTauHigh - model.steerTauLow) * t;
+  return returning ? base * model.steerReturnRatio : base;
 }
 
 /** 角度归一到 (−π, π] */
@@ -334,14 +363,15 @@ export class Drive {
   /** 复用的 cornerHint 对象（避免每帧新分配；telemetryObj.cornerHint 指向它） */
   private cornerHintObj: { name: string; distanceToBrake: number } | null = null;
 
-  constructor() {
+  /** V56：按车注入驱动模型（缺省 V800 基线，逐位不变；R7 传 DRIVE_MODEL_R7） */
+  constructor(private readonly model: DriveModel = DRIVE_MODEL) {
     this.resetToStart();
   }
 
   /** 回到起点（起终线前 40m、中线、朝 +s、速度 0） */
   resetToStart(): void {
     const track = getTrack();
-    this.placeAt(track.length - DRIVE_MODEL.startOffsetM);
+    this.placeAt(track.length - this.model.startOffsetM);
   }
 
   /** QA/调试：把车放到指定弧长（中线、朝 +s、速度 0） */
@@ -396,7 +426,7 @@ export class Drive {
   step(dt: number, input: DriveInput): void {
     if (dt <= 0) return;
     const track = getTrack();
-    const D = DRIVE_MODEL;
+    const D = this.model;
     const st = this.state;
 
     /* ── 0. 沿路坐标（步进前）：s / lateral / 路面高程 ─────────────────── */
@@ -414,10 +444,10 @@ export class Drive {
     const speedKmh = av * MS_TO_KMH;
 
     /* ── 1. 转向输入（随速收窄 + 一阶平滑 + caster 自回正）─────────────── */
-    const steerMax = steerLimitFor(speedKmh);
+    const steerMax = steerLimitFor(speedKmh, this.model);
     const steerTarget = clamp(input.steer, -1, 1) * steerMax;
     const returning = Math.abs(steerTarget) < Math.abs(st.steer);
-    st.steer = damp(st.steer, steerTarget, 1 / steerTauFor(speedKmh, returning), dt);
+    st.steer = damp(st.steer, steerTarget, 1 / steerTauFor(speedKmh, returning, this.model), dt);
 
     /* ── 2. 后轴抓地（手刹收紧 / 松开恢复）────────────────────────────── */
     const gripTarget = input.handbrake ? D.driftGripFloor : 1;
