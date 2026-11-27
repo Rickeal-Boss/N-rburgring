@@ -35,6 +35,7 @@ import { CameraRig, isInteriorMode, type CameraMode } from '../render/CameraRig'
 import { Postfx } from '../render/Postfx';
 import { createRenderer } from '../render/Renderer';
 import { createV800CarAdapter, type CarLike } from '../model/V800Adapter';
+import { createGlbCarAdapter } from '../model/GlbCarAdapter';
 import { ContactShadow } from '../render/scene/ContactShadow';
 import { Environment } from '../render/scene/Environment';
 import { Lighting } from '../render/scene/Lighting';
@@ -162,6 +163,8 @@ export class Game {
   private readonly teleportS = /[#&]s=([\d.]+)/.exec(window.location.hash)?.[1];
   /** QA：`#offlat=<米>` 自动驾驶目标横向偏移（压路缘/草地极端工况测试，默认 0 中心线） */
   private readonly offLat = parseFloat(/[#&]offlat=([-\d.]+)/.exec(window.location.hash)?.[1] ?? '0');
+  /** V53：`#car=v800w|r7` 选择用户重绘的 GLB 整车（更细腻纹理）；缺省 V800 程序化分件 */
+  private readonly carHash = /[#&]car=([a-zA-Z0-9_-]+)/.exec(window.location.hash)?.[1];
 
   private readonly onResize = (): void => this.resize();
   private readonly onOrientation = (): void => {
@@ -205,8 +208,14 @@ export class Game {
     // D3 地标：低质量档连近景大门也降装饰密度（几何尺寸不变）；按赛道模式选地标表
     this.landmarks = new Landmarks(this.scene, this.tier === 'low', this.mode);
 
-    // 车（只保留 V800：外部壳异步挂载，加载屏由 pollLoadGate 控制）
-    this.car = createV800CarAdapter(this.tier, resolveAssemblyPaintId(this.profile.id) ?? undefined);
+    // 车（V53：`#car=v800w|r7` 接入用户重绘 GLB 整车；缺省 V800 程序化分件。
+    //   GLB 车外部壳异步挂载（同 V800 模式），车只是视觉，Drive 物理不受影响）
+    this.car =
+      this.carHash === 'v800w'
+        ? createGlbCarAdapter('/cars/V800NEWbai_4k.glb')
+        : this.carHash === 'r7'
+          ? createGlbCarAdapter('/cars/R7newpurple_4k.glb')
+          : createV800CarAdapter(this.tier, resolveAssemblyPaintId(this.profile.id) ?? undefined);
     this.scene.add(this.car.root);
     this.fx = new FxSystems(this.scene, quality.tier);
     this.postfx = new Postfx(this.renderer, this.scene, this.rig.camera, quality);

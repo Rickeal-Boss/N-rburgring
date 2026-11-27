@@ -42,3 +42,7 @@ id_ed25519*
 # N-rburgring
 .qa/
 *.log
+
+# V53 用户 GLB 车资产（大文件，本地不入库）+ QA 预览页
+public/cars/
+public/glb-preview.html
