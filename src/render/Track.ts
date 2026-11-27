@@ -1253,8 +1253,8 @@ export class Track {
    * 宽、局部 Z→tangent 长、局部 Y→up 法线朝上），前后采样点衔接成连续磨痕带；
    * 抬升 RACE_LIFT=0.02 防 z-fighting。
    *
-   * 走向：线中心 max|off|=2.6（满曲率）+ 带外缘 0.8+0.14=3.54 < 7（路面半宽）
-   * ⇒ 赛车线始终在路面内，零穿模。
+   * 走向：线中心 max|off|=2.6（满曲率）+ 带外缘 0.8+0.21=3.61 < 7（路面半宽）
+   * （V48 加宽后满曲率带半宽 0.28×1.5/2=0.21）⇒ 赛车线始终在路面内，零穿模。
    *
    * 性能/合规：全部并入 1 个 InstancedMesh（1 DC / 1 材质 / 0 纹理）；
    * PlaneGeometry 每实例 2 tri（北环 8332 采样 = 16664 实例 / 33328 tri，
@@ -1320,7 +1320,9 @@ export class Track {
     const m = new THREE.Matrix4();
     const q = new THREE.Quaternion();
     const p = new THREE.Vector3();
-    const one = new THREE.Vector3(1, 1, 1);
+    // V48 变宽：弯道走线带加宽（沉积更多橡胶）。X 轴（局部 → right 宽向）缩放，
+    // 与 instanceColor 加深（0.32→0.18）叠加 ⇒ 弯道读作更宽更浓的橡胶沉积带。
+    const wide = new THREE.Vector3();
     const rv = new THREE.Vector3();
     const uv = new THREE.Vector3();
     const tv = new THREE.Vector3();
@@ -1343,13 +1345,15 @@ export class Track {
       const k = Math.min(1, ac / RACE_CURV_FULL);
       const g = 0.32 - 0.14 * k;
       col.setRGB(g, g, g);
+      // V48：弯道带宽 ×(1+0.5k)（满曲率 1.5×：0.28→0.42m，沉积更宽），直道 1×
+      wide.set(1 + 0.5 * k, 1, 1);
       for (const side of [-1, 1]) {
         p.set(
           f.center.x + f.right.x * (off[i] + side * RACE_BAND_OFF) + f.up.x * RACE_LIFT,
           f.center.y + f.right.y * (off[i] + side * RACE_BAND_OFF) + f.up.y * RACE_LIFT,
           f.center.z + f.right.z * (off[i] + side * RACE_BAND_OFF) + f.up.z * RACE_LIFT
         );
-        m.compose(p, q, one);
+        m.compose(p, q, wide);
         marks.setMatrixAt(idx, m);
         marks.setColorAt(idx, col);
         idx++;
