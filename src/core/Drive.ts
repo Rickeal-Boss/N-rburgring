@@ -147,7 +147,20 @@ export const DRIVE_MODEL = {
   startOffsetM: 40,
   /** 飞坡落地冲击（AC 式）：腾空落地后侧向抓地瞬降的时长 s / 系数（落地后须稳住重心） */
   landingGripTime: 0.25,
-  landingGripFactor: 0.8
+  landingGripFactor: 0.8,
+  /**
+   * V57 AC 式载荷转移→抓地耦合（understeer/oversteer）—— 拟真核心，勿回退。
+   * 纵向加速度 a_x 使前后轴垂向载荷转移 ΔFz ∝ m·a_x·hCG/L。亚线性轮胎（抓地随载荷
+   * 上升但不及比例）⇒ 载荷高的一轴先饱和、低的一轴后饱和：
+   *   · 制动入弯（a_x<0）：前轴加载/后轴卸载 → 后轴先饱和 → 甩尾（转向过度）→ 放宽 yaw
+   *   · 出弯加速（a_x>0）：后轴加载/前轴卸载 → 前轴先饱和 → 推头（转向不足）→ 收窄 yaw
+   * 幅值 = loadBalanceGain·|a_x/brakeDecel|，钳 ±loadBalanceGain；随速渐入（低速无意义，
+   * 转弯半径回归@18km/h 不受影响）。⚠ 只调 yaw 分配（driftYawBoost），**不动总摩擦圆
+   * gripLat** ⇒ 制动距离/0-100/转弯半径基线不变（drive_model 回归断言覆盖）。
+   */
+  loadBalanceGain: 0.1,
+  /** 载荷转移耦合渐入速度（km/h）：balanceStartKmh → +20 线性渐入 */
+  balanceStartKmh: 40
 } as const;
 
 /** 驱动模型形状：DRIVE_MODEL 各键放宽为 number（供按车覆盖，R7 与 V800 同构） */
@@ -171,13 +184,18 @@ export const DRIVE_MODEL_R7: DriveModel = {
   tyreMu: 0.95,
   maxYawRate: 1.0,
   yawResponseTau: 0.06,
-  driveLimitN: 0.92 * GRAVITY * 1850 * 0.82
+  driveLimitN: 0.92 * GRAVITY * 1850 * 0.82,
+  // V57 AC 式载荷转移耦合：运动轿跑重心低/轴距短 ⇒ 载荷转移响应更敏感（V800 0.10）
+  loadBalanceGain: 0.14
 };
 
 /** 按车取驱动模型（缺省/未知 = V800 基线，逐位不变） */
 export function getDriveModel(carId: string): DriveModel {
   return carId === 'r7' ? DRIVE_MODEL_R7 : DRIVE_MODEL;
 }
+
+/** 甩尾 slip 视觉增益（V57 AC 载荷转移耦合的甩尾分量；手刹漂移另由 rearGrip 通道驱动） */
+const SLIP_OVERSTEER_GAIN = 1.5;
 
 /** 驾驶输入（0..1 / −1..1） */
 export interface DriveInput {
@@ -496,11 +514,19 @@ export class Drive {
     const curbYaw = curbMag > 0 ? -Math.sign(lateral) * curbMag * 0.06 : 0; // 向路内 rad/s（V25b：0.04→0.06）
     const kin = (v * Math.tan(st.steer)) / D.wheelbaseM + curbYaw;
     // 手刹时后轴抓地下降 ⇒ 允许比前轮附着略大的横摆（甩尾的「转」分量）
-    // 弯中纵向载荷转移（用上一步纵向加速度 st.accel 作代理）：加速时后轴卸载 ⇒ 横摆略活
-    // （油门转），制动时前轴加载 ⇒ 横摆略稳（刹车稳）。幅度 ±6%，只改 yaw 动态，
-    // 不改变总摩擦圆 / 制动距离 / 转弯半径基线（见 drive_model 回归）。
-    const loadK = clamp(st.accel / D.brakeDecelMs2, -1, 1);
-    const driftYawBoost = (1 + (1 - st.rearGrip) * 0.35) * (1 + loadK * 0.06);
+    // V57 AC 式载荷转移耦合（understeer/oversteer，勿回退）：弯中纵向载荷转移 ΔFz ∝ m·a_x·hCG/L，
+    // 亚线性轮胎 ⇒ 载荷转移改变前后轴抓地不对称：
+    //   · 制动入弯（a_x<0）：前轴加载/后轴卸载 → 后轴先饱和 → **甩尾（转向过度）→ 放宽 yaw**
+    //   · 出弯加速（a_x>0）：后轴加载/前轴卸载 → 前轴先饱和 → **推头（转向不足）→ 收窄 yaw**
+    // ⚠ 原 arcade 式 `loadK·0.06` 符号反了（制动收窄 yaw=「刹车稳」的街机稳定味）——
+    //   V57 改为 AC 符号（制动放宽 yaw=trail-braking 甩尾）。幅值钳 ±loadBalanceGain、
+    //   随速渐入（40→60km/h），**只调 yaw 分配，不动总摩擦圆 gripLat** ⇒ 制动距离/0-100/
+    //   转弯半径@18km/h 基线不变（speedGate=0 时耦合为 0，drive_model 回归覆盖）。
+    const axN = clamp(st.accel / D.brakeDecelMs2, -1, 1); // −1 急刹 .. +1 急加速
+    const balanceGate = clamp((speedKmh - D.balanceStartKmh) / 20, 0, 1);
+    const loadBal =
+      1 + clamp(-D.loadBalanceGain * axN, -D.loadBalanceGain, D.loadBalanceGain) * balanceGate;
+    const driftYawBoost = (1 + (1 - st.rearGrip) * 0.35) * loadBal;
     const cap = Math.min(D.maxYawRate, (gripLat / Math.max(av, D.refSpeedMs)) * driftYawBoost);
     // V3 轮胎侧偏非线性过渡：载荷利用率 u = |yawRate·v|/gripLat 接近极限（>0.85）时
     // 前轮侧偏角增大 → 抓地渐进下滑 → 转向响应渐钝（推头/滑移前兆），幅值 ≤4%。
@@ -582,9 +608,12 @@ export class Drive {
 
     /* ── 5. 侧滑角（手刹甩尾 / 恢复）──────────────────────────────────── */
     // 正 slip = 速度方向偏在车头左侧。左转（steer>0）时车尾右滑 ⇒ 速度偏右 ⇒ slip<0
+    // V57 AC 载荷转移甩尾分量：制动入弯（loadBal>1）时后轴饱和、车尾滑出，slip 增负
+    // （与 -st.steer 同向 ⇒ 左转甩尾 slip 更负），幅值 = oversteer·SLIP_OVERSTEER_GAIN。
+    const oversteer = Math.max(0, loadBal - 1) * balanceGate;
     const slipTarget = input.handbrake
       ? clamp(-st.steer * 1.6, -0.5, 0.5)
-      : clamp(-st.steer * (1 - st.rearGrip) * 0.9, -0.35, 0.35);
+      : clamp(-st.steer * (1 - st.rearGrip) * 0.9 - st.steer * oversteer * SLIP_OVERSTEER_GAIN, -0.35, 0.35);
     st.slip = damp(st.slip, slipTarget, 1 / (input.handbrake ? 0.35 : D.gripRecoverTau), dt);
 
     /* ── 6. 积分（梯形速度；位移用 heading+slip）──────────────────────── */

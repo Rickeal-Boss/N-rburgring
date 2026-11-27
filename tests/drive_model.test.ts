@@ -223,4 +223,46 @@ describe('drive model calibration', () => {
     expect(Number.isFinite(drive.state.y)).toBe(true);
     expect(Number.isFinite(drive.state.speed)).toBe(true);
   });
+
+  it('AC 载荷转移耦合（V57）：刹车入弯甩尾(oversteer)——yaw 升', () => {
+    // 在直道加速到 90km/h 后进入持续全舵（>40km/h 渐入区上沿，耦合生效），
+    // 在 [80,88]km/h 速度窗内量稳态 |yawRate|（同速度区间排除暂态）。
+    // AC 拟真核心：制动入弯前轴加载/后轴卸载 ⇒ 后轴先饱和 ⇒ 甩尾（更多 yaw）。
+    // understeer（油门推头）方向由同一 loadBal 对称性保证（axN 反号 ⇒ cap 反方向），
+    // 但全锁时 driveAvail≈0（摩擦圆无纵向余量）油门难以改变 axN —— 故只 pin 甩尾侧。
+    const yawUnder = (mode: 'brake' | 'coast'): number => {
+      const drive = new Drive();
+      drive.teleportTo(STRAIGHT_S);
+      let guard = 0;
+      while (drive.state.speed * MS_TO_KMH < 90 && guard++ < HZ * 20) {
+        drive.step(DT, autopilotWrite(drive, 200));
+      }
+      const input = makeInput();
+      input.steer = 1;
+      if (mode === 'brake') {
+        input.throttle = 0;
+        input.brake = 0.4;
+      } else {
+        input.throttle = 0;
+        input.brake = 0;
+      }
+      let sum = 0;
+      let n = 0;
+      for (let i = 0; i < HZ * 6; i++) {
+        drive.step(DT, input);
+        const v = drive.state.speed * MS_TO_KMH;
+        if (v >= 80 && v <= 88) {
+          sum += Math.abs(drive.state.yawRate);
+          n++;
+        }
+      }
+      return n > 0 ? sum / n : NaN;
+    };
+    const yBrake = yawUnder('brake');
+    const yCoast = yawUnder('coast');
+    expect(Number.isFinite(yBrake) && Number.isFinite(yCoast)).toBe(true);
+    // 调试实测 brake≈0.3825 / coast≈0.3683（+3.9%）；容差 1% 防采样噪声误报。
+    // 耦合幅值 loadBalanceGain 0.10·|axN|（此处 |axN|≈0.33）⇒ 理论 +3.3%，实测吻合。
+    expect(yBrake).toBeGreaterThan(yCoast * 1.01);
+  });
 });
