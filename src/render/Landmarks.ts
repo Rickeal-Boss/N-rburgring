@@ -50,6 +50,7 @@
 import * as THREE from 'three';
 import { getTrack, type TrackMode } from '../track/nordschleife';
 import { mergeSafe } from '../util/geo';
+import { surfaceHeight } from '../track/surface';
 import { terrainPoint, terrainY } from './Landscape';
 import { createAshlarTexture } from './scene/ashlarTexture';
 import { box, makeGate, makeMainHall, makeTowerGroup, setDetailLevel } from './scene/castleKit';
@@ -225,6 +226,68 @@ function placementsFor(mode: TrackMode): readonly Placement[] {
  * ⚠ 主殿**不得**套用（立面设计宽就是 210m）。
  */
 const WING_CROP_X = 57;
+
+/* ═══════════════════ V55 拱门接触阴影（AC 式低角投影贴花） ═══════════════════
+ * 根因（子代理诊断闭环）：shadow 相机 ortho=±10m 跟随车，门楼 35×55m 两个方向都
+ * 远超横截面视锥 → 拱门在 VSM 深度纹理无深度 → 完全不投影（车 2×1.85m 在视锥内，
+ * 投影正常）。且 12° 低角影长 ≈207m，即使放大视锥也包不住（子代理已证伪放大 ortho
+ * 方案：texel 密度不变需 mapSize² 同比放大，违背 P0）。唯一干净解 = **静态烘焙
+ * 接触阴影贴花**（零 shadow pass 成本：不投影不接收），拱门 castShadow 同步改 false
+ * （消除「想投影却进不了视锥」的 3496 tri 永久白烧）。
+ * ⚠ 数值真源 = ACTIVE_ENV.sun（elevation 12°/azimuth 195°），影子方向 = 太阳反方向，
+ * 勿硬编码（同 R26h 铁律）。 */
+const GATE_SHADOW = {
+  /** 贴花宽 m（= 门楼 2×halfW 17.5） */
+  width: 35,
+  /** 贴花长 m（沿影子方向：覆盖门楼足迹 + 短影；12° 影长 ~207m 取根部，远端淡化） */
+  length: 44,
+  /** 中心不透明度（塔墩影带；阴天云量 0.85 影子应淡，R163 直射/环境 2.7:1，但贴花需可辨） */
+  opacity: 0.75,
+  /** 贴地高度（略高于路面防 z-fight） */
+  y: 0.02,
+  /** 门洞净宽一半 m（openW 24/2=12，透光亮缝） */
+  openHalf: 12
+} as const;
+
+/** 拱门投影烘焙贴图（canvas 程序化，零外部资产）：
+ *  横向 u = 门楼轮廓（中央门洞透光亮缝 |x|<12 + 塔墩暗带 12..17.5）；
+ *  纵向 v=0 拱门底部（接触阴影强）→ v=1 影子远端（衰减归零）。 */
+function createGateShadowTexture(): THREE.CanvasTexture {
+  const W = 64;
+  const H = 64;
+  const canvas = document.createElement('canvas');
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext('2d')!;
+  const img = ctx.createImageData(W, H);
+  const halfW = GATE_SHADOW.width / 2; // 17.5
+  const openH = GATE_SHADOW.openHalf; // 12
+  for (let y = 0; y < H; y++) {
+    const v = y / (H - 1); // 0 底部 → 1 远端
+    // 纵向：底部接触阴影强，前 20% 保持，之后线性衰减到 v=0.85 归零
+    const lenA = v < 0.2 ? 1 : Math.max(0, 1 - (v - 0.2) / 0.65);
+    for (let x = 0; x < W; x++) {
+      const u = x / (W - 1);
+      const xm = (u - 0.5) * 2 * halfW; // 横向世界 m（−17.5..17.5）
+      const ax = Math.abs(xm);
+      // 横向轮廓：塔墩带 [12,17.5] 满强（落草地/路缘，基部边缘可见）/ 门洞透光 <12
+      // 为路面+路缘主阴影（人眼主要看这里）——alpha 0.45 保证深色沥青上可读（×opacity 0.6 ≈ 0.27）
+      // ⚠ 塔墩带阴影恰被塔身自身遮挡（塔宽=贴花半宽），可见阴影由门洞透光区主导
+      const latA = ax >= openH && ax <= halfW ? 1 : ax < openH ? 0.7 : 0;
+      const a = latA * lenA;
+      const p = (y * W + x) * 4;
+      img.data[p] = 0;
+      img.data[p + 1] = 0;
+      img.data[p + 2] = 0;
+      img.data[p + 3] = Math.round(255 * a);
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
 
 /* ═══════════════════ 基座/挡土墙（C4：贴地修复） ═══════════════════ */
 
@@ -405,11 +468,17 @@ export class Landmarks {
      * 只有 ① 投影：gold/dark 的券线与洞口在门楼体量的影子里本来就重叠，
      * 去掉它们的投影在观感上无差（实测截图对比见 .qa/nr/d3/）。
      * 整帧代价 = 4×2 + 1 = **+9 DC**。 */
-    submit('ashlar', 'ashlar', near.ashlar, true);
+    // V55：拱门 castShadow 改 false（子代理诊断闭环：近景大门 3496 tri 每帧白烧进
+    // shadow pass，但门楼 35×55m 远超 shadow 相机 ±10m 横截面视锥，永远被 clip、
+    // 永不投影 —— 永久无效成本）。拱门投影由 buildGateShadows() 静态烘焙贴花补偿。
+    submit('ashlar', 'ashlar', near.ashlar, false);
     submit('ashlar-far', 'ashlar', far.ashlar, false);
     submit('gold', 'gold', [...near.gold, ...far.gold], false);
     submit('dark', 'dark', [...near.dark, ...far.dark], false);
     submit('flame', 'flame', [...near.flame, ...far.flame], false);
+
+    // V55：拱门接触阴影贴花（4 座合批 1 mesh，+2 DC，零 shadow pass 成本）
+    this.buildGateShadows();
 
     scene.add(this.group);
   }
@@ -594,6 +663,87 @@ export class Landmarks {
    * 纯旋转、不镜像。局部 −Z = 前进方向 ⇒ 建筑前脸（局部 +Z）朝来车。
    * 落地：跨路大门用**路面**高度（`frame.center`），其余用 `terrainPoint` 贴地形。
    */
+  /**
+   * V55 拱门接触阴影贴花（子代理诊断闭环的修复）。
+   *
+   * 为什么：shadow 相机 ortho=±10m 跟随车，门楼 35×55m 完全落在横截面视锥外 ⇒
+   * 拱门在 VSM 深度纹理无深度 ⇒ 完全不投影（车 2×1.85m 在视锥内投影正常）。且 12°
+   * 低角影长 ≈207m，放大视锥也包不住（且 texel 密度不变需 mapSize² 同比放大，违背 P0）。
+   * 唯一干净解 = 静态烘焙投影贴花贴路面（零 shadow pass：castShadow/receiveShadow 均
+   * false，彻底退出 WebGLShadowMap 提交）。
+   *
+   * 只作用于 gate（跨路、底面在路面平面）；城堡/主殿在山坡（V39 基座已接地），无此贴花。
+   * 成本：4 座合批 1 mesh（+2 DC），共享 1 张 64² 烘焙贴图，零额外 shader 采样
+   * （MeshBasicMaterial 最简）。
+   */
+  private buildGateShadows(): void {
+    const gates = this.placements.filter((p) => p.kind === 'gate');
+    if (gates.length === 0) return;
+    const track = getTrack();
+    const geos: THREE.BufferGeometry[] = [];
+    // 分段平面（顶点级贴合地形，路缘/路肩/草地起伏）
+    const SEG = 10;
+    const base = new THREE.PlaneGeometry(GATE_SHADOW.width, GATE_SHADOW.length, SEG, SEG);
+    for (const p of gates) {
+      const f = track.at(p.s);
+      // 影子拖出方向：**沿路（−tangent，来车方向）**，让贴花覆盖拱门前方路面
+      // （车接近拱门时看到拱门前阴影，接地感）。⚠ 不用世界影子方向 dir（探针实测：
+      // dir 横向分量大，s=2400 贴花中心横向偏 16.5m、s=13200 偏 −21.7m，拖出路肩到
+      // 草地，拱门底部路面只剩边缘覆盖）。物理影长 ~207m（12° 低角）远超贴花 44m，
+      // 取根部（沿路拖向来车）读作接地阴影。
+      const dx = f.tangent.x;
+      const dz = f.tangent.z;
+      const g = base.clone();
+      // 放平（法线 +y）。rotateX(-π/2) 后：v=0（贴图底部，接触阴影强）端在 z=+L/2，
+      // v=1（贴图远端，弱）端在 z=−L/2 —— ⚠ UV 轴向与直觉相反，踩坑勿回退。
+      g.rotateX(-Math.PI / 2);
+      // v=0（强）端移到原点（拱门中心），贴花向来车方向拖出
+      g.translate(0, 0, -GATE_SHADOW.length / 2);
+      // v=1（弱）端（z=−L）指向来车方向（−tangent）：rotateY 把 −Z 转到 −tangent
+      g.rotateY(Math.atan2(dx, dz));
+      // 平移到拱门中心（x/z 世界；y 由下面顶点贴合地形）
+      g.translate(f.center.x, 0, f.center.z);
+      // 顶点级贴合地形（surfaceHeight 唯一真源）：每顶点 world→(s,lateral)→高度。
+      // ⚠ 水平平面只贴合路面（|lateral|<7），塔墩底部在路缘(+0.15)/草地(−0.385)会被
+      // 盖/悬空 ⇒ 塔墩接合处仍无阴影（v55_fix2 实锤）。贴合后塔墩底部阴影连续。
+      const pos = g.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < pos.count; i++) {
+        const x = pos.getX(i);
+        const z = pos.getZ(i);
+        const s = track.closestS(x, z);
+        const fr = track.at(s);
+        const lat = (x - fr.center.x) * fr.right.x + (z - fr.center.z) * fr.right.z;
+        pos.setY(i, surfaceHeight(s, lat) + GATE_SHADOW.y);
+      }
+      g.computeVertexNormals();
+      geos.push(g);
+    }
+    // 拱门接触阴影贴花（V55 修复，管线已验证：merge 几何 + 透明纹理 + alpha 渐变全通）。
+    // 阴影色 = 纯黑（真投影色）；不透明度由贴图 alpha（塔墩带 1.0 / 门洞路面 0.7）× opacity 0.75，
+    // 门洞路面有效 ~0.53（低日照 12° 下门洞本身被拱体遮挡，路面应显著变暗，非"透光亮缝"）。
+    // ⚠ color 不能当"上色"用：纹理 RGB 是黑，color 与之相乘仍黑 —— color 仅作调试通道。
+    const tex = createGateShadowTexture();
+    this.textures.push(tex);
+    const mat = new THREE.MeshBasicMaterial({
+      map: tex,
+      color: 0x000000,
+      transparent: true,
+      opacity: GATE_SHADOW.opacity,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1
+    });
+    this.materials.push(mat);
+    const mesh = new THREE.Mesh(mergeSafe(geos), mat);
+    mesh.name = 'landmark-gate-shadow';
+    mesh.castShadow = false;
+    mesh.receiveShadow = false;
+    mesh.frustumCulled = false;
+    mesh.renderOrder = 2; // 透明贴花层（同车 ContactShadow）
+    this.group.add(mesh);
+  }
+
   private frameMatrix(p: Placement): THREE.Matrix4 {
     const f = getTrack().at(p.s);
     const t = new THREE.Vector3(f.tangent.x, f.tangent.y, f.tangent.z).normalize();
