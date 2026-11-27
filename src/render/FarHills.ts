@@ -19,8 +19,9 @@
  * 约 4.0km）把山脊插进赛道中间，那是错的。
  *
  * 着色（每圈）：`MeshBasicMaterial`（不受光，雾同色）+ `fog: true`（与 Environment
- * 的 FogExp2 同色，远景自动被雾吃掉一部分）+ V2 `vertexColors`（基部 0.85、脊线 1.0，
- * 勾山脊天光高光/山脚雾霭层次）；不投影、不接收阴影；`frustumCulled=false`。
+ * 的线性 Fog(near,far) 同色，远景自动被雾吃掉一部分——V49b 起 FogExp2→Fog）+ V2
+ * `vertexColors`（基部 0.85、脊线 1.0，勾山脊天光高光/山脚雾霭层次）；不投影、不接收
+ * 阴影；`frustumCulled=false`。
  * 尺寸/颜色口径来自 D2 任务书 + spec A3；不改 Renderer/Lighting/Environment 任何数值。
  */
 import * as THREE from 'three';
