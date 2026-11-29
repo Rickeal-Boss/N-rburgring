@@ -189,9 +189,36 @@ export const DRIVE_MODEL_R7: DriveModel = {
   loadBalanceGain: 0.14
 };
 
+/**
+ * 鼎new 每车物理（用户「鼎」轿车 GLB）——按轿跑/轿车合理假设并注明：
+ * 更低车身（Y 高 0.346 vs V800 0.385 ⇒ 更低的运动轿车），介于 V800 行政旗舰与
+ * R7 运动轿跑之间：质量 2100kg（轻于 V800 3300、重于 R7 1850）、功率 450kW（高于
+ * V800 390 / R7 400）、轴距 3.0m（介于 R7 2.92 与 V800 3.43）、低风阻（Cd 0.30 /
+ * 迎风 2.3㎡）、运动胎 μ0.94（介于 V800 0.92 与 R7 0.95）、转向更利落但略稳于 R7
+ * （yawResponseTau 0.065 vs V800 0.07 / R7 0.06；maxYawRate 0.95 vs 0.9 / 1.0）、
+ * 载荷转移耦合 0.12（介于 V800 0.10 与 R7 0.14 —— 重心高度/轴距居中）。
+ * 极速 200km/h 继承（赛道一致，圈速可比）。轨道属性（railLimit / shoulderGrip /
+ * gravelGripFloor / landingGrip 系 / startOffsetM）继承 V800 —— 赛道不变，勿改。
+ * ⚠ 这是按车模类型（更低轿跑车身）的合理假设，非工程实测参数，仅供档位手感区分。
+ */
+export const DRIVE_MODEL_DING: DriveModel = {
+  ...DRIVE_MODEL,
+  massKg: 2100,
+  powerW: 450000,
+  dragCd: 0.3,
+  frontalAreaM2: 2.3,
+  wheelbaseM: 3.0,
+  tyreMu: 0.94,
+  maxYawRate: 0.95,
+  yawResponseTau: 0.065,
+  driveLimitN: 0.92 * GRAVITY * 2100 * 0.82,
+  // V57 AC 式载荷转移耦合：重心/轴距居中 ⇒ 介于 V800 0.10 与 R7 0.14
+  loadBalanceGain: 0.12
+};
+
 /** 按车取驱动模型（缺省/未知 = V800 基线，逐位不变） */
 export function getDriveModel(carId: string): DriveModel {
-  return carId === 'r7' ? DRIVE_MODEL_R7 : DRIVE_MODEL;
+  return carId === 'r7' ? DRIVE_MODEL_R7 : carId === 'ding' ? DRIVE_MODEL_DING : DRIVE_MODEL;
 }
 
 /** 甩尾 slip 视觉增益（V57 AC 载荷转移耦合的甩尾分量；手刹漂移另由 rearGrip 通道驱动） */

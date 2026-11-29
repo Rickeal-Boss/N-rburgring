@@ -12,6 +12,7 @@
 import { blurIfInside, byId, el, setVisible } from './dom';
 import { formatLapTime } from '../core/LapTimer';
 import type { TrackMode } from '../track/nordschleife';
+import { VEHICLE_PROFILES, type VehicleId } from '../config/vehicles';
 
 export interface MenuCallbacks {
   /** 首屏「开始驾驶」：复位到起终线 + 3-2-1 倒计时 */
@@ -24,7 +25,19 @@ export interface MenuCallbacks {
   onToggleMute: () => boolean;
   /** 首屏赛道选择：切换北环 / 南环（Game 侧做 dispose/重建） */
   onSelectTrack: (mode: TrackMode) => void;
+  /** 首屏车辆选择：切换 V800 / R7 / 鼎new（Game 侧做 dispose/重建 + 换 drive 模型） */
+  onSelectCar: (carId: string) => void;
 }
+
+/** 选车卡片展示元数据（物理参数在 config/vehicles + core/Drive，UI 只做档位定位） */
+const CAR_CARD_META: Record<VehicleId, { tag: string; diff: string[] }> = {
+  v800: { tag: '行政旗舰', diff: ['3300kg · 390kW', '轴距 3.43m', 'μ 0.92 · Cd 0.32'] },
+  r7: { tag: '运动轿跑', diff: ['1850kg · 400kW', '轴距 2.92m', 'μ 0.95 · Cd 0.30'] },
+  ding: { tag: '更低车身轿跑', diff: ['2100kg · 450kW', '轴距 3.0m', 'μ 0.94 · Cd 0.30'] }
+};
+
+/** 三车档位顺序（卡片从左到右 = 档位列表序） */
+const CAR_ORDER: VehicleId[] = ['v800', 'r7', 'ding'];
 
 /** 赛道选择按钮文案（含里程，与 HUD 小地图标签口径一致） */
 const TRACK_BTN_LABEL: Record<TrackMode, string> = {
@@ -47,8 +60,16 @@ export class Menu {
   private readonly suedBtn: HTMLElement;
   /** 首屏规则末行（赛道里程/弯数，随当前赛道动态显示） */
   private readonly trackInfo: HTMLElement;
+  /** 首屏车辆信息行值（当前选中车展示名，setActiveCar 更新） */
+  private readonly mvVal: HTMLElement;
+  /** 选车卡片按钮（按档位索引，setActiveCar 切 .btn.primary 高亮） */
+  private readonly carBtns: Record<VehicleId, HTMLButtonElement>;
 
-  constructor(cb: MenuCallbacks, currentMode: TrackMode = 'nordschleife') {
+  constructor(
+    cb: MenuCallbacks,
+    currentMode: TrackMode = 'nordschleife',
+    currentCar: VehicleId = 'v800'
+  ) {
     this.root = byId('menu');
     this.root.innerHTML = '';
     this.root.classList.add('menu-root');
@@ -61,9 +82,33 @@ export class Menu {
       el('div', 'menu-sub', '自由驾驶 · 圈速挑战')
     );
     const vehicle = el('div', 'menu-vehicle');
-    vehicle.append(el('span', 'mv-key', '车辆'), el('span', 'mv-val', '鼎奢 V680'));
+    this.mvVal = el('span', 'mv-val', VEHICLE_PROFILES[currentCar].name);
+    vehicle.append(el('span', 'mv-key', '车辆'), this.mvVal);
     this.bestLine = el('div', 'menu-best mono', '最佳圈 --:--.---');
     start.append(vehicle, this.bestLine);
+
+    // 车辆选择（三卡水平排布：鼎奢 V680 / R7 / 鼎new；高亮 = 当前选中，.btn.primary 激活）
+    const carPick = el('div', 'vehicle-pick');
+    this.carBtns = {} as Record<VehicleId, HTMLButtonElement>;
+    for (const id of CAR_ORDER) {
+      const meta = CAR_CARD_META[id];
+      const p = VEHICLE_PROFILES[id];
+      const card = el('button', 'btn vehicle-card');
+      const name = el('div', 'vc-name', p.name);
+      const sub = el('div', 'vc-sub', p.subtitle);
+      const tag = el('div', 'vc-tag', meta.tag);
+      card.append(name, sub, tag);
+      const diff = el('div', 'vc-diff');
+      for (const line of meta.diff) diff.append(el('span', 'vc-diff-line', line));
+      card.append(diff);
+      card.addEventListener('click', () => {
+        blurIfInside(this.root);
+        cb.onSelectCar(id);
+      });
+      this.carBtns[id] = card;
+      carPick.append(card);
+    }
+    start.append(carPick);
 
     // 赛道选择（北环 / 南环；高亮 = 当前激活，复用 .btn.primary / .btn.ghost 双态）
     const trackSel = el('div', 'btn-row btn-row-sub');
@@ -143,8 +188,20 @@ export class Menu {
       cb.onSelectTrack('suedschleife');
     });
 
-    // 按初始赛道设置高亮 + 文案
+    // 按初始赛道/车辆设置高亮 + 文案
     this.setTrack(currentMode);
+    this.setActiveCar(currentCar);
+  }
+
+  /**
+   * 更新选车卡片高亮（.btn.primary = 当前选中）+ 首屏车辆信息行。
+   * 由 Game 在构造与 selectCar 时调用；点击卡片本身也走 onSelectCar → Game。
+   */
+  setActiveCar(id: VehicleId): void {
+    this.mvVal.textContent = VEHICLE_PROFILES[id].name;
+    for (const cid of CAR_ORDER) {
+      this.carBtns[cid].className = cid === id ? 'btn primary vehicle-card' : 'btn vehicle-card';
+    }
   }
 
   /**

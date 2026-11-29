@@ -25,7 +25,14 @@
 import * as THREE from 'three';
 import { Sfx, vibrate } from '../audio/Sfx';
 import { MS_TO_KMH } from '../config/physics';
-import { getVehicleProfile, resolveVehicleId, type InteriorViews } from '../config/vehicles';
+import {
+  getVehicleProfile,
+  resolveVehicleId,
+  setActiveVehicle,
+  type InteriorViews,
+  type VehicleId,
+  type VehicleProfile
+} from '../config/vehicles';
 import { resolveAssemblyPaintId } from '../config/vehiclePaint';
 import { isMotionBlurEnabled } from '../config/motionBlur';
 import { AdaptiveQuality, type QualitySettings } from '../config/quality';
@@ -98,8 +105,12 @@ export class Game {
   private scenery: Scenery;
   /** D3：程序化白石城堡地标（北环 大门×2/塔群×3/主殿×1；南环 大门×2/塔群×2/主殿×1） */
   private landmarks: Landmarks;
-  private readonly car: CarLike;
-  private readonly profile = getVehicleProfile(resolveVehicleId());
+  /** 当前车（selectCar 换车时 dispose + 重建，故非 readonly） */
+  private car: CarLike;
+  /** 当前车档位（构造由 resolveVehicleId 读 localStorage/hash/默认；selectCar 切换） */
+  private carId: VehicleId = resolveVehicleId();
+  /** 当前车档案（selectCar 换车时同步更新，非 readonly） */
+  private profile: VehicleProfile;
   private readonly tier: QualitySettings['tier'];
   private readonly fx: FxSystems;
   private readonly sfx = new Sfx();
@@ -107,9 +118,9 @@ export class Game {
   private readonly menu: Menu;
   private readonly loop: Loop;
   private readonly qualityGovernor: AdaptiveQuality;
-  /** V56：按车注入驱动模型（`#car=r7` → R7 轿跑物理；缺省/其它 = V800 基线）。
-   *  字段初始器早于本构造体，但 window.location.hash 全局可用，直接在此读。 */
-  private readonly drive = new Drive(getDriveModel(/[#&]car=([a-zA-Z0-9_-]+)/.exec(window.location.hash)?.[1] ?? ''));
+  /** V56+：按车注入驱动模型（`carId` 决定：r7 → R7 / ding → DING / 其它 = V800 基线）。
+   *  selectCar 换车时整机替换（new Drive），故非 readonly；构造体在 setTrackMode 后赋值。 */
+  private drive: Drive;
   /** 当前赛道模式（北环默认；换赛道时经 selectTrack 重设，与 nordschleife.currentMode 同步） */
   private mode: TrackMode = 'nordschleife';
   /** 圈速计时（换赛道时重设，key 按赛道分轨，互不污染） */
@@ -124,8 +135,8 @@ export class Game {
   };
   private readonly input: DriveInput = { throttle: 0, brake: 0, steer: 0, handbrake: false };
   private readonly keys = new Set<string>();
-  /** 适配器可选入口（CarLike 上未声明，按结构读取；V800 恒有） */
-  private readonly applyVisibility:
+  /** 适配器可选入口（CarLike 上未声明，按结构读取；V800 恒有；selectCar 换车时同步） */
+  private applyVisibility:
     | ((state: { interior: boolean }) => void)
     | undefined;
 
@@ -185,11 +196,11 @@ export class Game {
     // QA `#track=<mode>`：在场景组件构建前设好激活模式（getTrack() 自此返回对应赛道）
     this.mode = this.trackHash ?? 'nordschleife';
     setTrackMode(this.mode);
-    // ⚠ V50 修：`private readonly drive = new Drive()` 是**字段初始化器**，早于本构造体运行 ⇒
-    //   构造时 getTrack() 仍返回默认北环，resetToStart() 把车放到**北环**起点；若 `#track=suedschleife`
-    //   南环菜单背景会把车显示在错位（北环起点世界坐标落在南环场景的地台/草地处）。
-    //   此处 setTrackMode 之后**重放**到正确赛道起点（startRun 还会再 resetToStart，冗余无害）。
-    this.drive.resetToStart();
+    // 车辆档位（构造由 resolveVehicleId 读 localStorage/hash/默认；selectCar 切档）
+    this.profile = getVehicleProfile(this.carId);
+    // ⚠ 同 track 修正逻辑：drive 必须在此（setTrackMode 之后）构造，否则 resetToStart
+    //   把车放到默认北环起点；`#track=suedschleife` 时菜单背景车会错位。
+    this.drive = new Drive(getDriveModel(this.carId));
     // Hud 是字段初始化器（早于本构造体、按默认北环建图）⇒ 按实际模式重算小地图/标签
     this.hud.setTrack(this.mode);
     this.renderer = createRenderer(container, quality);
@@ -210,14 +221,10 @@ export class Game {
     // D3 地标：低质量档连近景大门也降装饰密度（几何尺寸不变）；按赛道模式选地标表
     this.landmarks = new Landmarks(this.scene, this.tier === 'low', this.mode);
 
-    // 车（V53：`#car=v800w|r7` 接入用户重绘 GLB 整车；缺省 V800 程序化分件。
-    //   GLB 车外部壳异步挂载（同 V800 模式），车只是视觉，Drive 物理不受影响）
-    this.car =
-      this.carHash === 'v800w'
-        ? createGlbCarAdapter('/cars/V800NEWbai_4k.glb')
-        : this.carHash === 'r7'
-          ? createGlbCarAdapter('/cars/R7newpurple_4k.glb')
-          : createV800CarAdapter(this.tier, resolveAssemblyPaintId(this.profile.id) ?? undefined);
+    // 车（主线①：三档。`#car=v800w` 是 V800 GLB 版 QA 钩子；`#car=r7|ding` 走 GLB 整车；
+    //   缺省按 carId：v800 → V800 程序化分件。GLB 车外部壳异步挂载（同 V800 模式），
+    //   车只是视觉，Drive 物理不受影响。selectCar 换车时重建本适配器）
+    this.car = this.buildCarAdapter(this.carId, this.carHash);
     this.scene.add(this.car.root);
     this.fx = new FxSystems(this.scene, quality.tier);
     this.postfx = new Postfx(this.renderer, this.scene, this.rig.camera, quality);
@@ -240,9 +247,11 @@ export class Game {
         onResume: () => this.resume(),
         onRestart: () => this.restartFromLine(),
         onToggleMute: () => this.toggleMute(),
-        onSelectTrack: (mode) => this.selectTrack(mode)
+        onSelectTrack: (mode) => this.selectTrack(mode),
+        onSelectCar: (carId) => this.selectCar(carId as VehicleId)
       },
-      this.mode
+      this.mode,
+      this.carId
     );
     this.hud.setVisible(false);
     this.menu.showStart(this.lap.best);
@@ -270,6 +279,71 @@ export class Game {
     // 加载期 GPU 预热（收益项，失败不影响启动）
     if (!import.meta.env.DEV || !window.location.hash.includes('noprewarm')) this.prewarm();
     this.loop.start();
+  }
+
+  /**
+   * 按档位建车适配器（构造 + selectCar 共用，保证单一分支）。
+   * `#car=v800w` 是 V800 GLB 版 QA 钩子（优先于档位）；否则 r7/ding 走 GLB 整车，
+   * v800（缺省）走程序化分件。GLB 车外部壳异步挂载（同 V800 模式）。
+   */
+  private buildCarAdapter(carId: VehicleId, carHash?: string): CarLike {
+    if (carHash === 'v800w') return createGlbCarAdapter('/cars/V800NEWbai_4k.glb');
+    if (carId === 'r7') return createGlbCarAdapter('/cars/R7newpurple_4k.glb');
+    if (carId === 'ding') return createGlbCarAdapter('/cars/鼎new_4k.glb');
+    // v800：程序化分件（resolveAssemblyPaintId 只接受 v800/r7，此处 carId 已收窄为 'v800'）
+    return createV800CarAdapter(this.tier, resolveAssemblyPaintId(carId) ?? undefined);
+  }
+
+  /**
+   * 首屏选车（主线①）：点卡片即时重建车 + 换 drive 模型 + 换 profile/机位。
+   *
+   * 只在**菜单相位**由选择器触发（卡片仅首屏可见）；若恰在驾驶/暂停/倒计时中调用则
+   * 先回菜单（换车作废当前圈时，物理模型已变，圈时不可比；最佳圈按赛道 key 保留）。
+   *
+   * 流程：① 回菜单（若在驾驶中）→ ② dispose 旧车 → ③ 按档位重建适配器 → ④ 换 drive
+   * （new Drive，重绑 onImpact/onBodyPose + resetToStart 到当前赛道起点）→ ⑤ 更新
+   * profile/cameraScale/interiorViews/applyVisibility → ⑥ 持久化 + 菜单高亮 → ⑦ 位姿吸附。
+   * 换车保留当前赛道模式（不碰 trackScene/mode/lap key）；与 selectTrack 互不破坏。
+   */
+  private selectCar(carId: VehicleId): void {
+    if (carId === this.carId) return;
+    const wasActive = this.phase !== 'menu';
+    // ① 若在驾驶中：回菜单（清输入/作废当前圈）
+    if (wasActive) {
+      this.phase = 'menu';
+      this.clearInput();
+    }
+    // ② dispose 旧车（geometry/material/texture 逐个释放 + removeFromParent）
+    this.car.dispose();
+    // ③ 按档位重建（carHash 只对初始 `#car=v800w` 生效；卡片选择始终按档位分支）
+    this.carId = carId;
+    this.car = this.buildCarAdapter(carId, this.carHash === 'v800w' && carId === 'v800' ? this.carHash : undefined);
+    this.scene.add(this.car.root);
+    // ④ 换 drive 模型（new Drive 构造已 resetToStart 到当前赛道起点）
+    this.drive = new Drive(getDriveModel(carId));
+    this.drive.onImpact = (strength, x, y, z) => this.onImpact(strength, x, y, z);
+    this.drive.onBodyPose = (roll, pitch) => this.car.applyWheelSuspension?.(roll, pitch);
+    // ⑤ 更新 profile / 机位 / 内饰视角 / 可见性入口
+    this.profile = getVehicleProfile(carId);
+    this.rig.setViewScale(this.profile.cameraScale ?? 1);
+    const interiorViews = (this.car as CarLike & { interiorViews?: InteriorViews }).interiorViews ?? null;
+    this.applyVisibility = (
+      this.car as CarLike & { applyVisibility?: (state: { interior: boolean }) => void }
+    ).applyVisibility;
+    this.rig.setInteriorViews(interiorViews);
+    // ⑥ 持久化 + 菜单高亮 + 灯光
+    setActiveVehicle(carId);
+    this.menu.setActiveCar(carId);
+    this.car.setHeadlights(true);
+    // 作废当前圈（物理模型已变，圈时不可比；最佳按赛道 key 保留）
+    if (wasActive) {
+      this.lap.resetLap();
+      this.lapView = EMPTY_LAP_STATE;
+      this.lapViewAt = -1;
+      this.hud.setVisible(false);
+    }
+    // ⑦ 位姿吸附（首帧直接贴新位姿，无横移）
+    this.snapPrevPose();
   }
 
   /* ══ 运行控制 ═══════════════════════════════════════════════════════════ */
