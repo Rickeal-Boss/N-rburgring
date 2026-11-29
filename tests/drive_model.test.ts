@@ -14,7 +14,7 @@
  *   · R 复位后 lateral ≈ 0
  */
 import { describe, expect, it } from 'vitest';
-import { Drive, DRIVE_MODEL, getDriveModel, IDLE_INPUT, type DriveInput } from '../src/core/Drive';
+import { Drive, DRIVE_MODEL, getDriveModel, gripEllipseFactor, IDLE_INPUT, type DriveInput } from '../src/core/Drive';
 import { autopilotInput } from '../src/core/AutoPilot';
 import { GRAVITY, MS_TO_KMH } from '../src/config/physics';
 
@@ -264,5 +264,26 @@ describe('drive model calibration', () => {
     // 调试实测 brake≈0.3825 / coast≈0.3683（+3.9%）；容差 1% 防采样噪声误报。
     // 耦合幅值 loadBalanceGain 0.10·|axN|（此处 |axN|≈0.33）⇒ 理论 +3.3%，实测吻合。
     expect(yBrake).toBeGreaterThan(yCoast * 1.01);
+  });
+
+  it('V59 AC 轮胎力椭圆（grip circle）：横向抓地因子沿纵向使用单调下滑且单轴回归', () => {
+    // 椭圆因子 = 1 - gain·(1 - sqrt(max(0.16, 1-axNorm²)))
+    const g = DRIVE_MODEL.gripEllipseGain;
+    // ① 单轴基线：axNorm=0（纯横向/直线稳态）→ 因子恒 1（转弯半径/直线制动不受影响）
+    expect(gripEllipseFactor(0, g)).toBeCloseTo(1, 6);
+    // ② 全纵：axNorm=1 → 1 - gain·0.6（gain=0.3 ⇒ 0.82，横向降 ~18%，不锁死）
+    expect(gripEllipseFactor(1, g)).toBeCloseTo(1 - g * 0.6, 6);
+    expect(gripEllipseFactor(1, g)).toBeGreaterThan(0.5);
+    // ③ 单调递减：axNorm 越大横向抓地越低（联合工况沿椭圆下滑）
+    expect(gripEllipseFactor(0.2, g)).toBeGreaterThan(gripEllipseFactor(0.5, g));
+    expect(gripEllipseFactor(0.5, g)).toBeGreaterThan(gripEllipseFactor(0.9, g));
+    // ④ 部分制动 axN≈0.33（V57 测试点）：椭圆削 ~1.7%，**弱于 V57 +3.3% 过转信号** ⇒
+    //    V57「制动入弯甩尾」回归仍过转（yBrake>yCoast 断言由上一用例独立覆盖）
+    const f033 = gripEllipseFactor(0.33, g);
+    expect(f033).toBeGreaterThan(0.97); // 削 < 3%（V57 过转 +3.3% 仍主导）
+    expect(f033).toBeLessThan(1); // 椭圆确实在联合工况生效（非恒 1）
+    // ⑤ gain 敏感：gain=0 时恒 1（无椭圆），gain 越大降得越深
+    expect(gripEllipseFactor(0.8, 0)).toBeCloseTo(1, 6);
+    expect(gripEllipseFactor(0.8, 0.5)).toBeLessThan(gripEllipseFactor(0.8, 0.2));
   });
 });

@@ -160,7 +160,18 @@ export const DRIVE_MODEL = {
    */
   loadBalanceGain: 0.1,
   /** 载荷转移耦合渐入速度（km/h）：balanceStartKmh → +20 线性渐入 */
-  balanceStartKmh: 40
+  balanceStartKmh: 40,
+  /**
+   * V59 AC 式轮胎力椭圆（grip circle）联合工况横向抓地**增益**。
+   * 椭圆 (Fx/Fx_max)²+(Fy/Fy_max)²=1 ⇒ 纵向已用 axNorm 份时横向上限降为
+   * gripLat·(1 - gripEllipseGain·(1 - sqrt(1-axNorm²)))。
+   * ⚠ 增益 0.3（联合工况适度）：全刹(axNorm=1)时横向降 ~18%，但**弱于 V57 载荷转移
+   * 过转信号**——物理上载荷转移过转可主导、轮胎联合滑移是次级软化，二者合理共存；
+   * 保 V57「制动入弯甩尾」回归（axN≈0.33 时椭圆削 ~1.7% < V57 的 +3.3%，净仍过转）。
+   * 只削横向（cap/latUse），纵向（longAvail/driveAvail）仍用原 gripLat ⇒ 直线制动/
+   * 0-100/18km/h 定半径稳态回归基线。
+   */
+  gripEllipseGain: 0.3
 } as const;
 
 /** 驱动模型形状：DRIVE_MODEL 各键放宽为 number（供按车覆盖，R7 与 V800 同构） */
@@ -219,6 +230,19 @@ export const DRIVE_MODEL_DING: DriveModel = {
 /** 按车取驱动模型（缺省/未知 = V800 基线，逐位不变） */
 export function getDriveModel(carId: string): DriveModel {
   return carId === 'r7' ? DRIVE_MODEL_R7 : carId === 'ding' ? DRIVE_MODEL_DING : DRIVE_MODEL;
+}
+
+/**
+ * V59 AC 式轮胎力椭圆横向抓地因子（纯函数，可单测）。
+ * `1 - gain·(1 - sqrt(max(0.16, 1-axNorm²)))`：
+ *   · axNorm=0（纯横向/直线稳态）→ 1（基线不变）
+ *   · axNorm→1（全纵）→ 1 - gain·0.6（gain=0.3 ⇒ 0.82，横向降 ~18%，不锁死）
+ *   · 随 axNorm 单调递减（联合工况横向抓地沿椭圆下滑）
+ * ⚠ 增益 0.3 弱于 V57 载荷转移过转信号 ⇒ 保「制动入弯甩尾」回归（V52 铁律：数值为准）。
+ */
+export function gripEllipseFactor(axNorm: number, gain: number): number {
+  const a = Math.min(1, Math.abs(axNorm));
+  return 1 - gain * (1 - Math.sqrt(Math.max(0.16, 1 - a * a)));
 }
 
 /** 甩尾 slip 视觉增益（V57 AC 载荷转移耦合的甩尾分量；手刹漂移另由 rearGrip 通道驱动） */
@@ -550,11 +574,22 @@ export class Drive {
     //   随速渐入（40→60km/h），**只调 yaw 分配，不动总摩擦圆 gripLat** ⇒ 制动距离/0-100/
     //   转弯半径@18km/h 基线不变（speedGate=0 时耦合为 0，drive_model 回归覆盖）。
     const axN = clamp(st.accel / D.brakeDecelMs2, -1, 1); // −1 急刹 .. +1 急加速
+    // V59 AC 式轮胎力椭圆（grip circle）联合工况：横向抓地上限被纵向使用削。
+    // (Fx/Fx_max)²+(Fy/Fy_max)²=1 ⇒ 纵向已用 axNorm 份时，横向上限沿椭圆降为
+    // gripLat·(1 - gripEllipseGain·(1 - sqrt(1-axNorm²)))（增益 0.3，全刹降 ~18%，
+    // 弱于 V57 过转信号 ⇒ 保 V57「制动入弯甩尾」回归）。
+    // ⚠ 只削**横向**上限（cap/latUse），**不动纵向**（longAvail/driveAvail 仍用原 gripLat）：
+    //   纯直线制动（latUse=0）/0-100（latUse=0）/18km/h 定半径稳态（axN≈0）均回归基线；
+    //   联合工况（制动入弯/出弯加速）横向上限沿椭圆下降 ⇒ 拟真联合滑移（V52 铁律：数值为准）。
+    const axNorm = Math.min(1, Math.abs(axN));
+    const gripLatEff = gripLat * gripEllipseFactor(axNorm, D.gripEllipseGain);
     const balanceGate = clamp((speedKmh - D.balanceStartKmh) / 20, 0, 1);
     const loadBal =
       1 + clamp(-D.loadBalanceGain * axN, -D.loadBalanceGain, D.loadBalanceGain) * balanceGate;
     const driftYawBoost = (1 + (1 - st.rearGrip) * 0.35) * loadBal;
-    const cap = Math.min(D.maxYawRate, (gripLat / Math.max(av, D.refSpeedMs)) * driftYawBoost);
+    // V59：横向 yaw 上限用椭圆修正后的 gripLatEff（纵向占用削横向）——联合工况下
+    // 制动入弯/出弯加速时横摆能力沿椭圆下降（AC 联合滑移），单轴稳态回归 gripLat。
+    const cap = Math.min(D.maxYawRate, (gripLatEff / Math.max(av, D.refSpeedMs)) * driftYawBoost);
     // V3 轮胎侧偏非线性过渡：载荷利用率 u = |yawRate·v|/gripLat 接近极限（>0.85）时
     // 前轮侧偏角增大 → 抓地渐进下滑 → 转向响应渐钝（推头/滑移前兆），幅值 ≤4%。
     // 低速转弯利用率仅 ~0.5（不触发），故转弯半径 / 低速手感不受影响；只软化高速极限区。
@@ -571,7 +606,10 @@ export class Drive {
     const scrub = over > 0 ? Math.min(1.5, 0.02 * over * av) : 0;
 
     /* ── 4. 纵向力：电机（恒扭矩→恒功率）+ 制动（1.1g ABS）+ 阻力 ─────── */
-    const latUse = Math.min(gripLat, Math.abs(st.yawRate * v));
+    // V59 椭圆：横向实际使用 latUse 用椭圆修正后的 gripLatEff（纵占横削）；
+    // 纵向可用 longAvail/driveAvail 仍用**原** gripLat（横轴）——纵向基线
+    // （直线制动/0-100）不受椭圆影响，只受联合工况的横向占用削（AC 椭圆对称）。
+    const latUse = Math.min(gripLatEff, Math.abs(st.yawRate * v));
     const longAvail = Math.sqrt(Math.max(0, D.brakeDecelMs2 * D.brakeDecelMs2 - latUse * latUse));
     const driveAvail = Math.sqrt(Math.max(0, gripLat * gripLat - latUse * latUse));
     // V3 起步扭矩爬坡：0→12km/h 驱动极限从 90% 线性爬满（重车起步沉稳不窜，
