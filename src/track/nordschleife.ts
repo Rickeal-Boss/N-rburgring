@@ -563,24 +563,30 @@ export class Nordschleife {
         bestI = i;
       }
     }
-    // 在 bestI 前后各 2 个采样内做抛物线细化
-    const at = (i: number): number => {
-      const ii = ((i % n) + n) % n;
-      const dx = this.center[ii * 3] - x;
-      const dz = this.center[ii * 3 + 2] - z;
-      return dx * dx + dz * dz;
-    };
-    let lo = bestI - 1;
-    let hi = bestI + 1;
-    for (let it = 0; it < 8; it++) {
-      const m1 = lo + (hi - lo) / 3;
-      const m2 = hi - (hi - lo) / 3;
-      const i1 = Math.round(m1);
-      const i2 = Math.round(m2);
-      if (at(i1) < at(i2)) hi = m2;
-      else lo = m1;
+    // V60 定谳：原「8 次三元 + Math.round」塌缩回最近采样（s 恒为整数索引×spacing），
+    // 在坡上造成车体 Y 每 4m 跳 ~0.34m 的海豚跳 + vGround=Δy/dt 伪垂直速度（~41m/s）。
+    // 改为 bestI 邻域 4 段**连续弦投影**（XZ 中心线分段线性，s 连续无 4m 量化）。
+    // 取最小距离的段；t 钳制 [0,1] 保证投影落在段内（点贴线/离轴均正确）。
+    let bestD2 = Infinity;
+    let bestS = bestI * this.spacing;
+    for (let off = -2; off <= 1; off++) {
+      const i0 = off;
+      const a = ((bestI + i0) % n + n) % n;
+      const b = ((bestI + i0 + 1) % n + n) % n;
+      const ax = this.center[a * 3], az = this.center[a * 3 + 2];
+      const bx = this.center[b * 3], bz = this.center[b * 3 + 2];
+      const sx = bx - ax, sz = bz - az;
+      const len2 = sx * sx + sz * sz || 1;
+      let t = ((x - ax) * sx + (z - az) * sz) / len2;
+      t = t < 0 ? 0 : t > 1 ? 1 : t;
+      const px = ax + sx * t, pz = az + sz * t;
+      const d2 = (x - px) * (x - px) + (z - pz) * (z - pz);
+      if (d2 < bestD2) {
+        bestD2 = d2;
+        bestS = (bestI + i0 + t) * this.spacing;
+      }
     }
-    const s = (((lo + hi) / 2) * this.spacing) % this.length;
+    const s = bestS % this.length;
     return s < 0 ? s + this.length : s;
   }
 
