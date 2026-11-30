@@ -17,7 +17,7 @@
  */
 import * as THREE from 'three';
 import { getTrack, getCurrentMode, selectApexes, KARUSSELL_S } from '../track/nordschleife';
-import { KERB_LIP, crownHeightAt } from '../track/surface';
+import { KERB_LIP, crownHeightAt, terrainHeight } from '../track/surface';
 import { mergeSafe } from '../util/geo';
 import { makeLcg } from '../util/math';
 import { canvasTexture, makeCanvas, textTexture } from '../util/canvasTex';
@@ -1185,6 +1185,20 @@ export class Track {
     );
     group.quaternion.setFromRotationMatrix(basis);
     group.position.set(center.x, center.y, center.z);
+    // V62 龙门架立柱接地（audit-north 实锤：原立柱底对齐路面**中心平面** ⇒ 悬浮 0.389m）。
+    // 立柱底贴 terrainHeight(0, ±11.7)（±11.7 在路肩外缘 11.6m 的土带，terrain 比 center 低）。
+    // ⚠ at() 返回共享对象 —— 先拷贝 f 标量，再调 terrainHeight（其内部 getTrack().at(0)
+    // 会覆盖 f 的 scratch），否则读到被覆盖的 right/up 得假 Δy。立柱 y 再 -0.05 埋入防浮。
+    const gcy = f.center.y;
+    const gry = f.right.y;
+    const guy = f.up.y || 1;
+    for (let pi = 0; pi < 2; pi++) {
+      const side = pi === 0 ? -1 : 1;
+      const terr = terrainHeight(0, side * 11.7);
+      const dy = (terr - gcy - gry * side * 11.7) / guy;
+      const pillar = group.children[pi] as THREE.Mesh;
+      pillar.position.set(side * 11.7, 3.1 + dy - 0.05, 0);
+    }
     return group;
   }
 
