@@ -1,0 +1,103 @@
+/**
+ * 护栏横向位置（guardrail lateral）+ 砾石带外缘（gravel outer）—— 方案 1 分段。
+ *
+ * 纯函数（零 three / 零 DOM），Track.ts（渲染）与 Drive.ts（物理 railLimit）共用，
+ * 保证「护栏在哪、车就能到哪」一致。
+ *
+ * 真实纽北横断面：多数弯 Armco 近距（Green Hell），仅少数现代化径流弯
+ * （Aremberg/Brünnchen 1982-83、Flugplatz 2015）有宽砾石带。本模块把护栏外移
+ * 与砾石加宽**只在现代径流弯窗口**做（护栏 11.2→14.5、砾石外缘 11.1→13.5），
+ * 其余保留近距 Armco（11.2）+ 2.5m 砾石（8.6-11.1）。
+ *
+ * ⚠ 窗口中心为**几何定位**（selectApexes 最急弯，V40：km 标签与几何非线性错位，
+ * 勿用 cornerData km）。已避看台（6400 Aremberg / 18250 Brünnchen / 19700
+ * Schwalbenschwanz）、避 Karussell（20600）、避起终线发夹（<2000）。南环无现代
+ * 径流弯（保留近距 Armco）。
+ */
+import { getCurrentMode } from './nordschleife';
+
+/** 护栏基准横向（m）——急弯近距 Armco */
+export const GUARDRAIL_BASE = 11.2;
+/** 现代径流弯护栏外移目标（m） */
+export const GUARDRAIL_MODERN = 14.5;
+/** 砾石带基准外缘（m）—— 2.5m 砾石（8.6→11.1） */
+export const GRAVEL_OUTER_BASE = 11.1;
+/** 现代径流弯砾石带外缘（m）—— 4.9m 砾石（8.6→13.5） */
+export const GRAVEL_OUTER_MODERN = 13.5;
+/** 现代弯护栏外移后 railLimit 目标（m）：车外缘 13.0、护栏内缘 14.5 余 1.5m */
+export const RAIL_LIMIT_MODERN = 12.0;
+/** 现代弯窗口半宽（m）：|s−center|≤50 满值 */
+const PLATEAU = 50;
+/** cos² 过渡带宽（m）：50→110 平滑降到基准 */
+const TRANS = 60;
+/**
+ * 现代径流弯窗口中心（m，几何定位）。
+ * 北环：5875（Aremberg 区，Schwedenkreuz crest 后最急右弯）/ 9500 / 12310（中段最急左弯）。
+ * 南环：无现代径流弯。
+ */
+const MODERN_CENTERS: Readonly<Record<string, readonly number[]>> = {
+  nordschleife: [5875, 9500, 12310],
+  suedschleife: []
+};
+
+function modernCenters(): readonly number[] {
+  return MODERN_CENTERS[getCurrentMode()] ?? [];
+}
+
+/**
+ * 单个窗口在 s 处的贡献权重（0=基准、1=满值，cos² 过渡）。
+ * @param center 窗口中心
+ * @param s      弧长
+ */
+function windowWeight(center: number, s: number): number {
+  const d = Math.abs(s - center);
+  if (d <= PLATEAU) return 1;
+  if (d >= PLATEAU + TRANS) return 0;
+  const t = (d - PLATEAU) / TRANS;
+  const c = Math.cos((t * Math.PI) / 2);
+  return c * c;
+}
+
+/** s 处护栏横向（m）：基准 + 各现代弯窗口抬升（取最大值，周期闭合无接缝） */
+export function guardrailLateral(s: number): number {
+  let lat = GUARDRAIL_BASE;
+  for (const c of modernCenters()) {
+    const w = windowWeight(c, s);
+    if (w > 0) lat = Math.max(lat, GUARDRAIL_BASE + (GUARDRAIL_MODERN - GUARDRAIL_BASE) * w);
+  }
+  return lat;
+}
+
+/** s 处砾石带外缘（m）：与护栏同窗口（11.1 基准 / 13.5 现代弯） */
+export function gravelOuter(s: number): number {
+  let lat = GRAVEL_OUTER_BASE;
+  for (const c of modernCenters()) {
+    const w = windowWeight(c, s);
+    if (w > 0) lat = Math.max(lat, GRAVEL_OUTER_BASE + (GRAVEL_OUTER_MODERN - GRAVEL_OUTER_BASE) * w);
+  }
+  return lat;
+}
+
+/** 现代弯权重（0..1）：护栏相对基准的抬升比例，供设施/观众/喷绘离散外移 */
+export function modernWeight(s: number): number {
+  return Math.min(1, Math.max(0, (guardrailLateral(s) - GUARDRAIL_BASE) / (GUARDRAIL_MODERN - GUARDRAIL_BASE)));
+}
+
+/** 设施同步外移量（m）：现代弯 +3.3、其余 0 */
+export function guardrailShiftAt(s: number): number {
+  return guardrailLateral(s) - GUARDRAIL_BASE;
+}
+
+/** 是否在护栏外移走廊内（现代弯满值窗口内） */
+export function isModernAt(s: number): boolean {
+  return guardrailLateral(s) > GUARDRAIL_BASE + 0.01;
+}
+
+/**
+ * 护栏碰撞横向极限（m）：车中线钳制。
+ * 基准 = base（Drive model railLimit 10.1，车外缘 11.1 < 11.2 余 0.1m）；
+ * 现代弯线性升到 RAIL_LIMIT_MODERN（12.0，车外缘 13.0 < 14.5 余 1.5m）。
+ */
+export function railLimitAt(s: number, base: number): number {
+  return base + (RAIL_LIMIT_MODERN - base) * modernWeight(s);
+}

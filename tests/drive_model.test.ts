@@ -10,7 +10,7 @@
  *   · 低速满舵转弯半径 4~6m（34° 转角 / 3.43m 轴距 → 几何 5.0m，被 maxYawRate 0.9 兜住）
  *   · 高速 yawRate 必须被 gripLat/max(v, 5.5) 钳住（D2 把转角表放宽到 0.48rad 后，
  *     高速的限幅**只能**来自摩擦圆——这一条是「放宽转角不会变成瞬转」的证据）
- *   · 护栏 |lateral| ≤ 10.7（railLimit 10.6 + 1 步容差）
+ *   · 护栏 |lateral| ≤ 12.8（现代径流弯 railLimit 12.0 + 1 步容差；急弯 railLimit 10.1）
  *   · R 复位后 lateral ≈ 0
  */
 import { describe, expect, it } from 'vitest';
@@ -149,7 +149,7 @@ describe('drive model calibration', () => {
     expect(worstOver).toBeLessThan(Math.max(0.01, maxYaw * 0.02));
   });
 
-  it('全油门满舵乱开也不会穿护栏（|lateral| ≤ 10.7）', () => {
+  it('全油门满舵乱开也不会穿护栏（|lateral| ≤ 12.8，现代弯 railLimit 12.0）', () => {
     const drive = new Drive();
     drive.resetToStart();
     let maxLat = 0;
@@ -158,7 +158,7 @@ describe('drive model calibration', () => {
       input.steer = Math.sin(drive.state.s * 0.02) > 0 ? 1 : -1;
       maxLat = Math.max(maxLat, Math.abs(drive.state.lateral));
     });
-    expect(maxLat).toBeLessThanOrEqual(10.7);
+    expect(maxLat).toBeLessThanOrEqual(12.8);
   });
 
   it('R 复位后 lateral ≈ 0 且速度归零', () => {
@@ -218,7 +218,7 @@ describe('drive model calibration', () => {
       input.steer = Math.sin(drive.state.s * 0.02) > 0 ? 1 : -1;
       maxLat = Math.max(maxLat, Math.abs(drive.state.lateral));
     });
-    expect(maxLat).toBeLessThanOrEqual(10.7);
+    expect(maxLat).toBeLessThanOrEqual(12.8);
     expect(Number.isFinite(drive.state.x)).toBe(true);
     expect(Number.isFinite(drive.state.y)).toBe(true);
     expect(Number.isFinite(drive.state.speed)).toBe(true);

@@ -17,6 +17,7 @@
  */
 import { BRAKE, DRIVE as DRIVE_POWER, GRAVITY, MS_TO_KMH, VEHICLE } from '../config/physics';
 import { getTrack } from '../track/nordschleife';
+import { gravelOuter, railLimitAt } from '../track/guardrail';
 import { surfaceHeight, gripAt } from '../track/surface';
 import { nextCornerAt } from '../track/cornerData';
 import { clamp, damp } from '../util/math';
@@ -525,10 +526,12 @@ export class Drive {
     /* ── 3. 横向：yawRate = v·tan(δ)/L，摩擦圆钳 |v·yawRate| ≤ μg ─────── */
     const latAbs = Math.abs(lateral);
     const onShoulder = latAbs > 8.4;
-    // V21 砾石抓地深度渐变：|lateral| 8.4→0.86 .. 10.1（护栏前）→0.72，路面恒 1.0。
+    // V21 砾石抓地深度渐变：|lateral| 8.4→0.86 .. 砾石带外缘(gravelOuter(s))→0.72，路面恒 1.0。
+    // 现代径流弯砾石带加宽（外缘 13.5）⇒ 抓地随深度滑到带外缘；急弯砾石带外缘 11.1。
     // 跑宽上砾石（弯道外侧跑偏区）抓地随深度线性下滑，真正付出抓地代价。
+    const gOuter = gravelOuter(s);
     const shoulderFactor = onShoulder
-      ? D.shoulderGrip - (D.shoulderGrip - D.gravelGripFloor) * clamp((latAbs - 8.4) / (10.1 - 8.4), 0, 1)
+      ? D.shoulderGrip - (D.shoulderGrip - D.gravelGripFloor) * clamp((latAbs - 8.4) / (gOuter - 8.4), 0, 1)
       : 1;
     const mu =
       D.tyreMu *
@@ -749,11 +752,14 @@ export class Drive {
       this.lastSurfaceY = surfaceY;
     }
 
-    /* ── 8. 护栏碰撞（|lateral| > 10.6）：推回 + 切向保速 + 撞击回调 ──── */
+    /* ── 8. 护栏碰撞（|lateral| > railLimit(s)）：推回 + 切向保速 + 撞击回调 ──── */
+    // 现代径流弯护栏外移（14.5）⇒ railLimit(s) 升到 12.0（车外缘 13.0、离护栏 1.5m）；
+    // 急弯保持 10.1（车外缘 11.1、离护栏 0.1m）。穿模红线 = railLimit(s)+车半宽 1.006。
     this.impactCooldown = Math.max(0, this.impactCooldown - dt);
-    if (Math.abs(lateral) > D.railLimit) {
+    const railLimit = railLimitAt(s, D.railLimit);
+    if (Math.abs(lateral) > railLimit) {
       const sign = lateral > 0 ? 1 : -1;
-      const lat = sign * D.railLimit;
+      const lat = sign * railLimit;
       st.x = f.center.x + f.right.x * lat;
       st.z = f.center.z + f.right.z * lat;
       st.y = surfaceHeight(s, lat);

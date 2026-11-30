@@ -21,6 +21,7 @@
  */
 import * as THREE from 'three';
 import { getTrack, getCurrentMode, selectApexes } from '../track/nordschleife';
+import { modernWeight } from '../track/guardrail';
 import { mergeSafe } from '../util/geo';
 import { makeLcg } from '../util/math';
 import { canvasTexture, makeCanvas } from '../util/canvasTex';
@@ -1249,10 +1250,12 @@ export class Scenery {
     const crowdSpots: { s: number; lateral: number; y: number; hue: number }[] = [];
     for (const apex of apexes) {
       const outside = apex.c > 0 ? 1 : -1; // curv>0 左弯 ⇒ 外侧 +right；curv<0 ⇒ 外侧 −right
+      // 现代径流弯观众同步外移 +2m（护栏 14.5 后草地，避轮胎墙 15.7/制动牌 16.1）
+      const crowdShift = 2 * modernWeight(apex.s);
       const n = 10 + Math.floor(RND() * 9); // 每 apex 10-18 人
       for (let i = 0; i < n; i++) {
         const ss = apex.s + (RND() - 0.5) * 50; // apex±25m 沿弧长
-        const lateral = outside * (15 + RND() * 3); // 外侧 15-18m
+        const lateral = outside * (15 + crowdShift + RND() * 3); // 外侧 15-18（现代弯 17-20）
         const p = terrainPoint(ss, lateral, new THREE.Vector3());
         p.y += 0.25; // 小盒半高 0.25，底贴草地
         crowdSpots.push({ s: ss, lateral, y: p.y, hue: RND() });
@@ -1414,8 +1417,10 @@ export class Scenery {
     let base = 0;
     for (const apex of apexes) {
       const outside = apex.c > 0 ? 1 : -1; // curv>0 左弯 ⇒ 外侧 +right；curv<0 ⇒ 外侧 −right
-      const latNear = outside * 13.0; // 近路面（护栏后 0.9m）
-      const latFar = outside * 15.5; // 远草地（观众 [15,18] 内侧，喷绘在观众前）
+      // 现代径流弯喷绘同步外移 +2m（护栏后草地，观众 [17,20] 内侧）
+      const adShift = 2 * modernWeight(apex.s);
+      const latNear = outside * (13.0 + adShift); // 近路面（护栏后）
+      const latFar = outside * (15.5 + adShift); // 远草地（观众内侧，喷绘在观众前）
       // 递增列序（法线朝上）：col0=latMin、col1=latMax。
       // v 语义「近路面→0 / 远草地→1」——与 V23 buildPitLane（近路面 v=0）完全一致，
       // 保证贴地文字读向与 V23 PIT 相同（读正）。u/v 相对世界固定（u=tangent、v=lateral），

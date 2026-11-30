@@ -17,6 +17,7 @@
  */
 import * as THREE from 'three';
 import { getTrack, getCurrentMode, selectApexes, KARUSSELL_S } from '../track/nordschleife';
+import { guardrailLateral, gravelOuter, guardrailShiftAt } from '../track/guardrail';
 import { KERB_LIP, crownHeightAt, terrainHeight } from '../track/surface';
 import { mergeSafe } from '../util/geo';
 import { makeLcg } from '../util/math';
@@ -82,8 +83,7 @@ const GRAVEL_END = 50;
 const GRAVEL_STEP = 4;
 /** 砾石带内缘 |lateral|（m）：路缘 8.4 之外留 0.2m 土肩边 */
 const GRAVEL_INNER = 8.6;
-/** 砾石带外缘 |lateral|（m）：护栏 11.2 内留 0.1m 边距 */
-const GRAVEL_OUTER = 11.1;
+/* 砾石带外缘 = guardrail.ts gravelOuter(s)：基准 11.1（急弯 2.5m）/ 现代径流弯 13.5（4.9m） */
 /** 贴土路肩抬升（m）：沿 up 抬 3cm 防与土路肩 ribbon z-fighting */
 const GRAVEL_LIFT = 0.03;
 /** 砾石基色（暖灰） */
@@ -283,13 +283,15 @@ interface Column {
  * @param vScale  v 方向一个贴图周期对应的弧长（米）
  * @param closed  是否首尾闭合（赛道恒 true）
  * @param dynY    可选动态叠加高度（m，沿 up 方向，如路面排水拱 crown）——不传则行为不变
+ * @param dynX    可选动态横向偏移（m，沿 right 方向，如护栏分段外移）——不传则行为不变
  */
 function buildRibbon(
   columns: readonly Column[],
   spacing: number,
   vScale: number,
   closed = true,
-  dynY?: (s: number, col: Column) => number
+  dynY?: (s: number, col: Column) => number,
+  dynX?: (s: number, col: Column) => number
 ): THREE.BufferGeometry {
   const track = getTrack();
   const n = Math.max(3, Math.round(track.length / spacing));
@@ -309,9 +311,11 @@ function buildRibbon(
       const o = (i * cols + c) * 3;
       // dynY 叠加（如 crown）：cy = col.y + dynY(s,col)，沿 up 抬升（不传则原值）
       const cy = dynY ? col.y + dynY(s, col) : col.y;
-      pos[o] = f.center.x + f.right.x * col.x + f.up.x * cy;
-      pos[o + 1] = f.center.y + f.right.y * col.x + f.up.y * cy;
-      pos[o + 2] = f.center.z + f.right.z * col.x + f.up.z * cy;
+      // dynX 叠加（如护栏分段外移）：cx = col.x + dynX(s,col)，沿 right 偏移（不传则原值）
+      const cx = dynX ? col.x + dynX(s, col) : col.x;
+      pos[o] = f.center.x + f.right.x * cx + f.up.x * cy;
+      pos[o + 1] = f.center.y + f.right.y * cx + f.up.y * cy;
+      pos[o + 2] = f.center.z + f.right.z * cx + f.up.z * cy;
       const t = (i * cols + c) * 2;
       uv[t] = col.u;
       uv[t + 1] = (i * step) / vScale;
@@ -914,11 +918,14 @@ export class Track {
       side: THREE.DoubleSide
     });
     this.materials.push(railMat);
+    // 分段外移：梁横向 = ±guardrailLateral(s)（现代径流弯 14.5、急弯 11.2，cos² 过渡）。
+    // 同拓扑（4 条 strip × 环 × 2 tri），只变横向位置 ⇒ tri 增量 ≈0。
+    const railDynX = (s: number, col: Column): number => Math.sign(col.x) * guardrailLateral(s) - col.x;
     const beamGeo = mergeSafe([
-      buildRibbon(strip(-11.2, 0.43, -11.2, 0.53), 4, 4),
-      buildRibbon(strip(11.2, 0.43, 11.2, 0.53), 4, 4),
-      buildRibbon(strip(-11.2, 0.73, -11.2, 0.83), 4, 4),
-      buildRibbon(strip(11.2, 0.73, 11.2, 0.83), 4, 4)
+      buildRibbon(strip(-11.2, 0.43, -11.2, 0.53), 4, 4, true, undefined, railDynX),
+      buildRibbon(strip(11.2, 0.43, 11.2, 0.53), 4, 4, true, undefined, railDynX),
+      buildRibbon(strip(-11.2, 0.73, -11.2, 0.83), 4, 4, true, undefined, railDynX),
+      buildRibbon(strip(11.2, 0.73, 11.2, 0.83), 4, 4, true, undefined, railDynX)
     ]);
     this.geometries.push(beamGeo);
     const beam = new THREE.Mesh(beamGeo, railMat);
@@ -945,17 +952,23 @@ export class Track {
       const f = track.at(s);
       const heading = Math.atan2(f.tangent.x, f.tangent.z);
       q.setFromAxisAngle(up, heading);
+      // 分段外移：立柱横向 = ±guardrailLateral(s)（现代径流弯 14.5、急弯 11.2）。
+      const railLat = guardrailLateral(s);
       for (const side of [-1, 1]) {
         // 立柱竖直（q 只绕 Y 旋转 ⇒ 局部 Y = 世界 Y），原中心沿 f.up 偏移 0.19 在斜坡处
         // 使立柱底随 f.up.y 波动 + f.up 横向分量漂移 ⇒ 插入路肩下草地或悬空。
         // 改为底贴可见路肩表面（shoulderY 剖面，与 buildRibbon 路肩 ribbon 同源），固定埋入：
-        //   路肩表面 Y = center.y + right.y·(side·11.2) + up.y·shoulderY(11.2)
+        //   路肩表面 Y = center.y + right.y·(side·railLat) + up.y·shoulderY(|railLat|)
         //   立柱中心 Y = 表面Y + (半高 1.32/2 − 埋深 0.15)，横向不再叠加 f.up 漂移。
-        const surfY = f.center.y + f.right.y * side * 11.2 + f.up.y * shoulderY(11.2);
+        //   现代径流弯立柱（|railLat|>11.6，砾石带外）改贴 terrainHeight（shoulderY 只到 11.6）。
+        const lat = side * railLat;
+        const al = Math.abs(lat);
+        const surfY =
+          al <= 11.6 ? f.center.y + f.right.y * lat + f.up.y * shoulderY(al) : terrainHeight(s, lat);
         p.set(
-          f.center.x + f.right.x * side * 11.2,
+          f.center.x + f.right.x * lat,
           surfY + (0.66 - 0.15),
-          f.center.z + f.right.z * side * 11.2
+          f.center.z + f.right.z * lat
         );
         m.compose(p, q, one);
         posts.setMatrixAt(idx++, m);
@@ -989,11 +1002,13 @@ export class Track {
       const f = track.at(s);
       const heading = Math.atan2(f.tangent.x, f.tangent.z);
       rq.setFromAxisAngle(up, heading);
+      // 反光片贴上梁内侧（guardrailLateral − 0.1），随护栏分段外移（现代弯 14.4）
+      const reflLat = guardrailLateral(s) - 0.1;
       for (const side of [-1, 1]) {
         p.set(
-          f.center.x + f.right.x * side * 11.1 + f.up.x * 0.78,
-          f.center.y + f.right.y * side * 11.1 + f.up.y * 0.78,
-          f.center.z + f.right.z * side * 11.1 + f.up.z * 0.78
+          f.center.x + f.right.x * side * reflLat + f.up.x * 0.78,
+          f.center.y + f.right.y * side * reflLat + f.up.y * 0.78,
+          f.center.z + f.right.z * side * reflLat + f.up.z * 0.78
         );
         m.compose(p, rq, one);
         refl.setMatrixAt(ridx++, m);
@@ -1479,24 +1494,32 @@ export class Track {
       const fA = track.at(apex);
       // 弯道外侧符号：curvature>0（左弯）⇒ 外侧 +right；<0（右弯）⇒ −right
       const outside = fA.curvature > 0 ? 1 : -1;
-      // 横向列按增大 signed lateral 排序（绕序朝上，左右弯一致）
-      const lat0 = Math.min(outside * GRAVEL_INNER, outside * GRAVEL_OUTER);
-      const lat1 = Math.max(outside * GRAVEL_INNER, outside * GRAVEL_OUTER);
 
       for (let k = 0; k < segsPerApex; k++) {
         const s0 = apex + GRAVEL_START + k * GRAVEL_STEP;
         const s1 = s0 + GRAVEL_STEP;
         const base = vi;
-        // 4 顶点：s0/s1 × lat0/lat1，顶点级贴土路肩表面（shoulderY + LIFT，沿 up）
-        const quads: ReadonlyArray<readonly [number, number]> = [
-          [s0, lat0],
-          [s0, lat1],
-          [s1, lat0],
-          [s1, lat1]
-        ];
+        // 4 顶点：s0/s1 × 内缘(GRAVEL_INNER)/外缘(gravelOuter(s))。
+        // 现代径流弯外缘=gravelOuter(s)=13.5（宽 4.9m），其余=11.1（宽 2.5m）。
+        // 横向列按增大 signed lateral 排序（绕序朝上，左右弯一致）。
+        const quads: [number, number][] = [];
+        for (const si of [s0, s1]) {
+          const outer = gravelOuter(si);
+          quads.push(
+            [si, Math.min(outside * GRAVEL_INNER, outside * outer)],
+            [si, Math.max(outside * GRAVEL_INNER, outside * outer)]
+          );
+        }
         for (const [si, lat] of quads) {
           const f = track.at(si);
-          const hy = shoulderY(Math.abs(lat)) + GRAVEL_LIFT;
+          const al = Math.abs(lat);
+          // 顶点 Y：|lat|≤11.6 贴土路肩（shoulderY，与路肩 ribbon 同源）；
+          // >11.6（现代弯砾石外缘超出土带 11.6）改贴 terrainHeight——shoulderY 只到 11.6
+          // 会钳 -0.35 使外缘浮 ~0.07m。解 hy 使 世界Y=terrainHeight+LIFT（沿 f.up 反解）。
+          const hy =
+            al <= 11.6
+              ? shoulderY(al) + GRAVEL_LIFT
+              : (terrainHeight(si, lat) + GRAVEL_LIFT - f.center.y - f.right.y * lat) / f.up.y;
           pos[vi * 3] = f.center.x + f.right.x * lat + f.up.x * hy;
           pos[vi * 3 + 1] = f.center.y + f.right.y * lat + f.up.y * hy;
           pos[vi * 3 + 2] = f.center.z + f.right.z * lat + f.up.z * hy;
@@ -1575,13 +1598,13 @@ export class Track {
     // 弯道 apex 选择（与 buildBrakeMarks/buildGravelRunoff 同源，保证同弯配套）
     const apexes = selectApexes(getCurrentMode()).map((p) => p.s);
 
-    // 摆放表：[s, lateral]
+    // 摆放表：[s, lateral]（横幅贴护栏，横向 = guardrailLateral(s)，现代径流弯随护栏外移）
     const placements: [number, number][] = [];
-    for (const [s, side] of STRAIGHT_BANNERS) placements.push([s, side * 11.2]);
+    for (const [s, side] of STRAIGHT_BANNERS) placements.push([s, side * guardrailLateral(s)]);
     for (const apex of apexes) {
       const f = track.at(apex);
       const outside = f.curvature > 0 ? 1 : -1;
-      placements.push([apex + 10, outside * 11.2]);
+      placements.push([apex + 10, outside * guardrailLateral(apex + 10)]);
     }
     if (placements.length === 0) return;
 
@@ -1703,10 +1726,12 @@ export class Track {
     for (const apex of apexes) {
       const fA = track.at(apex);
       const outside = fA.curvature > 0 ? 1 : -1;
+      // 现代径流弯设施同步外移（+guardrailShiftAt；轮胎墙护栏外 0.88m 间距保留）
+      const tireLat = TIRE_LATERAL + guardrailShiftAt(apex);
       for (let c = 0; c < TIRE_COLS; c++) {
         const s = apex + (c - (TIRE_COLS - 1) / 2) * TIRE_COL_STEP;
         const f = track.at(s);
-        terrainPoint(s, outside * TIRE_LATERAL, ground);
+        terrainPoint(s, outside * tireLat, ground);
         rv.set(f.right.x, f.right.y, f.right.z);
         uv3.set(f.up.x, f.up.y, f.up.z);
         tv.set(f.tangent.x, f.tangent.y, f.tangent.z);
@@ -1796,9 +1821,11 @@ export class Track {
     for (const apex of apexes) {
       const fA = track.at(apex);
       const outside = fA.curvature > 0 ? 1 : -1;
+      // 现代径流弯岗亭/旗杆同步外移（+guardrailShiftAt，护栏后间距保留）
+      const marshalLat = MARSHAL_LATERAL + guardrailShiftAt(apex);
       const s = apex + MARSHAL_S_OFFSET;
       const f = track.at(s);
-      terrainPoint(s, outside * MARSHAL_LATERAL, ground);
+      terrainPoint(s, outside * marshalLat, ground);
       rv.set(f.right.x, f.right.y, f.right.z);
       uv3.set(f.up.x, f.up.y, f.up.z);
       tv.set(f.tangent.x, f.tangent.y, f.tangent.z);
@@ -1819,9 +1846,9 @@ export class Track {
       m.compose(pos, q, one);
       addPart(new THREE.BoxGeometry(1.8, 0.15, 1.8), MARSHAL_ROOF_COLOR);
 
-      // 旗杆（沿 right 向外偏 1.2m ⇒ 杆在 15.7，底贴地，中心抬 1.5）
+      // 旗杆（沿 right 向外偏 1.2m ⇒ 杆在 marshalLat+1.2，底贴地，中心抬 1.5）
       const poleGnd = new THREE.Vector3();
-      terrainPoint(s, outside * (MARSHAL_LATERAL + MARSHAL_POLE_OFF), poleGnd);
+      terrainPoint(s, outside * (marshalLat + MARSHAL_POLE_OFF), poleGnd);
       pos.set(
         poleGnd.x + f.up.x * 1.5,
         poleGnd.y + f.up.y * 1.5,
@@ -1937,7 +1964,9 @@ export class Track {
         const marker = BRAKEBOARD_MARKERS[k];
         const s = apex - marker;
         const f = track.at(s);
-        terrainPoint(s, outside * BRAKEBOARD_LATERAL, ground);
+        // 制动牌随局部护栏同步外移（guardrailShiftAt(s)，现代弯入口过渡渐变）
+        const brakeLat = BRAKEBOARD_LATERAL + guardrailShiftAt(s);
+        terrainPoint(s, outside * brakeLat, ground);
         rv.set(f.right.x, f.right.y, f.right.z);
         uv3.set(f.up.x, f.up.y, f.up.z);
         tv.set(f.tangent.x, f.tangent.y, f.tangent.z);
