@@ -54,21 +54,21 @@ export const KARUSSELL_S = 20675;
  * 表项 [s_center, target(rad), halfWidth]。
  */
 export const NORTH_OFF_CAMBER: ReadonlyArray<readonly [number, number, number]> = [
-  [160, -(1.5 * Math.PI) / 180, 60],
-  [304, +(1.5 * Math.PI) / 180, 55],
-  [1064, -(1.5 * Math.PI) / 180, 55],
-  [1240, +(1.5 * Math.PI) / 180, 55],
-  [1408, -(1.5 * Math.PI) / 180, 55],
-  [1564, +(1.5 * Math.PI) / 180, 55],
-  [5868, -(1.5 * Math.PI) / 180, 60]
+  [160, -(2.5 * Math.PI) / 180, 60],
+  [304, +(2.5 * Math.PI) / 180, 55],
+  [1064, -(2.5 * Math.PI) / 180, 55],
+  [1240, +(2.5 * Math.PI) / 180, 55],
+  [1408, -(2.5 * Math.PI) / 180, 55],
+  [1564, +(2.5 * Math.PI) / 180, 55],
+  [5868, -(2.5 * Math.PI) / 180, 60]
 ];
 
 /** 南环 off-camber（均为左弯→右低正号；半径 65-89m，数值定位 R3） */
 export const SUED_OFF_CAMBER: ReadonlyArray<readonly [number, number, number]> = [
-  [1104, +(1.5 * Math.PI) / 180, 55],
-  [3320, +(1.5 * Math.PI) / 180, 55],
-  [3512, +(1.5 * Math.PI) / 180, 55],
-  [5279, +(1.5 * Math.PI) / 180, 60]
+  [1104, +(2.5 * Math.PI) / 180, 55],
+  [3320, +(2.5 * Math.PI) / 180, 55],
+  [3512, +(2.5 * Math.PI) / 180, 55],
+  [5279, +(2.5 * Math.PI) / 180, 60]
 ];
 
 /** 高程剖面：按弧长 s（米）与总长 L（米）返回世界 y 高程（米） */
