@@ -1714,7 +1714,10 @@ export class Scenery {
     const FLIP_Z = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI);
     for (let i = 0; i < curveS.length; i++) {
       const s = curveS[i];
-      const lateral = (i % 2 === 0 ? 1 : -1) * 13.6;
+      // V65 方案1 遗留观察项修复：现代径流弯（9500/12310）chevron 牌原 ±13.6 贴新砾石
+      // 外缘 13.5（仅余 0.1m），随护栏/砾石外移 modernWeight 加权 13.6→15.6（护栏 14.5
+      // 后 1.1m、牌板内缘 15.15>14.5 余 0.65m）；其余急弯 13.6 不变（护栏 11.2 后 2.4m）。
+      const lateral = (i % 2 === 0 ? 1 : -1) * (13.6 + 2.0 * modernWeight(s));
       terrainPoint(s, lateral, p);
       const f = track.at(s);
       // 牌面朝向来车：绕 Y 转 heading，再转 π 使牌面法线指向 −s

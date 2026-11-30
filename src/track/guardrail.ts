@@ -10,9 +10,12 @@
  * 其余保留近距 Armco（11.2）+ 2.5m 砾石（8.6-11.1）。
  *
  * ⚠ 窗口中心为**几何定位**（selectApexes 最急弯，V40：km 标签与几何非线性错位，
- * 勿用 cornerData km）。已避看台（6400 Aremberg / 18250 Brünnchen / 19700
- * Schwalbenschwanz）、避 Karussell（20600）、避起终线发夹（<2000）。南环无现代
- * 径流弯（保留近距 Armco）。
+ * 勿用 cornerData km）。前 3 窗（5875/9500/12310）为 selectApexes 最急弯；18250 为
+ * Brünnchen **谷地径流带**（Phase 2：场景无 Brünnchen 几何弯，|c|<0.002 近直，故非
+ * 弯道径流而是「谷地径流带」——桥 18000 在窗外 140m 无冲突、看台 18250 居中已
+ * clip-safe（最内 15.755>14.5 余 1.255m）、零设施同步因无 apex）。已避看台
+ * （6400 Aremberg / 19700 Schwalbenschwanz）、避 Karussell（20675）、避起终线发夹
+ * （<2000）。南环无现代径流弯（保留近距 Armco）。
  */
 import { getCurrentMode } from './nordschleife';
 
@@ -32,11 +35,13 @@ const PLATEAU = 50;
 const TRANS = 60;
 /**
  * 现代径流弯窗口中心（m，几何定位）。
- * 北环：5875（Aremberg 区，Schwedenkreuz crest 后最急右弯）/ 9500 / 12310（中段最急左弯）。
+ * 北环：5875（Aremberg 区，Schwedenkreuz crest 后最急右弯）/ 9500 / 12310（中段最急左弯）
+ * / 18250（Brünnchen 谷地径流带——Phase 2：无几何弯、桥 18000 窗外 140m、看台居中已
+ * clip-safe、零设施同步）。
  * 南环：无现代径流弯。
  */
 const MODERN_CENTERS: Readonly<Record<string, readonly number[]>> = {
-  nordschleife: [5875, 9500, 12310],
+  nordschleife: [5875, 9500, 12310, 18250],
   suedschleife: []
 };
 
