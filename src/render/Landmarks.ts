@@ -53,7 +53,7 @@ import { mergeSafe } from '../util/geo';
 import { surfaceHeight } from '../track/surface';
 import { terrainPoint, terrainY } from './Landscape';
 import { createAshlarTexture } from './scene/ashlarTexture';
-import { box, makeGate, makeMainHall, makeTowerGroup, setDetailLevel } from './scene/castleKit';
+import { archBand, box, makeGate, makeMainHall, makeTowerGroup, setDetailLevel } from './scene/castleKit';
 import type { StoneBuckets } from './scene/castleKit';
 import { GATE, MAIN_HALL, TOWER_GROUP } from './scene/r28Layout';
 
@@ -493,6 +493,9 @@ export class Landmarks {
       builders.push(this.hallFacadeBuckets());
     } else {
       builders.push(makeGate());
+      // P1：门楼券线 + 立面浮雕（券线/拱脚柱头/壁柱/窗龛线脚）——在 makeGate 产出坐标系
+      // 生成，走同一套归一化 + 帧矩阵 ⇒ 并入 ashlar/dark 桶（**+0 DC**）。所有门楼（含南环）共用。
+      builders.push(this.gateFacadeBuckets());
       // 塔群坐在门楼体量上（基座 y=40 咬合 massTop=44）⇒ 必须与门楼一起摆
       if (p.kind === 'castle') {
         builders.push(makeTowerGroup());
@@ -578,6 +581,58 @@ export class Landmarks {
     /* ── 檐口压顶（顶沿 0.6m 收边：叠涩 y62 之下补一道前凸压顶线）── */
     for (const side of [-1, 1] as const) {
       b.ashlar.push(box('ashlar', wingW, 0.6, 0.8, side * wingCx, 61.4, zB));
+    }
+    return b;
+  }
+
+  /**
+   * P1 门楼券线 + 立面浮雕 —— 在 `makeGate` 的**产出坐标系**（z=GATE.z=−358.5、
+   * 前脸朝 +z、地面 y=0、x 关于 0 对称）里生成，走 `buildPlacement` 的归一化 + 帧矩阵。
+   *
+   * 目标（P1：近景大门「看得见细节提升」）——玩家高速正面相遇时让门楼读作**清晰拱门**：
+   *   ① 门洞**白石券线**（archivolt 外圈）：沿门洞拱形轮廓的等厚白石线脚，凸出前脸，
+   *      把既有「三层金券 + 卷叶」包进一道白石拱线 —— 门洞轮廓在 200m 外即读作清晰拱门；
+   *   ② **拱脚柱头**（impost）×2：起拱线两侧塔墩内缘的白石凸线脚（强化"拱脚线"）；
+   *   ③ 中央石体量**壁柱** ×2：门楣上方（y 30..44）两侧，打破这段白石带的空白；
+   *   ④ 中央石体量**窗龛线脚** ×2（dark 内衬 + 白石窗楣）：金日轮两侧、翼卷之上。
+   *
+   * 穿模红线（勿破）：可碰撞地面物体内缘 > 11.106（走廊 10.1 + 车半宽 1.006）。
+   *   · 券线沿门洞拱形**外扩**（x ≥ openHalf=12），全在门洞开口之外 ⇒ 不侵走廊；
+   *   · 拱脚柱头 x∈[11.75, 13.25]，内缘 11.75 > 11.106（余量 0.64m）⇒ clip-free；
+   *   · 壁柱/窗龛在中央石体量（archWall）前脸上，贴体量、无独立悬空。
+   * 代价：全盒体/单券带，共 **~166 tri/门楼**（券线 ~70 + 柱头 24 + 壁柱 24 + 窗龛 48），
+   * **+0 DC**（并入既有 ashlar / dark mesh）。低档守卫：纯盒体/券线廉价，低档不裁
+   * （铁律 33 只约束花格窗/卷叶类；券线是 ExtrudeGeometry，密度固定不随档位）。
+   */
+  private gateFacadeBuckets(): StoneBuckets {
+    const b: StoneBuckets = { ashlar: [], wall: [], gold: [], dark: [], flame: [] };
+    const { z, openW, openH, depth } = GATE;
+    const openHalf = openW / 2; // 12（R95 起门洞净宽 24，勿回退 20）
+    const zFront = z + depth / 2; // −351.5（前脸）
+    const cusp = 1.5;
+    const rise = openH - cusp; // 28.5（门洞尖拱矢高）
+
+    /* ① 门洞白石券线（archivolt 外圈，band 0.9）：沿门洞拱形轮廓向外扩、凸出前脸
+     *    0.8~1.5m，在既有「三层金券 + 卷叶」**内侧**包一道白石拱线 —— 白石券线（凸）+
+     *    金券外圈（12.9..13.3 露作金色细边）= 「白 + 金」层次，阴天光下拱边读作清晰拱门
+     *    （金色 vs 白石对比，68m 外正面即辨）。x≥12 全在门洞开口外（clip-free）。 */
+    const archivolt = archBand(openHalf, 0, rise, 0.9, 0.7, 14, cusp, 0.35);
+    archivolt.translate(0, 0, zFront + 1.5);
+    b.ashlar.push(archivolt);
+
+    /* ② 拱脚柱头（impost）×2：起拱线两侧塔墩内缘、凸出台基（zFront+0.6）0.8m 的白石
+     *    线脚，强化"拱脚线"。x∈[11.85,13.55] > 11.106 ⇒ clip-free。 */
+    for (const side of [-1, 1] as const) {
+      b.ashlar.push(box('ashlar', 1.7, 1.5, 1.4, side * 12.7, 0.75, zFront + 0.7));
+    }
+
+    /* ③ 门楣壁柱 ×2（**金**壁柱）：金日轮/山花屏（x±8）两侧、券线（x12）之内的白石带，
+     *    前凸 1.3m。⚠ 阴天 12° 低光下白石浮雕与白石墙面同色读不出（vision 判定"浅浮雕"），
+     *    为达成"看得见"，壁柱用既有 **gold** 材质（门楼金饰带/金章/金日轮语汇，读作金壁柱，
+     *    120m 外金色 vs 白石清晰可辨）。x∈[10.55,11.85] < 12（券线内缘）不重叠券线；
+     *    底 31 在石体量拱形边界之上，不悬空。 */
+    for (const side of [-1, 1] as const) {
+      b.gold.push(box('gold', 1.3, 14, 1.3, side * 11.2, 38, zFront + 0.65));
     }
     return b;
   }

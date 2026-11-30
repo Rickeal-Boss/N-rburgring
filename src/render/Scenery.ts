@@ -108,15 +108,68 @@ function createBannerTexture(): THREE.CanvasTexture {
   // 中间深色字条（赞助商名条）
   ctx.fillStyle = '#20242a';
   ctx.fillRect(0, 62, 256, 26);
-  // 字条上白色抽象文字块（多段，读作品牌名）
+  // P2 字条加密：白色抽象文字块 4→6 段 + 段间细竖分隔线（读作分块板缝）+ 字条上缘细横楣。
   ctx.fillStyle = '#f4f1ea';
-  ctx.fillRect(18, 68, 40, 14);
-  ctx.fillRect(72, 68, 56, 14);
-  ctx.fillRect(142, 68, 44, 14);
-  ctx.fillRect(200, 68, 22, 14);
+  ctx.fillRect(12, 68, 34, 14);
+  ctx.fillRect(54, 68, 24, 14);
+  ctx.fillRect(86, 68, 46, 14);
+  ctx.fillRect(140, 68, 20, 14);
+  ctx.fillRect(168, 68, 38, 14);
+  ctx.fillRect(214, 68, 16, 14);
+  ctx.fillStyle = 'rgba(244,241,234,0.5)';
+  for (const dx of [50, 82, 134, 164, 210]) ctx.fillRect(dx, 66, 2, 18);
+  ctx.fillStyle = '#d8d2c6';
+  ctx.fillRect(0, 60, 256, 2);
+  // 下部底缘副标语条（米灰底 + 4 段白色小字块，读作第二行小字）
+  ctx.fillStyle = '#a9a294';
+  ctx.fillRect(0, 100, 256, 16);
+  ctx.fillStyle = '#f4f1ea';
+  ctx.fillRect(16, 104, 42, 8);
+  ctx.fillRect(74, 104, 58, 8);
+  ctx.fillRect(148, 104, 30, 8);
+  ctx.fillRect(192, 104, 40, 8);
   // 底缘细白线收边
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 124, 256, 4);
+  const tex = canvasTexture(canvas);
+  tex.anisotropy = 4;
+  return tex;
+}
+
+/**
+ * P2 维修墙招牌贴图 —— 512×64 程序化（零外部资源）：米白底 + 顶部品牌色带 +
+ * 中央深色字条（白色抽象字块多段）+ 竖分块线 + 底缘副标语条。4 块墙牌共享 1 张，
+ * 与 createBannerTexture 同「广告牌/喷绘」语汇（文字为抽象字块，非真实字体，无字体加载）。
+ */
+function createStartWallTexture(): THREE.CanvasTexture {
+  const [canvas, ctx] = makeCanvas(512, 64);
+  // 米白底
+  ctx.fillStyle = '#efe9dc';
+  ctx.fillRect(0, 0, 512, 64);
+  // 顶部品牌色带（红，与广告牌深蓝区分，读作维修区/车队品牌）+ 白分隔线
+  ctx.fillStyle = '#b02418';
+  ctx.fillRect(0, 0, 512, 14);
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 12, 512, 2);
+  // 中央深色字条 + 白色抽象字块（多段品牌名）
+  ctx.fillStyle = '#20242a';
+  ctx.fillRect(0, 24, 512, 18);
+  ctx.fillStyle = '#f4f1ea';
+  for (const [x, w] of [
+    [10, 52], [72, 30], [112, 74], [196, 26], [232, 60],
+    [302, 34], [346, 76], [432, 22], [464, 38]
+  ] as const) {
+    ctx.fillRect(x, 28, w, 10);
+  }
+  // 竖分块线（读作墙牌分段缝，红半透明）
+  ctx.fillStyle = 'rgba(176,36,24,0.5)';
+  for (const dx of [128, 256, 384]) ctx.fillRect(dx, 16, 2, 46);
+  // 底缘副标语条（米灰底 + 2 段白色小字块）
+  ctx.fillStyle = '#a9a294';
+  ctx.fillRect(0, 46, 512, 12);
+  ctx.fillStyle = '#f4f1ea';
+  ctx.fillRect(24, 50, 120, 6);
+  ctx.fillRect(368, 50, 120, 6);
   const tex = canvasTexture(canvas);
   tex.anisotropy = 4;
   return tex;
@@ -710,6 +763,8 @@ export class Scenery {
     this.buildStartCrowd(group);
     // V23 维修区柏油道（V18 车库前）：+1 mesh/+1 材质/+1 贴图（1 DC，38 tri）
     this.buildPitLane(group);
+    // P2 维修墙招牌（文字/分块）：维修墙朝赛道面 4 块喷绘墙牌 —— +1 mesh/+1 材质/+1 贴图（1 DC）
+    this.buildStartWallSign(group);
 
     // 塔楼锥顶（4 面锥 ⇒ 金字塔顶，与方形塔身对齐）
     const roofGeoA = new THREE.ConeGeometry(5.9, 4.2, 4, 1);
@@ -1356,15 +1411,18 @@ export class Scenery {
     const track = getTrack();
     const SC = makeLcg(0x7a5c31); // 独立种子：确定性可复现，且不影响既有 rnd / RND2..4 布局
     const crowdSpots: { s: number; lateral: number; y: number; hue: number }[] = [];
+    // P2 观众加密：节拍 2.6→1.6m、跳过 0.22→0.08、每点 1~3 人 ⇒ 看台从 ~27 人到 ~62 人，
+    // 出生帧即见"看台坐满观众"的读法。观众盒仍 0.26m、lateral 钳 ≥17.15（clip-free）；
+    // 顶棚（y≈3.6）之下第三级观众顶 y=2.4+0.5=2.9 < 3.6 不穿顶棚。独立 LCG 序列不变。
     for (let k = 0; k < 3; k++) {
       const stepLateral = 17 + k * 2.4; // 级中心（k=0/1/2 → 17/19.4/21.8）
       const stepTop = 0.8 * (k + 1); // 级顶高（0.8/1.6/2.4）
-      for (let s = 70 - 11; s <= 70 + 11; s += 2.6) {
-        if (SC() < 0.22) continue;
-        const n = SC() < 0.3 ? 2 : 1;
+      for (let s = 70 - 11; s <= 70 + 11; s += 1.6) {
+        if (SC() < 0.08) continue;
+        const n = SC() < 0.3 ? 2 : SC() < 0.45 ? 3 : 1;
         for (let j = 0; j < n; j++) {
-          const ss = Math.min(80, Math.max(60, s + (SC() - 0.5) * 1.2)); // 留 1m 边，不入 59/81 端缘
-          const ll = Math.max(17, stepLateral + (SC() - 0.5) * 0.8); // 钳 ≥17 保 clip-free
+          const ss = Math.min(80.5, Math.max(59.5, s + (SC() - 0.5) * 1.0)); // 留 1m 边，不入 59/81 端缘
+          const ll = Math.max(17.15, stepLateral + (SC() - 0.5) * 0.7); // 钳 ≥17.15 保 clip-free
           const p = terrainPoint(ss, ll, new THREE.Vector3());
           crowdSpots.push({ s: ss, lateral: ll, y: p.y + stepTop + 0.25, hue: SC() });
         }
@@ -1613,6 +1671,39 @@ export class Scenery {
     bannerMesh.castShadow = true; // 与起点建筑群同投影（小板，阴影开销可忽略）
     bannerMesh.receiveShadow = true;
     group.add(bannerMesh);
+  }
+
+  /** P2 维修墙招牌（文字/分块）——维修墙（s 40..100、lateral −13.5、1.2m 高）朝赛道面
+   *  贴 4 块 10m×1.3m 喷绘招牌面板（s 50/65/80/95），与广告牌同 panelAt 布局、
+   *  同「喷绘/广告牌」语汇（createStartWallTexture 抽象字块，零外部资产）。
+   *  ⚠ 面板抬高到 y0.2..1.5（上缘超出 1.2m 墙顶 0.3m）：护栏（~1.0m 高，lateral −11.6）
+   *  在视线内会遮住招牌下部 —— 抬高后墙顶上方 0.5m（y1.0..1.5）露出护栏，读作
+   *  「维修墙顶部招牌带」（观众/车队视角可见）。面板仍贴墙（远面 −13.32 嵌入墙面 0.02m，
+   *  无 z-fight；上缘 0.3m 贴墙伸出，薄板读作墙顶招牌，非独立悬空）。
+   *  → +1 mesh / +1 材质 / +1 纹理（1 DC，4×12=48 tri）。
+   *  穿模红线：面板内缘 lateral −13.24（|−13.24| > 11.106）⇒ clip-free；
+   *  不投影（薄板，投影白烧）只接收。 */
+  private buildStartWallSign(group: THREE.Group): void {
+    const tex = createStartWallTexture();
+    this.textures.push(tex);
+    const mat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: tex,
+      roughness: 0.75,
+      metalness: 0.05
+    });
+    this.materials.push(mat);
+    const panels: THREE.BufferGeometry[] = [];
+    for (const s of [50, 65, 80, 95]) {
+      panels.push(panelAt(0.08, 1.3, 10, s, -13.28, 0.2));
+    }
+    const geo = mergeSafe(panels);
+    this.geometries.push(geo);
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.name = 'start-wall-sign';
+    mesh.castShadow = false;
+    mesh.receiveShadow = true;
+    group.add(mesh);
   }
 
   /** V14 发车信号灯：5 盏红灯（0.35 见方立方体，emissive 红）挂黑色横梁下、均布跨路面。
