@@ -612,13 +612,14 @@ export class Landmarks {
     const cusp = 1.5;
     const rise = openH - cusp; // 28.5（门洞尖拱矢高）
 
-    /* ① 门洞白石券线（archivolt 外圈，band 0.9）：沿门洞拱形轮廓向外扩、凸出前脸
-     *    0.8~1.5m，在既有「三层金券 + 卷叶」**内侧**包一道白石拱线 —— 白石券线（凸）+
-     *    金券外圈（12.9..13.3 露作金色细边）= 「白 + 金」层次，阴天光下拱边读作清晰拱门
-     *    （金色 vs 白石对比，68m 外正面即辨）。x≥12 全在门洞开口外（clip-free）。 */
+    /* ① 门洞券线（archivolt 外圈，band 0.9，**金**）：沿门洞拱形轮廓向外扩、凸出前脸
+     *    0.8~1.5m，在既有「三层金券 + 卷叶」**内侧**包一道金色拱线。⚠ 阴天 12° 低光下
+     *    白石券线与白石墙面同色读不出（vision 判定"浅浮雕"，拱线清晰度仅由金券提供），
+     *    为达成"看得见"，券线与③壁柱一致用既有 **gold** 材质（门楼金饰带/金章/金日轮
+     *    语汇，读作金券线，120m 外金色 vs 白石清晰可辨）。x≥12 全在门洞开口外（clip-free）。 */
     const archivolt = archBand(openHalf, 0, rise, 0.9, 0.7, 14, cusp, 0.35);
     archivolt.translate(0, 0, zFront + 1.5);
-    b.ashlar.push(archivolt);
+    b.gold.push(archivolt);
 
     /* ② 拱脚柱头（impost）×2：起拱线两侧塔墩内缘、凸出台基（zFront+0.6）0.8m 的白石
      *    线脚，强化"拱脚线"。x∈[11.85,13.55] > 11.106 ⇒ clip-free。 */
