@@ -17,7 +17,7 @@
  */
 import * as THREE from 'three';
 import { getTrack, getCurrentMode, selectApexes, KARUSSELL_S } from '../track/nordschleife';
-import { KERB_LIP } from '../track/surface';
+import { KERB_LIP, crownHeightAt } from '../track/surface';
 import { mergeSafe } from '../util/geo';
 import { makeLcg } from '../util/math';
 import { canvasTexture, makeCanvas, textTexture } from '../util/canvasTex';
@@ -282,12 +282,14 @@ interface Column {
  * @param spacing 采样步长（米）
  * @param vScale  v 方向一个贴图周期对应的弧长（米）
  * @param closed  是否首尾闭合（赛道恒 true）
+ * @param dynY    可选动态叠加高度（m，沿 up 方向，如路面排水拱 crown）——不传则行为不变
  */
 function buildRibbon(
   columns: readonly Column[],
   spacing: number,
   vScale: number,
-  closed = true
+  closed = true,
+  dynY?: (s: number, col: Column) => number
 ): THREE.BufferGeometry {
   const track = getTrack();
   const n = Math.max(3, Math.round(track.length / spacing));
@@ -305,9 +307,11 @@ function buildRibbon(
     for (let c = 0; c < cols; c++) {
       const col = columns[c];
       const o = (i * cols + c) * 3;
-      pos[o] = f.center.x + f.right.x * col.x + f.up.x * col.y;
-      pos[o + 1] = f.center.y + f.right.y * col.x + f.up.y * col.y;
-      pos[o + 2] = f.center.z + f.right.z * col.x + f.up.z * col.y;
+      // dynY 叠加（如 crown）：cy = col.y + dynY(s,col)，沿 up 抬升（不传则原值）
+      const cy = dynY ? col.y + dynY(s, col) : col.y;
+      pos[o] = f.center.x + f.right.x * col.x + f.up.x * cy;
+      pos[o + 1] = f.center.y + f.right.y * col.x + f.up.y * cy;
+      pos[o + 2] = f.center.z + f.right.z * col.x + f.up.z * cy;
       const t = (i * cols + c) * 2;
       uv[t] = col.u;
       uv[t + 1] = (i * step) / vScale;
@@ -747,13 +751,20 @@ export class Track {
         vertexColors: true // V25：顶点色（明度 patch）× 贴图 ⇒ 路面色调变化
       })
     );
+    // 路面 ribbon：5 列分段线性逼近排水拱抛物线（crown，最大误差 <1cm），
+    // dynY 与 surface.ts 的 crownHeightAt 同源 ⇒ 车贴路面与渲染路面严格一致。
     const roadGeo = buildRibbon(
       [
         { x: -7, y: 0, u: 0 },
+        { x: -3.5, y: 0, u: 0.25 },
+        { x: 0, y: 0, u: 0.5 },
+        { x: 3.5, y: 0, u: 0.75 },
         { x: 7, y: 0, u: 1 }
       ],
       4,
-      12
+      12,
+      true,
+      (s, col) => crownHeightAt(s, col.x)
     );
     // V25 路面色调变化（road surface variation）：真实纽北路面色调/粗糙度不尽相同
     // （有的光滑有的粗糙），用**顶点色**大尺度明暗 patch + 环间小噪点，读作路面新旧/
@@ -762,11 +773,11 @@ export class Track {
     // vertexColors）。
     // 铁律：
     //  - 独立种子 0x5a5a5a（makeLcg 确定性），不扰既有 rnd/RND 序列；
-    //  - 每环 2 顶点同明度（同一横向断面），color count 必须 = position.count；
+    //  - 每环 5 顶点同明度（同一横向断面），color count 必须 = position.count；
     //  - 明度 clamp 到 [0.88, 1.0]（patch 0.90..1.00 + 噪声 ±0.02 ⇒ 无黑斑/过曝）。
     const roadPos = roadGeo.getAttribute('position');
     const roadVCount = roadPos.count;
-    const roadRingCount = roadVCount / 2; // 2 列（x=±7）⇒ 环数 = 顶点数 / 2
+    const roadRingCount = roadVCount / 5; // 5 列（crown 逼近，x=±7/±3.5/0）⇒ 环数 = 顶点数 / 5
     const roadRandom = makeLcg(0x5a5a5a);
     const roadStep = track.length / (roadRingCount - 1); // 环间实际弧长（≈4m）
     const roadCol = new Float32Array(roadVCount * 3);
@@ -776,8 +787,8 @@ export class Track {
       // 环间小噪点 ±0.02（读作沥青颗粒/打磨差异），与 patch 基明度叠加
       const noise = (roadRandom() * 2 - 1) * 0.02;
       const b = Math.min(1, Math.max(0.88, roadBrightness + noise));
-      for (let c = 0; c < 2; c++) {
-        const vi = r * 2 + c;
+      for (let c = 0; c < 5; c++) {
+        const vi = r * 5 + c;
         roadCol[vi * 3] = b;
         roadCol[vi * 3 + 1] = b;
         roadCol[vi * 3 + 2] = b;

@@ -99,6 +99,38 @@ export function terrainHeight(s: number, lateral: number): number {
  */
 export const KERB_LIP = 0.15;
 
+/**
+ * 路面拱度（road crown）：中心高差 m（≈1.7% 横坡，AC 式赛道沥青排水拱合理值）。
+ * 中心高、两侧低，车贴的路面（surfaceHeight）与渲染的路面（Track buildRoad ribbon）**同源**。
+ */
+export const ROAD_CROWN = 0.12;
+
+/**
+ * 拱度横向剖面：ax=0 中心最高（1），ax≥halfWidth 路缘处 0（抛物线）。
+ * ax≥7 恒 0 ⇒ 路缘（7<ax≤8.4）/路肩/地形段 roadY 与原值逐位相同（+f.up.y·0）。
+ */
+function crownProfile(ax: number): number {
+  if (ax >= ROAD.halfWidth) return 0;
+  const t = ax / ROAD.halfWidth;
+  return 1 - t * t;
+}
+
+/**
+ * Karussell 混凝土碗底是**平面**（无排水拱）：crown 在混凝土带 [KAR±75] 内衰减为 0，
+ * d∈[75,105] 平滑过渡（sstep），d>105 全拱。防混凝土贴条（+0.015m）被拱穿模。
+ */
+function crownFade(s: number): number {
+  return sstep(75, 105, Math.abs(s - KARUSSELL_S));
+}
+
+/**
+ * 拱度叠加高度（m，沿路面 up 方向），供 surfaceHeight 与 Track buildRoad ribbon 同源调用。
+ * 纯函数（无 three / 无 DOM），Node 可复算。
+ */
+export function crownHeightAt(s: number, lateral: number): number {
+  return ROAD_CROWN * crownFade(s) * crownProfile(Math.abs(lateral));
+}
+
 /** 路缘内缘 = 路面半宽（7m） */
 const KERB_INNER = ROAD.halfWidth;
 /** 路缘外缘 = 7 + 1.4 = 8.4m */
@@ -119,8 +151,9 @@ export function surfaceHeight(s: number, lateral: number): number {
   const track = getTrack();
   const f = track.at(s);
   const ax = Math.abs(lateral);
-  // 路面平面（含横倾 bank，与 buildRibbon 路面 ribbon 同源：f.center + f.right·x）
-  const roadY = f.center.y + f.right.y * lateral;
+  // 路面平面（含横倾 bank + 排水拱 crown，与 buildRibbon 路面 ribbon 同源：
+  // f.center + f.right·x + f.up·crownHeightAt(s,x)）
+  const roadY = f.center.y + f.right.y * lateral + f.up.y * crownHeightAt(s, lateral);
   if (ax <= KERB_INNER) return roadY;
   if (ax <= KERB_OUTER) {
     // 路缘凸起：7→7.5 平滑起坡（sstep），平台 KERB_LIP 到 8.4
