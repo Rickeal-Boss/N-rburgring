@@ -1027,6 +1027,35 @@ export class Scenery {
       abut.applyMatrix4(new THREE.Matrix4().compose(abutC, q, one));
       ruinParts.push(paintGeo(abut, STONE[0], STONE[1], STONE[2]));
     }
+
+    // P4 桥面/桥下细节（桥台 ±12.2 勿用 ±11.6；新件悬空 y5.2 或贴桥台，clip-free）：
+    // ⑤ 桥面缘石压顶 ×2（浅石，rail 顶）：rail 在 lateral ±11.6、高 0.5、底 y=deckC+up*(DECK_T/2+0.25)。
+    //    压顶中心 = deckC + right*(side*11.6) + up*(DECK_T/2+0.5+0.04)。
+    const CAP: readonly [number, number, number] = [0.72, 0.7, 0.66];
+    for (const side of [-1, 1]) {
+      const capC = new THREE.Vector3(
+        deckC.x + rx * (side * 11.6) + ux * (DECK_T / 2 + 0.5 + 0.04),
+        deckC.y + ry * (side * 11.6) + uy * (DECK_T / 2 + 0.5 + 0.04),
+        deckC.z + rz * (side * 11.6) + uz * (DECK_T / 2 + 0.5 + 0.04)
+      );
+      const cap = new THREE.BoxGeometry(0.18, 0.08, DECK_L);
+      scaleBoxUv(cap, 0.18, 0.08, DECK_L);
+      cap.applyMatrix4(new THREE.Matrix4().compose(capC, q, one));
+      ruinParts.push(paintGeo(cap, CAP[0], CAP[1], CAP[2]));
+    }
+    // ⑥ 桥底横肋 ×3（深石，桥面下跨全宽 ±12，读作桥下结构/桥台支撑）：悬空，零碰撞。
+    const RIB: readonly [number, number, number] = [0.5, 0.48, 0.45];
+    for (const off of [-2.2, 0, 2.2]) {
+      const ribC = new THREE.Vector3(
+        deckC.x + tx * off - ux * (DECK_T / 2 + 0.15),
+        deckC.y + ty * off - uy * (DECK_T / 2 + 0.15),
+        deckC.z + tz * off - uz * (DECK_T / 2 + 0.15)
+      );
+      const rib = new THREE.BoxGeometry(DECK_W, 0.3, 0.5);
+      scaleBoxUv(rib, DECK_W, 0.3, 0.5);
+      rib.applyMatrix4(new THREE.Matrix4().compose(ribC, q, one));
+      ruinParts.push(paintGeo(rib, RIB[0], RIB[1], RIB[2]));
+    }
   }
 
   /** V34 北环直道隧道（s=13525）：横跨赛道的封闭穿越结构，车从隧道内穿过（读作纽北
@@ -1145,6 +1174,54 @@ export class Scenery {
       lintel.applyMatrix4(new THREE.Matrix4().compose(lintelC, q, one));
       ruinParts.push(paintGeo(lintel, STONE[0], STONE[1], STONE[2]));
     }
+
+    // P4 洞内壁细节（洞口拱框 ±11.9 勿用 ±11.5；侧墙内面 ±11.3，新件内缘 ≥11.25 clip-free）：
+    // ⑤ 内壁踢脚带 ×2（深色，墙内面底部 0.8m，读作轮胎刮蹭的墙基）：
+    //    中心 lateral = side*(WALL_LAT−WALL_T/2−0.025)=±11.275（凸出内面 0.025、厚 0.05 ⇒ 内缘 11.25）。
+    const KICK: readonly [number, number, number] = [0.3, 0.29, 0.27];
+    for (const side of [-1, 1]) {
+      const kickLat = side * (WALL_LAT - WALL_T / 2 - 0.025);
+      const kickBase = new THREE.Vector3();
+      terrainPoint(S, kickLat, kickBase);
+      const kickC = new THREE.Vector3(
+        kickBase.x + ux * 0.4,
+        kickBase.y + uy * 0.4,
+        kickBase.z + uz * 0.4
+      );
+      const kick = new THREE.BoxGeometry(0.05, 0.8, BEAM_L);
+      scaleBoxUv(kick, 0.05, 0.8, BEAM_L);
+      kick.applyMatrix4(new THREE.Matrix4().compose(kickC, q, one));
+      ruinParts.push(paintGeo(kick, KICK[0], KICK[1], KICK[2]));
+    }
+    // ⑥ 内壁垂直分缝 ×4（每侧 2 条，s=S±5、墙内面、踢脚带上方 0.05）：读作混凝土板缝。
+    const JOINT: readonly [number, number, number] = [0.45, 0.44, 0.42];
+    for (const end of [-1, 1]) {
+      for (const side of [-1, 1]) {
+        const jLat = side * (WALL_LAT - WALL_T / 2 - 0.025);
+        const jBase = new THREE.Vector3();
+        terrainPoint(S + end * 5, jLat, jBase);
+        const jH = (beamBottomY - 0.85) - jBase.y; // 踢脚带顶(0.8)之上 0.05 到梁底
+        const jC = new THREE.Vector3(
+          jBase.x + ux * (0.85 + jH / 2),
+          jBase.y + uy * (0.85 + jH / 2),
+          jBase.z + uz * (0.85 + jH / 2)
+        );
+        const joint = new THREE.BoxGeometry(0.03, jH, 0.05);
+        scaleBoxUv(joint, 0.03, jH, 0.05);
+        joint.applyMatrix4(new THREE.Matrix4().compose(jC, q, one));
+        ruinParts.push(paintGeo(joint, JOINT[0], JOINT[1], JOINT[2]));
+      }
+    }
+    // ⑦ 顶棚中央暗条 ×1（梁底下方 0.04、留 0.02 缝防 z-fight）：读作隧道顶棚接缝/阴影线。
+    const ceilC = new THREE.Vector3(
+      cx + ux * (BEAM_UP - BEAM_T / 2 - 0.04),
+      cy + uy * (BEAM_UP - BEAM_T / 2 - 0.04),
+      cz + uz * (BEAM_UP - BEAM_T / 2 - 0.04)
+    );
+    const ceil = new THREE.BoxGeometry(2.4, 0.04, BEAM_L);
+    scaleBoxUv(ceil, 2.4, 0.04, BEAM_L);
+    ceil.applyMatrix4(new THREE.Matrix4().compose(ceilC, q, one));
+    ruinParts.push(paintGeo(ceil, KICK[0], KICK[1], KICK[2]));
   }
 
   /** V30 弯道外侧草地观众：在弯道 apex 外侧（护栏后）散布观众人群，读作纽北标志性场景
@@ -1276,6 +1353,14 @@ export class Scenery {
       const col = i % 2 === 0 ? [0.85, 0.12, 0.1] : [0.9, 0.7, 0.1];
       paintGeo(geo, col[0], col[1], col[2]);
       parts.push(geo);
+      // P3 分块细节：板面下部白色横条（marker 带），读作赛车 apex 板的分块涂装。
+      // 条中心 = 板中心 p + up*0.10（板高 0.5 ⇒ 下部）；宽 0.62/厚 0.115 微凸板面。
+      // 内缘 12.5−0.31=12.19 > 11.106 clip-free；零 RND。
+      const stripe = new THREE.BoxGeometry(0.62, 0.08, 0.115);
+      const sp = new THREE.Vector3(p.x + ux * 0.1, p.y + uy * 0.1, p.z + uz * 0.1);
+      stripe.applyMatrix4(new THREE.Matrix4().compose(sp, q, one));
+      paintGeo(stripe, 1, 1, 1);
+      parts.push(stripe);
     }
     if (parts.length === 0) return;
     // 3) 合并 + mesh（+1 DC/+1 材质/0 贴图）：所有 apex 板 1 个 mesh，顶点色红/黄。

@@ -194,6 +194,20 @@ export function karussellConcreteTexture(anisotropy: number): THREE.CanvasTextur
   };
   joint(1.5);
   joint(size / 2 + 1.5);
+  // P4 混凝土内壁纵向分缝（补板格网）：横向主缝已 4m 一道（v=0/0.5），本次补**纵向次缝**
+  // （u=0.25/0.5/0.75，跨宽 14m ⇒ 3.5m 一道），读作 Karussell 内坡混凝土板格（分块）。
+  // 浅一档（主缝横、次缝纵），视觉-only，零物理/赛道数值改动。
+  const crossJoint = (x: number): void => {
+    ctx.strokeStyle = 'rgba(70,68,64,0.45)';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x, size);
+    ctx.stroke();
+  };
+  crossJoint(size / 4);
+  crossJoint(size / 2);
+  crossJoint((3 * size) / 4);
   const tex = canvasTexture(canvas);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;

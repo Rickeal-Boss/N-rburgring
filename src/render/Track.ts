@@ -575,10 +575,51 @@ function brakeBoardTexture(): THREE.CanvasTexture {
     ctx.save();
     ctx.translate(x0 + CELL / 2, CELL / 2 + 2);
     ctx.scale(1 / (BRAKEBOARD_W / BRAKEBOARD_H), 1); // 横向预压缩 1.5 倍
+    // P3 数字描边（清晰度）：同色黑 strokeText 加粗边缘 ⇒ 远距/掠射角数字更锐利。
+    // 在既有画布内重画，勿新增大纹理；保持横向预压缩 scale 不动。
+    ctx.strokeStyle = '#15151a';
+    ctx.lineWidth = 2.5;
+    ctx.lineJoin = 'round';
+    ctx.strokeText(digits[i], 0, 0);
     ctx.fillText(digits[i], 0, 0);
     ctx.restore();
   }
   const tex = canvasTexture(canvas);
+  tex.anisotropy = 4;
+  return tex;
+}
+
+/**
+ * P3 轮胎墙胎面贴图 —— 64×64 灰阶胎面纹（低对比横向沟槽 + 细颗粒）：
+ * 只 r=g=b 灰度（不引入 hue），乘 instanceColor（白/黑列交替）⇒ 白胎读作深沟槽、
+ * 黑胎读作近黑（×黑≈黑）。复用既有轮胎墙材质（加 map），禁新增独立系统；
+ * 小纹理（64²，非大纹理）满足 P0 契约。
+ * CylinderGeometry 侧壁 u 绕圆周、v 沿高 ⇒ 恒定 v 横线 = 环绕胎侧的沟槽。
+ */
+function tireTexture(): THREE.CanvasTexture {
+  const [canvas, ctx] = makeCanvas(64, 64);
+  // 浅灰基（近白，instanceColor 提供本色；白胎×浅灰≈浅灰、黑胎×浅灰≈黑）
+  ctx.fillStyle = '#e8e8e6';
+  ctx.fillRect(0, 0, 64, 64);
+  // 横向沟槽（环绕胎侧）：3 条深灰细线
+  ctx.strokeStyle = 'rgba(70,70,68,0.55)';
+  ctx.lineWidth = 2;
+  for (const y of [14, 32, 50]) {
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.lineTo(64, y);
+    ctx.stroke();
+  }
+  // 胎面细颗粒（低 alpha，确定性 LCG）
+  const rng = makeLcg(0x7cafe);
+  for (let i = 0; i < 60; i++) {
+    const g = Math.floor(120 + rng() * 70);
+    ctx.fillStyle = `rgba(${g},${g},${g},${(0.1 + rng() * 0.1).toFixed(3)})`;
+    ctx.fillRect(rng() * 64, rng() * 64, 2, 2);
+  }
+  const tex = canvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
   tex.anisotropy = 4;
   return tex;
 }
@@ -1604,8 +1645,12 @@ export class Track {
 
     const tireGeo = new THREE.CylinderGeometry(TIRE_RADIUS, TIRE_RADIUS, TIRE_HEIGHT, 8);
     this.geometries.push(tireGeo);
+    // P3 胎面纹理：复用既有轮胎墙材质（加 map，禁新增独立系统）；灰度贴图乘 instanceColor
+    const tireTex = tireTexture();
+    this.textures.push(tireTex);
     const tireMat = new THREE.MeshStandardMaterial({
       color: 0xffffff, // instanceColor 提供本色
+      map: tireTex, // P3 胎面沟槽（灰阶，乘 instanceColor）
       roughness: 0.85,
       metalness: 0.0
     });
