@@ -21,7 +21,7 @@
  */
 import * as THREE from 'three';
 import { getTrack, getCurrentMode, selectApexes } from '../track/nordschleife';
-import { modernWeight } from '../track/guardrail';
+import { modernWeight, guardrailLateral } from '../track/guardrail';
 import { mergeSafe } from '../util/geo';
 import { makeLcg } from '../util/math';
 import { canvasTexture, makeCanvas } from '../util/canvasTex';
@@ -601,6 +601,9 @@ export class Scenery {
     group.add(rocks);
 
     /* ── 灌木（|x|∈[13,28]，~500，1 DC）+ V2 花丛 ──────────────────────
+     * R5（真实砾石带干净无植被）：现代弯窗口内推出到护栏后草地带
+     * `max(13+RND2*15, guardrailLateral(s)+1.0)`（护栏 14.5 ⇒ 灌木 ≥15.5，
+     * 内缘 14.7>14.5 不穿模）；急弯护栏 11.2 ⇒ 保持 [13,28] 原样。
      * V2 植被多样性再一档：在**既有 shrubs InstancedMesh** 内用 instanceColor
      * 分出「花丛」（粉/白/黄/紫，约 28%，略小）与灌木绿 —— 零新增 DC。
      * instanceColor 与 material.color 相乘 ⇒ 材质色改纯白，绿/花色全部走
@@ -617,7 +620,7 @@ export class Scenery {
     for (let i = 0; i < SHRUB_COUNT; i++) {
       const s = RND2() * L;
       const side = RND2() < 0.5 ? -1 : 1;
-      const lateral = side * (13 + RND2() * 15);
+      const lateral = side * Math.max(13 + RND2() * 15, guardrailLateral(s) + 1.0);
       terrainPoint(s, lateral, p);
       p.y += 0.22;
       e.set(0, RND2() * Math.PI * 2, 0);
@@ -644,7 +647,9 @@ export class Scenery {
     shrubs.computeBoundingSphere();
     group.add(shrubs);
 
-    /* ── 草簇（|x|∈[12,20]，~800，1 DC）──────────────────────────────── */
+    /* ── 草簇（|x|∈[12,20]，~800，1 DC）────────────────────────────────
+     * R5：现代弯窗口内推出到护栏后 `max(12+RND2*8, guardrailLateral(s)+0.6)`
+     * （护栏 14.5 ⇒ 草簇 ≥15.1，内缘 14.8>14.5 不穿模）；急弯保持 [12,20]。 */
     const grassGeo = new THREE.ConeGeometry(0.22, 0.5, 4, 1, true);
     grassGeo.translate(0, 0.25, 0); // 底面对齐地面
     this.geometries.push(grassGeo);
@@ -658,7 +663,7 @@ export class Scenery {
     for (let i = 0; i < GRASS_COUNT; i++) {
       const s = RND2() * L;
       const side = RND2() < 0.5 ? -1 : 1;
-      const lateral = side * (12 + RND2() * 8);
+      const lateral = side * Math.max(12 + RND2() * 8, guardrailLateral(s) + 0.6);
       terrainPoint(s, lateral, p);
       p.y -= 0.02;
       e.set(0, RND2() * Math.PI * 2, 0);
