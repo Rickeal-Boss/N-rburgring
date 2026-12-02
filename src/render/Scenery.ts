@@ -1719,10 +1719,13 @@ export class Scenery {
     const FLIP_Z = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI);
     for (let i = 0; i < curveS.length; i++) {
       const s = curveS[i];
-      // V65 方案1 遗留观察项修复：现代径流弯（9500/12310）chevron 牌原 ±13.6 贴新砾石
-      // 外缘 13.5（仅余 0.1m），随护栏/砾石外移 modernWeight 加权 13.6→15.6（护栏 14.5
-      // 后 1.1m、牌板内缘 15.15>14.5 余 0.65m）；其余急弯 13.6 不变（护栏 11.2 后 2.4m）。
-      const lateral = (i % 2 === 0 ? 1 : -1) * (13.6 + 2.0 * modernWeight(s));
+      // V68 审查修复（BUG-1）：chevron 牌改「护栏后 2.4m」恒定（guardrailLateral+2.4）。
+      // 原 13.6+2.0·modernWeight 在现代弯=15.6，与同弯外侧轮胎墙（12.4+shiftAt=15.7，
+      // V63 同步外移）横向仅差 0.10m < 立柱半宽 0.07+轮胎半径 0.32 ⇒ s=5870 同位同侧
+      // 立柱插入轮胎墙（确定性穿模，审查探针实锤）。改后：急弯 11.2+2.4=13.6 保持原值、
+      // 现代弯 14.5+2.4=16.9（轮胎墙外缘 16.02 余 0.88m、观众 17 内侧 0.1m 概率可接受、
+      // 制动牌 16.1/岗亭 17.8 s 隔 ≥25m 无冲突，零引入新穿模）；tri/DC=0。
+      const lateral = (i % 2 === 0 ? 1 : -1) * (guardrailLateral(s) + 2.4);
       terrainPoint(s, lateral, p);
       const f = track.at(s);
       // 牌面朝向来车：绕 Y 转 heading，再转 π 使牌面法线指向 −s
