@@ -602,7 +602,7 @@ export class Game {
     // ---- 车体视觉 ----
     this.car.body.rotation.x = st.pitch;
     this.car.body.rotation.z = st.roll;
-    this.car.spinWheels(st.speed * dt, dt);
+    this.car.spinWheels((driving ? st.speed : 0) * dt, dt);
     this.car.setSteer(st.steer);
     this.car.setBrakeLights(braking || (driving && this.input.handbrake) ? 8 : 1.6);
     this.car.updateCluster(speedKmh, 0, Math.abs(st.accel) / 9.81, reverse ? 'R' : 'D');
@@ -614,15 +614,15 @@ export class Game {
     this.contactShadow.update(this.car.body);
 
     // ---- 相机 ----
-    this.rig.update(dt, focus, driving ? absSpeed : 0, this.car.root.quaternion);
+    this.rig.update(dt, focus, this.phase !== 'menu' ? absSpeed : 0, this.car.root.quaternion);
     this.applyTopCam();
     this.env.update(this.rig.camera.position);
     this.car.updateSteeringGate?.(this.rig.camera);
     this.applyVisibility?.({ interior: isInteriorMode(this.rig.mode) });
 
     // ---- 音效（暂停/倒计时静音链条：engine 只在跑起来后给油）----
-    this.sfx.updateEngine(speedKmh, driving && this.input.throttle > 0);
-    this.sfx.updateWind(Math.min(absSpeed / (70 / MS_TO_KMH), 1));
+    this.sfx.updateEngine(driving ? speedKmh : 0, driving && this.input.throttle > 0);
+    this.sfx.updateWind(driving ? Math.min(absSpeed / (70 / MS_TO_KMH), 1) : 0);
     this.sfx.updateSqueal(driving && this.input.handbrake && absSpeed > 3 ? 0.55 : 0, absSpeed);
 
     // ---- 特效（烟/刹车痕；低档内部自动关闭）----

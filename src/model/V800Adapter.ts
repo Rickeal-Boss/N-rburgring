@@ -85,6 +85,9 @@ export interface WheelPivot {
   /** R158 簧下轮跳位置补偿：车轮根节点初始局部位置（model 系，未补偿），轮心贴地用。
    *  可选：仅 V800 提供。 */
   basePos?: readonly [number, number, number];
+  /** H1 前轮转向标记：true = 前轮（随 setSteer 绕局部 Y 偏转），false/缺省 = 后轮（不转）。
+   *  仅 V800 构造时置位（R7/Yangwang 构造 WheelPivot 无此字段 → 缺省视作后轮，不转向）。 */
+  isFront?: boolean;
 }
 
 export interface CarLike {
@@ -2389,7 +2392,14 @@ export function createV800CarAdapter(tier: QualityTier = 'high', paintId: string
     const moved = [...pivot.children].filter((c) => c !== hub);
     for (const c of moved) hub.attach(c);
     pivot.updateMatrixWorld(true);
-    wheels.push({ spin: hub, pivot, basePos: [pivot.position.x, pivot.position.y, pivot.position.z] });
+    // H1 前轮标记：wheel-fl/fr = 前轮（随转向绕局部 Y 偏转），wheel-rl/rr = 后轮（不转）。
+    // 轴向推导见 setSteer 注释（pivot 局部 +Z=车头、+X=车左 ⇒ 绕 +Y 正角 = 车头左转）。
+    wheels.push({
+      spin: hub,
+      pivot,
+      basePos: [pivot.position.x, pivot.position.y, pivot.position.z],
+      isFront: tag === 'wheel-fl' || tag === 'wheel-fr',
+    });
   }
 
   /* N-rburgring · 胎圈对位（用户「确保轮胎与车轮对得上」）：
@@ -6060,6 +6070,25 @@ const R48_LAMP_TONE: boolean =
       //   正角从驾驶者看即顺时针 ⇒ 左转需负角 ⇒ 取负号。
       //   （若目检发现盘转反，把 −6 改回 6。）
       if (steerPivot) steerPivot.rotation.z = -angle * 6;
+      // H4：`#r91steermaster=on` 高精方向盘（loadInteriorSteering 装载，挂 body 下）——
+      // 原实现只转程序化盘（steerPivot），steeringMesh 恒 (0,0,0) 不随转向。现同步：
+      // 同为 body 局部坐标、局部 +Z=车头、盘绕自身 Z（方向盘柱）转 ⇒ 同轴同角量同号，
+      // 与 steerPivot 同式（−angle×6）。⚠ 几何经 rotateY(π)（R52 法线修正），对象 rotation
+      // 仍 (0,0,0)，rotation.z 即绕柱轴；真实盘幅朝向若目检反了，再与 steerPivot 一同反号。
+      if (steeringMesh) steeringMesh.rotation.z = -angle * 6;
+      // H1 前轮随转向偏转（原实现只转盘不转轮）：只对 isFront 的 pivot 绕局部 Y 偏转。
+      // 轴向推导（pivot 挂 body 下，body.rotation.y=π，pivot 局部系=body 局部系）：
+      //   · 局部 +Z = 工厂 +Z = 车头（前进方向）；
+      //   · 局部 +X = 车左（body rotY(π)：局部 +X → 世界 −X；车头朝世界 −Z、上 +Y ⇒
+      //     驾驶者左 = 世界 −X = 局部 +X）；
+      //   · 绕局部 +Y 正角：+Z（轮前向）→ sinθ·(+X) ⇒ 轮前向摆向 +X = 车左；
+      //   · steer>0 = 左转 ⇒ 前轮应摆向车左 ⇒ 绕 +Y 偏转 **+angle**（同号）。
+      //   ⚠ 目检项：真机确认前轮偏转方向；若发现反，把下面 `+ angle` 改 `- angle`。
+      //   后轮不转。spin 在 hub（子件）绕局部 X，steer 在 pivot 绕局部 Y，两轴独立不冲突；
+      //   applyWheelSuspension 只写 pivot.rotation.x/z（簧下补偿），不写 .y ⇒ steer 不被覆盖。
+      for (const w of wheels) {
+        if (w.isFront && w.pivot) w.pivot.rotation.y = angle;
+      }
     },
     snapPedal(): void {
       if (pedalT >= 0) return; // 只触发一次

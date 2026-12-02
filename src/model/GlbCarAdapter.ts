@@ -50,7 +50,34 @@ export function createGlbCarAdapter(url: string, opts?: { scale?: number }): Car
       model = m;
     },
     undefined,
-    (err) => console.warn('[GlbCar] load failed:', url, err)
+    (err) => {
+      console.warn('[GlbCar] load failed:', url, err);
+      // H3 可见回退：GLB 加载失败（404/离线/跨域）时 model 保持 null、root 内只剩空 body 组
+      // ⇒ 车隐形但物理照常（r7/ding/v800w 资产缺失时车「看不见但撞得到」）。注入程序化
+      // 低模车身占位保证车始终可见可辨识（物理完全不受影响，车只是视觉）。
+      // 尺寸按车辆近似（米/世界单位，与 VEHICLE lengthM/widthM/heightM 同级）；挂 body
+      // （继承 body.rotation.y=π，盒体对称无方向性）；车底贴 root 原点（y 半高抬起）。
+      if (disposed) return;
+      const bodyBox = new THREE.Mesh(
+        new THREE.BoxGeometry(2.0, 1.0, 5.5),
+        new THREE.MeshStandardMaterial({ color: 0x3a3f4a, roughness: 0.7, metalness: 0.25 })
+      );
+      bodyBox.position.y = 0.55; // 车底贴地：车身下缘 ~0.05 离地
+      bodyBox.castShadow = true;
+      bodyBox.receiveShadow = true;
+      const cabinBox = new THREE.Mesh(
+        new THREE.BoxGeometry(1.8, 0.7, 2.9),
+        new THREE.MeshStandardMaterial({ color: 0x23262e, roughness: 0.55, metalness: 0.3 })
+      );
+      cabinBox.position.set(0, 1.35, 0.3); // 局部 +Z=车头（body rotY(π)→世界 -Z 前进），座舱略偏车头侧
+      cabinBox.castShadow = true;
+      cabinBox.receiveShadow = true;
+      // 统一挂一个占位组，dispose 时随 model 遍历释放（几何/材质都释放，零泄漏）
+      const placeholder = new THREE.Group();
+      placeholder.add(bodyBox, cabinBox);
+      body.add(placeholder);
+      model = placeholder;
+    }
   );
 
   return {

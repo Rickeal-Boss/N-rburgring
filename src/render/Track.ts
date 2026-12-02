@@ -1002,8 +1002,13 @@ export class Track {
       const f = track.at(s);
       const heading = Math.atan2(f.tangent.x, f.tangent.z);
       rq.setFromAxisAngle(up, heading);
-      // 反光片贴上梁内侧（guardrailLateral − 0.1），随护栏分段外移（现代弯 14.4）
-      const reflLat = guardrailLateral(s) - 0.1;
+      // 反光片贴上梁内侧（guardrailLateral − 0.06），随护栏分段外移（现代弯 14.5）。
+      // R-BUG（可选）内缘侵入修复：原偏移 −0.1 ⇒ reflLat=11.1、Box 厚 0.05 ⇒ 内缘
+      // 11.075 < 车走廊红线 11.106（railLimit 10.1 + 车半宽 1.006）→ 侵入 3.1cm。
+      // 现改 −0.06 ⇒ 内缘 = 11.14 − 0.025 = 11.115 > 11.106（余 9mm），现代弯
+      // reflLat=14.44、内缘 14.415 > 走廊 13.006（余 1.41m）；外缘 11.165 < 护栏 11.2
+      // 不穿梁。⚠ 主理人原建议 −0.075（内缘 11.10）仍差 6mm 未过红线，故取 −0.06。
+      const reflLat = guardrailLateral(s) - 0.06;
       for (const side of [-1, 1]) {
         p.set(
           f.center.x + f.right.x * side * reflLat + f.up.x * 0.78,
@@ -1111,32 +1116,51 @@ export class Track {
     this.materials.push(mat);
 
     const LIFT = 0.012;
-    // 三环（s=-24 / 0 / 2）× 两列（x=±7）→ 6 顶点、2 个四边形
+    // R-BUG3：起终线原为跨 ±7m 平面（2 列 x=±7），只抬 up*0.012，未加路面拱度
+    // （center 处 road crown=0.12）⇒ 线中心在 up*0.012 低于路面 0.108m ⇒ 中线被路面
+    // 盖住，只两端（|x|→7，crown→0）可见。现改 5 列（x=±7/±3.5/0）逐列按
+    // `crownHeightAt(s,x)+LIFT` 抬升（与 buildRoad ribbon 5 列同源逼近），中线抬
+    // 0.132m 恒在路面之上。UV u 随列 0..1 线性（纹理横向仍满幅，不拉伸）。Karussell
+    // 区 crownFade=0 ⇒ crownHeightAt=0，恢复原 0.012 抬升，无异常。
+    // 三环（s=-24 / 0 / 2）× 五列（x=±7/±3.5/0）→ 15 顶点、8 个四边形
+    const colsX = [-HALF, -HALF / 2, 0, HALF / 2, HALF];
     const rings: ReadonlyArray<{ s: number; v: number }> = [
       { s: -GRID_LEN, v: 0 }, // 格区底（py=H）
       { s: 0, v: gridV }, // 格区顶/格带底
       { s: 2, v: 1 } // 格带顶
     ];
-    const pos = new Float32Array(rings.length * 2 * 3);
-    const uv = new Float32Array(rings.length * 2 * 2);
+    const nCols = colsX.length;
+    const pos = new Float32Array(rings.length * nCols * 3);
+    const uv = new Float32Array(rings.length * nCols * 2);
     for (let r = 0; r < rings.length; r++) {
       const f = track.at(rings[r].s);
-      for (let c = 0; c < 2; c++) {
-        const x = c === 0 ? -HALF : HALF;
-        const o = (r * 2 + c) * 3;
-        pos[o] = f.center.x + f.right.x * x + f.up.x * LIFT;
-        pos[o + 1] = f.center.y + f.right.y * x + f.up.y * LIFT;
-        pos[o + 2] = f.center.z + f.right.z * x + f.up.z * LIFT;
-        const t = (r * 2 + c) * 2;
-        uv[t] = c;
+      for (let c = 0; c < nCols; c++) {
+        const x = colsX[c];
+        const lift = crownHeightAt(rings[r].s, x) + LIFT;
+        const o = (r * nCols + c) * 3;
+        pos[o] = f.center.x + f.right.x * x + f.up.x * lift;
+        pos[o + 1] = f.center.y + f.right.y * x + f.up.y * lift;
+        pos[o + 2] = f.center.z + f.right.z * x + f.up.z * lift;
+        const t = (r * nCols + c) * 2;
+        uv[t] = c / (nCols - 1);
         uv[t + 1] = rings[r].v;
       }
     }
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
     geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
-    // 两个四边形：环0→环1、环1→环2（绕序与 buildRibbon 同源朝上）
-    geo.setIndex([0, 2, 1, 1, 2, 3, 2, 4, 3, 3, 4, 5]);
+    // 环 r→r+1 的 4 个 quad（5 列，绕序与 buildRibbon 同源朝上）
+    const index: number[] = [];
+    for (let r = 0; r < rings.length - 1; r++) {
+      for (let c = 0; c < nCols - 1; c++) {
+        const l0 = r * nCols + c;
+        const l1 = (r + 1) * nCols + c;
+        const r0 = l0 + 1;
+        const r1 = l1 + 1;
+        index.push(l0, l1, r0, r0, l1, r1);
+      }
+    }
+    geo.setIndex(index);
     geo.computeVertexNormals();
     this.geometries.push(geo);
     const mesh = new THREE.Mesh(geo, mat);
@@ -1299,10 +1323,17 @@ export class Track {
         const g = 0.15 + t * 0.6;
         col.setRGB(g, g, g);
         for (const side of [-1, 1]) {
+          // R-BUG1：刹车痕原只抬 up*0.02，未加路面拱度（center 处 crown=0.12）⇒ 在
+          // |lat|=0.8 处贴花世界 Y 比路面低 ~0.09m ⇒ 深度测试失败被路面吞没。
+          // 现叠加 crownHeightAt(sC, lat)（与 buildRoad ribbon 同源），贴花沿 up 抬
+          // crown+0.02，恒在路面之上。Karussell 区 crownFade=0 ⇒ crownHeightAt=0，
+          // 恢复原 0.02 抬升，无异常。
+          const lat = side * BRAKE_MARK_LATERAL;
+          const lift = crownHeightAt(sC, lat) + BRAKE_MARK_LIFT;
           p.set(
-            f.center.x + f.right.x * side * BRAKE_MARK_LATERAL + f.up.x * BRAKE_MARK_LIFT,
-            f.center.y + f.right.y * side * BRAKE_MARK_LATERAL + f.up.y * BRAKE_MARK_LIFT,
-            f.center.z + f.right.z * side * BRAKE_MARK_LATERAL + f.up.z * BRAKE_MARK_LIFT
+            f.center.x + f.right.x * lat + f.up.x * lift,
+            f.center.y + f.right.y * lat + f.up.y * lift,
+            f.center.z + f.right.z * lat + f.up.z * lift
           );
           m.compose(p, q, one);
           marks.setMatrixAt(idx, m);
@@ -1429,10 +1460,16 @@ export class Track {
       // V48：弯道带宽 ×(1+0.5k)（满曲率 1.5×：0.28→0.42m，沉积更宽），直道 1×
       wide.set(1 + 0.5 * k, 1, 1);
       for (const side of [-1, 1]) {
+        // R-BUG1：赛车线原只抬 up*0.02，未加路面拱度 ⇒ 在 |lat|∈[0.8,3.61] 处贴花
+        // 世界 Y 比路面低 0.068~0.098m ⇒ 被路面吞没。现叠加 crownHeightAt(sC, lat)
+        // （与 buildRoad ribbon 同源），贴花沿 up 抬 crown+0.02，恒在路面之上。
+        // Karussell 区 crownFade=0 ⇒ crownHeightAt=0，恢复原 0.02 抬升，无异常。
+        const lat = off[i] + side * RACE_BAND_OFF;
+        const lift = crownHeightAt(sC, lat) + RACE_LIFT;
         p.set(
-          f.center.x + f.right.x * (off[i] + side * RACE_BAND_OFF) + f.up.x * RACE_LIFT,
-          f.center.y + f.right.y * (off[i] + side * RACE_BAND_OFF) + f.up.y * RACE_LIFT,
-          f.center.z + f.right.z * (off[i] + side * RACE_BAND_OFF) + f.up.z * RACE_LIFT
+          f.center.x + f.right.x * lat + f.up.x * lift,
+          f.center.y + f.right.y * lat + f.up.y * lift,
+          f.center.z + f.right.z * lat + f.up.z * lift
         );
         m.compose(p, q, wide);
         marks.setMatrixAt(idx, m);

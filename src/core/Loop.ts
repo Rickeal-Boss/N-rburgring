@@ -29,7 +29,7 @@ export class Loop {
     const frame = (now: number): void => {
       if (!this.running) return;
       // 限制单帧时长，避免切后台回来后追帧卡死
-      const dt = Math.min(this.maxFrameTime, (now - this.lastTime) / 1000);
+      const dt = Math.max(0, Math.min(this.maxFrameTime, (now - this.lastTime) / 1000));
       this.lastTime = now;
       this.accumulator += dt;
       while (this.accumulator >= this.step) {

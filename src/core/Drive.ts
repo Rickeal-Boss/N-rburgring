@@ -101,6 +101,10 @@ export const DRIVE_MODEL = {
    * 高频抖动由转向输入自身的一阶 τ（0.07/0.14）+ 摩擦圆钳制兜住，不靠这里。
    */
   yawResponseTau: 0.07,
+  /** H2 飞坡空中转向削弱系数：腾空（airborne）时轮胎离地、无侧向抓地 ⇒ 横摆权威降到
+   *  0.2×（保留角动量，由下方 damp 一阶滞后提供惯性 → 落地平滑恢复）。
+   *  只削 yawTarget，**不动**地面抓地/摩擦圆/灵魂 12 数值（地面 airborne=false ⇒ 恒 1）。 */
+  airborneYawFactor: 0.2,
   /** 手刹后轴抓地下限 */
   driftGripFloor: 0.32,
   /** 后轴抓地衰减/恢复时间常数 */
@@ -600,6 +604,13 @@ export class Drive {
     const util = Math.min(1, Math.abs(st.yawRate * v) / gripLat);
     const soften = 1 - 0.04 * clamp((util - 0.85) / 0.15, 0, 1);
     yawTarget *= soften;
+    // H2 飞坡空中转向削弱：腾空时轮胎离地无侧向抓地，横摆权威大降（0.2×）。
+    //   · 保留角动量：下方 damp（yawResponseTau≈0.07s）是一阶滞后逼近 target，
+    //     故 yawRate 不瞬跳，只平滑衰减到削弱后的 target（惯性保留）。
+    //   · 落地平滑恢复：airborne 由阶跃 0.2→1，但 damp 把 yawRate 平滑拉回
+    //     全幅（无 yawRate 跳变），配合 landingTimer 抓地瞬降语义不冲突。
+    //   · 只削 yawTarget，不改 ground 抓地/摩擦圆/灵魂 12（空中无地面力，物理照常）。
+    yawTarget *= this.airborne ? D.airborneYawFactor : 1;
     // 横摆响应随速度微调（±5% 内）：高速略增阻尼（更稳不飘），低速更跟手。
     const yawTau = D.yawResponseTau * (1 + 0.05 * clamp((speedKmh - 80) / 120, 0, 1));
     st.yawRate = damp(st.yawRate, yawTarget, 1 / yawTau, dt);

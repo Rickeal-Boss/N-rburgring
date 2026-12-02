@@ -52,6 +52,8 @@ function createContactShadowTexture(size: number, opacity: number): THREE.Canvas
 export class ContactShadow {
   readonly mesh: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
   private readonly texture: THREE.CanvasTexture;
+  /** 贴地抬升（m，略高于路面防 z-fight；R-BUG2 起随车下表面高度而非固定世界 y） */
+  private readonly liftY: number;
 
   constructor(scene: THREE.Scene, options: ContactShadowOptions = {}) {
     const {
@@ -63,6 +65,7 @@ export class ContactShadow {
       y = 0.02,
       textureSize = 256
     } = options;
+    this.liftY = y;
     this.texture = createContactShadowTexture(textureSize, opacity);
     const geo = new THREE.PlaneGeometry(width, depth);
     geo.rotateX(-Math.PI / 2); // 水平放倒，法线 +y
@@ -83,12 +86,17 @@ export class ContactShadow {
   }
 
   /**
-   * 每帧对位：取 carBody 世界位置 xz（body 有 rotY(π)，只取平移不取朝向），
-   * 平面跟随；y 恒贴地（车跳起/坠落时接触阴影留在地面，符合软阴影语义）。
+   * 每帧对位：取 carBody 世界位置（body 有 rotY(π)，只取平移不取朝向），平面跟随。
+   *
+   * R-BUG2（修复）：原只写 x/z、y 恒为构造时固定世界 y（默认 0.02），而车世界 Y =
+   * surfaceHeight（nordschleife 高程 −38~+70m）⇒ 在绝大多数赛段（高程≠0）阴影被
+   * 埋在路面下几十米或在低洼段悬空。现取 carBody 世界 **Y**（车 body 的 Y 即 Drive
+   * 已采样的 surfaceHeight 贴地高度），写 `mesh.y = bodyY + liftY` ⇒ 阴影永远贴在
+   * 车下表面之上（零重算，不依赖 s/lat 反算）。
    */
   update(carBody: THREE.Object3D): void {
     const p = carBody.getWorldPosition(ContactShadow.tmpVec);
-    this.mesh.position.set(p.x, this.mesh.position.y, p.z);
+    this.mesh.position.set(p.x, p.y + this.liftY, p.z);
   }
 
   dispose(): void {
