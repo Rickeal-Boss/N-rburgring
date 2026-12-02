@@ -13,38 +13,6 @@ import { TRACK } from '../../config/physics';
 import { canvasTexture, makeCanvas, paintNoise } from '../../util/canvasTex';
 import { makeLcg } from '../../util/math';
 
-/** 地表细节贴图（土/砾石噪点，近白灰度 → 只提供细节，色相由 material.color 决定） */
-export function createSoilTexture(): THREE.CanvasTexture {
-  const size = 256;
-  const [canvas, ctx] = makeCanvas(size, size);
-  ctx.fillStyle = '#f2eee8';
-  ctx.fillRect(0, 0, size, size);
-  const random = makeLcg(918273);
-  for (let i = 0; i < 2600; i++) {
-    const g = Math.floor(140 + random() * 110);
-    ctx.fillStyle = `rgba(${g},${g - 4},${g - 10},${(0.08 + random() * 0.22).toFixed(3)})`;
-    const r = 0.6 + random() * 2.6;
-    ctx.beginPath();
-    ctx.ellipse(random() * size, random() * size, r, r * (0.5 + random() * 0.8), 0, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  // 稀疏深色裂缝/干纹，提供 6m 尺度的可读纹理
-  for (let i = 0; i < 26; i++) {
-    ctx.strokeStyle = `rgba(96,86,76,${(0.10 + random() * 0.14).toFixed(3)})`;
-    ctx.lineWidth = 0.6 + random() * 0.9;
-    ctx.beginPath();
-    const x = random() * size;
-    const y = random() * size;
-    ctx.moveTo(x, y);
-    ctx.lineTo(x + (random() - 0.5) * 40, y + (random() - 0.5) * 40);
-    ctx.stroke();
-  }
-  const tex = canvasTexture(canvas);
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  return tex;
-}
-
 /**
  * 沥青路面贴图（V41 拟真化：石板铺装 → 连续沥青赛道路面）。
  *
@@ -143,6 +111,189 @@ export function roadTexture(anisotropy: number): THREE.CanvasTexture {
       ctx.fillRect(px0 + pr() * pw, py0 + pr() * ph, 2, 2);
     }
   }
+
+  const tex = canvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = anisotropy;
+  return tex;
+}
+
+/**
+ * 土路肩贴图（V75 · 用户指令「赛道道路及路肩-栏杆细节条件继续细节化」）。
+ *
+ * 尺度契约（与 Track.ts 路肩 ribbon 的 UV 同源）：
+ *   u ∈ [0,1]  = 路肩实宽 3.2m（8.4 → 11.6）⇒ 512px / 3.2m = **160 px/m**；
+ *   v = s / 4  ⇒ 512px / 4m = **128 px/m**（沿弧长 4m 一循环，RepeatWrapping 无缝）。
+ * 旧版近白噪点贴图（已删）是 256² + `vScale=6` + 横向 1 循环 ⇒ 噪点被拉成
+ * 6m 长条、3.2m 宽带上只有 2 个顶点，近看是一条平滑褐坡（「看得见但没细节」）。本图
+ * 靠 UV 世界尺度 + 横向三段色带 + 三档粒径骨料解决，**零新增 mesh / 材质 / DC**。
+ *
+ * 横向（u）语义：0 = 靠路面侧（干净细土）→ 0.35 中部粗砂砾 → 1 = 靠护栏侧（草土混生）。
+ * 真实纽北路肩就是这种过渡；用多条横向色带 + 噪声叠加，禁止硬边。
+ */
+export function shoulderTexture(anisotropy: number): THREE.CanvasTexture {
+  const W = 512;
+  const H = 512;
+  const [canvas, ctx] = makeCanvas(W, H);
+
+  // ── 横向三段色带（0=路面侧干净细土 → 1=护栏侧草土混生），平滑渐变无硬边 ──
+  // 基色对齐既有材质色 0x8d7c64（141,124,100），全带在 ±12 内浮动，无明显偏色。
+  const grad = ctx.createLinearGradient(0, 0, W, 0);
+  grad.addColorStop(0.0, 'rgb(156,143,119)'); // 靠路面：干净细土（略亮、低饱和）
+  grad.addColorStop(0.18, 'rgb(151,137,113)');
+  grad.addColorStop(0.34, 'rgb(141,124,100)'); // 中部：粗砂砾（= 0x8d7c64 基准）
+  grad.addColorStop(0.52, 'rgb(136,122,99)');
+  grad.addColorStop(0.68, 'rgb(127,121,93)');
+  grad.addColorStop(0.84, 'rgb(117,116,87)'); // 靠护栏：草土混生（偏黄绿）
+  grad.addColorStop(1.0, 'rgb(111,112,84)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, W, H);
+
+  const rng = makeLcg(0x5b0d1e);
+
+  // ── 纵向（v）低频条痕：2~4m 尺度的水冲沟 / 轮胎压痕（沿 v 细长暗纹）──
+  // 全高填充 + 横向 soft 渐变 ⇒ v 方向天然无缝（不依赖 y 卷绕）。
+  for (let i = 0; i < 9; i++) {
+    const cx = 8 + rng() * (W - 16);
+    const halfW = 4 + rng() * 13;
+    const dark = i % 3 !== 0; // 约 1/3 为浅色干痕，其余为深色冲沟
+    const a = (dark ? 0.06 + rng() * 0.09 : 0.05 + rng() * 0.06).toFixed(3);
+    const col = dark ? `rgba(74,64,50,${a})` : `rgba(196,186,164,${a})`;
+    const g2 = ctx.createLinearGradient(cx - halfW, 0, cx + halfW, 0);
+    g2.addColorStop(0, 'rgba(0,0,0,0)');
+    g2.addColorStop(0.5, col);
+    g2.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = g2;
+    ctx.fillRect(cx - halfW, 0, halfW * 2, H);
+  }
+  // 沿 v 的断续短沟（局部加深，读作水冲细节；长度 40~150px ≈ 0.3~1.2m）
+  for (let i = 0; i < 16; i++) {
+    const x = 6 + rng() * (W - 12);
+    const y = rng() * H;
+    const len = 40 + rng() * 110;
+    const lw = 1 + rng() * 2.2;
+    ctx.strokeStyle = `rgba(70,60,46,${(0.05 + rng() * 0.07).toFixed(3)})`;
+    ctx.lineWidth = lw;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + (rng() - 0.5) * 5, y + len);
+    ctx.stroke();
+  }
+
+  // ── 骨料噪点：三档粒径（细 0.5px / 中 1.5px / 粗 3px）叠 ~4900 点 ──
+  const dot = (x: number, y: number, r: number, style: string): void => {
+    ctx.fillStyle = style;
+    ctx.beginPath();
+    ctx.ellipse(x, y, r, r * (0.6 + rng() * 0.7), 0, 0, Math.PI * 2);
+    ctx.fill();
+  };
+  const tiers: ReadonlyArray<readonly [number, number, number]> = [
+    // [数量, 半径, alpha 上限]
+    [2600, 0.5, 0.14],
+    [1600, 1.5, 0.16],
+    [700, 3.0, 0.18]
+  ];
+  for (const [count, r, aMax] of tiers) {
+    for (let i = 0; i < count; i++) {
+      const x = rng() * W;
+      const y = rng() * H;
+      // 明/暗骨料各半（砂砾的亮点与阴影点）
+      const light = rng() < 0.45;
+      const g = light ? Math.floor(178 + rng() * 52) : Math.floor(96 + rng() * 46);
+      const style = `rgba(${g},${g - 6},${g - 16},${(0.05 + rng() * aMax).toFixed(3)})`;
+      dot(x, y, r * (0.7 + rng() * 0.6), style);
+      // y 卷绕复制（保证 v 接缝无缝）
+      if (y < r * 2) dot(x, y + H, r, style);
+      else if (y > H - r * 2) dot(x, y - H, r, style);
+    }
+  }
+
+  const tex = canvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = anisotropy;
+  return tex;
+}
+
+/**
+ * 护栏（Armco 双梁）贴图（V75 · 用户指令「栏杆细节化」）。
+ *
+ * 尺度契约（⚠ 朝向：`buildRibbon` 的 uv = `(col.u, s/vScale)` ⇒ **u = 梁高、v = 弧长**）：
+ *   u ∈ [0,1] = 梁高 0.10m（画布 64px ⇒ 640px/m，只提供横向明暗）；
+ *   v = s / 4  ⇒ 512px / 4m = **128 px/m**（弧长 4m 一循环，接缝无缝）。
+ * 旧版护栏无贴图 ⇒ 整条是均匀灰带（`color 0x8a8f96`），没有金属氧化/划痕/波纹压筋。
+ *
+ * 内容：① 竖向（横跨梁高）2~3 道平滑明暗 = 波纹板压筋（中间亮、上下暗）；
+ *       ② 沿弧长低频斑驳 = 氧化/划痕/螺栓孔（4m 循环无缝）；
+ *       ③ 下缘（u≈0）泥土/草汁污染带（真实护栏下缘总是脏的）。
+ * 零新增 mesh / 材质 / DC（梁仍是 4 条 strip 合并的 1 个 mesh）。
+ */
+export function armcoTexture(anisotropy: number): THREE.CanvasTexture {
+  const W = 64; // u = 梁高
+  const H = 512; // v = 弧长 4m
+  const [canvas, ctx] = makeCanvas(W, H);
+
+  // ── ① 波纹板压筋：横向（u）平滑明暗，中间亮、上下暗（2 道亮带）──
+  const g = ctx.createLinearGradient(0, 0, W, 0);
+  g.addColorStop(0.0, '#5c6168'); // 下缘最暗
+  g.addColorStop(0.14, '#7c828a');
+  g.addColorStop(0.32, '#9ba1a9'); // 第一道压筋亮脊
+  g.addColorStop(0.5, '#8a8f96'); // 基准 0x8a8f96
+  g.addColorStop(0.68, '#a3a9b1'); // 第二道压筋亮脊
+  g.addColorStop(0.86, '#797f87');
+  g.addColorStop(1.0, '#5f646b'); // 上缘暗
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, H);
+
+  const rng = makeLcg(0xa4c0f1);
+
+  // ── ② 沿弧长低频斑驳：氧化锈斑 / 污灰团（v 全高软斑 ⇒ 无缝）──
+  for (let i = 0; i < 22; i++) {
+    const cx = rng() * W;
+    const cy = rng() * H;
+    const r = 6 + rng() * 26;
+    const rust = rng() < 0.42;
+    const a = (0.05 + rng() * 0.10).toFixed(3);
+    const col = rust ? `rgba(122,96,70,${a})` : `rgba(84,88,94,${a})`;
+    const rg = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
+    rg.addColorStop(0, col);
+    rg.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = rg;
+    ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
+  }
+  // 划痕：沿弧长（v）的细长发丝纹，低 alpha
+  for (let i = 0; i < 14; i++) {
+    const x = rng() * W;
+    const y0 = rng() * H;
+    const len = 30 + rng() * 150;
+    ctx.strokeStyle = `rgba(${rng() < 0.5 ? '210,214,220' : '58,60,64'},${(0.05 + rng() * 0.08).toFixed(3)})`;
+    ctx.lineWidth = 0.6 + rng() * 0.9;
+    ctx.beginPath();
+    ctx.moveTo(x, y0);
+    ctx.lineTo(x + (rng() - 0.5) * 2.5, y0 + len);
+    ctx.stroke();
+  }
+  // 螺栓孔：每 2m 一个（4m 循环 ⇒ v=0.25 / 0.75），梁高中央
+  for (const hy of [H * 0.25, H * 0.75]) {
+    ctx.fillStyle = 'rgba(48,50,54,0.62)';
+    ctx.beginPath();
+    ctx.ellipse(W * 0.5, hy, 2.6, 3.4, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(178,183,190,0.34)';
+    ctx.lineWidth = 0.9;
+    ctx.beginPath();
+    ctx.ellipse(W * 0.5, hy, 3.6, 4.5, 0, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  // ── ③ 下缘泥土/草汁污染带（u≈0 最脏，向上 0.22 渐隐）──
+  const dirt = ctx.createLinearGradient(0, 0, W * 0.3, 0);
+  dirt.addColorStop(0, 'rgba(96,88,62,0.46)');
+  dirt.addColorStop(0.45, 'rgba(104,98,72,0.20)');
+  dirt.addColorStop(1, 'rgba(110,104,80,0)');
+  ctx.fillStyle = dirt;
+  ctx.fillRect(0, 0, W * 0.3, H);
 
   const tex = canvasTexture(canvas);
   tex.wrapS = THREE.RepeatWrapping;

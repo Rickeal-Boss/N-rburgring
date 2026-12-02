@@ -18,11 +18,16 @@
 import * as THREE from 'three';
 import { getTrack, getCurrentMode, selectApexes, KARUSSELL_S } from '../track/nordschleife';
 import { guardrailLateral, gravelOuter, guardrailShiftAt } from '../track/guardrail';
-import { KERB_LIP, crownHeightAt, terrainHeight } from '../track/surface';
+import { KERB_LIP, SHOULDER_OUTER, SHOULDER_Y_OUTER, crownHeightAt, terrainHeight } from '../track/surface';
 import { mergeSafe } from '../util/geo';
 import { makeLcg } from '../util/math';
 import { canvasTexture, makeCanvas, textTexture } from '../util/canvasTex';
-import { createSoilTexture, roadTexture, karussellConcreteTexture } from './scene/roadTexture';
+import {
+  armcoTexture,
+  karussellConcreteTexture,
+  roadTexture,
+  shoulderTexture
+} from './scene/roadTexture';
 import { terrainPoint } from './Landscape';
 
 /** 路缘石板白（R27_PALETTE.stoneWhite：旧仓 castle 石材族同色） */
@@ -260,13 +265,14 @@ const GANTRY_WHITE_V = 0.9;
 
 /**
  * 土路肩剖面局部高（相对路面 center 平面，m）。
- * 与 buildRibbon 的土路肩列 `strip(8.4,-0.02,11.6,-0.35)` 同源（线性 8.4→11.6）。
+ * 与 buildRibbon 的土路肩列 `strip(±SHOULDER_OUTER, SHOULDER_Y_OUTER, ±8.4, -0.02)` 同源
+ * （线性 8.4→SHOULDER_OUTER，端点常量见 track/surface.ts —— 数值即原硬编码 11.6 / −0.35）。
  * 取可见表面（土路肩 ribbon）而非 Landscape.terrainPoint —— terrainPoint 在该带
  * 恒低 0.088~0.340m（已数值验证），砾石若贴地形会**埋入土路肩之下**不可见。
  */
 function shoulderY(latAbs: number): number {
-  const t = Math.min(1, Math.max(0, (latAbs - 8.4) / (11.6 - 8.4)));
-  return -0.02 + t * -0.33;
+  const t = Math.min(1, Math.max(0, (latAbs - 8.4) / (SHOULDER_OUTER - 8.4)));
+  return -0.02 + t * (SHOULDER_Y_OUTER + 0.02);
 }
 
 /** 一个横向列：局部 x + 局部 y + 贴图 u */
@@ -471,24 +477,35 @@ function bakeRoadMarkings(tex: THREE.CanvasTexture): void {
 
 /**
  * 路缘红白交替贴图（零新增材质，赋给既有 kerbMat.map）。
- * kerb 几何 v = s/4（每 4m 一个周期）⇒ 画布上 2m 红 + 2m 白交替；横向 u=0..1 不变色
- * （色带沿弧长方向，横跨路缘宽）。附表面微颗粒 + 交界暗缝，读得出生动的红白路缘石。
+ * kerb 几何 v = s/2（每 **2m** 一个周期，V75 由 4m 改 2m —— 真实纽北路缘 2m 一块）
+ * ⇒ 画布上 1m 红 + 1m 白交替；横向 u=0..1 不变色（色带沿弧长方向，横跨路缘宽）。
+ *
+ * V75（用户指令「路缘石尺度与接缝」）：128² → **256²**（256px/2m = 128px/m，与护栏/路肩
+ * 同 px/m 口径）；红白交界处与块边界（v=0/1 卷绕缝）画 1.5~2px 深灰缝（读作石缝）；
+ * 另加**边角崩缺**（每块 2~4 处小缺口露灰石底），密度低于掉漆斑，不过花。
  */
 function kerbTexture(): THREE.CanvasTexture {
-  const size = 128;
+  const size = 256;
   const [canvas, ctx] = makeCanvas(size, size);
   ctx.fillStyle = '#c0392b'; // 路缘红
   ctx.fillRect(0, 0, size, size / 2);
   ctx.fillStyle = `#${KERB_WHITE.toString(16).padStart(6, '0')}`; // 路缘白（KERB_WHITE 同族）
   ctx.fillRect(0, size / 2, size, size / 2);
-  ctx.fillStyle = 'rgba(38,30,26,0.4)'; // 交界暗缝
-  ctx.fillRect(0, size / 2 - 2, size, 4);
   const random = makeLcg(0x7c0c7c); // 表面颗粒（确定性）
-  for (let i = 0; i < 420; i++) {
+  for (let i = 0; i < 1400; i++) {
     const g = Math.floor(200 + random() * 55);
     ctx.fillStyle = `rgba(${g},${g - 8},${g - 14},${(0.05 + random() * 0.1).toFixed(3)})`;
     ctx.fillRect(random() * size, random() * size, 1.5, 1.5);
   }
+
+  // 石缝：红白交界（v=0.5）+ 块边界（v=0/1 卷绕缝，画在上下两缘各半宽）
+  ctx.fillStyle = 'rgba(38,30,26,0.4)';
+  ctx.fillRect(0, size / 2 - 1.5, size, 3);
+  ctx.fillRect(0, 0, size, 1.5);
+  ctx.fillRect(0, size - 1.5, size, 1.5);
+  // 缝旁浅色磨损高光（读作石缘磕碰露白）
+  ctx.fillStyle = 'rgba(226,220,210,0.20)';
+  ctx.fillRect(0, size / 2 + 2, size, 1.2);
 
   // V3 红白交界掉漆斑：交界带（v≈0.5）颜料剥落露出灰石 —— 集中在交界，另少量随机散布。
   const chip = makeLcg(0x3a1d5e);
@@ -499,21 +516,30 @@ function kerbTexture(): THREE.CanvasTexture {
     ctx.ellipse(cx, cy, r, r * (0.5 + chip() * 0.9), 0, 0, Math.PI * 2);
     ctx.fill();
   };
-  for (let i = 0; i < 26; i++) {
+  for (let i = 0; i < 34; i++) {
     // 交界掉漆：集中在 size/2 ± 7px，多为小点、少数大块
     paintChip(
       chip() * size,
       size / 2 + (chip() - 0.5) * 14,
-      1 + chip() * (chip() < 0.3 ? 3.4 : 1.6),
+      1.2 + chip() * (chip() < 0.3 ? 4.4 : 2.0),
       0.22 + chip() * 0.34
     );
   }
-  for (let i = 0; i < 12; i++) {
+  for (let i = 0; i < 14; i++) {
     // 随机散布少量掉漆（避开交界带以免重叠过密）
     const cy = chip() * size;
     if (Math.abs(cy - size / 2) < 10) continue;
-    paintChip(chip() * size, cy, 0.8 + chip() * 1.8, 0.12 + chip() * 0.22);
+    paintChip(chip() * size, cy, 1.0 + chip() * 2.2, 0.12 + chip() * 0.22);
   }
+  // V75 边角崩缺：每块（红/白各一块）2~4 处小缺口，集中在块两端（接缝处磕碰最凶）
+  for (const blockY of [0, size / 2]) {
+    const n = 2 + Math.floor(chip() * 3);
+    for (let i = 0; i < n; i++) {
+      const cy = blockY + (chip() < 0.5 ? chip() * 10 : size / 2 - chip() * 10);
+      paintChip(chip() * size, cy, 1.6 + chip() * 3.2, 0.30 + chip() * 0.30);
+    }
+  }
+
   const tex = canvasTexture(canvas);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
@@ -876,27 +902,33 @@ export class Track {
       { x: 8.4, y: KERB_LIP, u: 0.67 },
       { x: 8.4, y: -0.02, u: 1 }
     ];
-    const kerbGeo = mergeSafe([buildRibbon(kerbColsL, 4, 4), buildRibbon(kerbColsR, 4, 4)]);
+    const kerbGeo = mergeSafe([buildRibbon(kerbColsL, 4, 2), buildRibbon(kerbColsR, 4, 2)]);
     this.geometries.push(kerbGeo);
     const kerb = new THREE.Mesh(kerbGeo, kerbMat);
     kerb.name = 'kerb';
     kerb.receiveShadow = true;
     this.group.add(kerb);
 
-    /* ── 土路肩（|x| ∈ [8.4, 11.6]，向外压低 0.35）────────────────────── */
-    const soil = createSoilTexture();
+    /* ── 土路肩（|x| ∈ [8.4, 11.6]，向外压低 0.35）──────────────────────
+     * V75 细节化（用户指令「路肩细节化」）：`shoulderTexture` 取代近白噪点
+     * 旧版近白噪点贴图（已删），色已 bake 进贴图 ⇒ 材质色改纯白（避免二次压色）。
+     * UV 世界尺度：u 0..1 = 实宽 3.2m（160px/m）、v = s/4（128px/m）⇒ 颗粒尺度真实
+     * （旧版 vScale=6 + 横向 1 循环 ⇒ 噪点被拉成 6m 长条，是「没细节」的直接原因）。
+     * 左路肩 u 反向（1→0）使「路面侧 / 护栏侧」色带与右路肩一致（仅 UV，零拓扑变化）。
+     * 同 2 列拓扑 ⇒ tri/DC Δ=0。 */
+    const soil = shoulderTexture(anisotropy);
     soil.repeat.set(1, 1);
     this.textures.push(soil);
     const shoulderMat = new THREE.MeshStandardMaterial({
-      color: 0x8d7c64,
+      color: 0xffffff,
       map: soil,
       roughness: 0.92,
       metalness: 0.02
     });
     this.materials.push(shoulderMat);
     const shoulderGeo = mergeSafe([
-      buildRibbon(strip(-11.6, -0.35, -8.4, -0.02), 4, 6),
-      buildRibbon(strip(8.4, -0.02, 11.6, -0.35), 4, 6)
+      buildRibbon(strip(-SHOULDER_OUTER, SHOULDER_Y_OUTER, -8.4, -0.02, 1, 0), 4, 4),
+      buildRibbon(strip(8.4, -0.02, SHOULDER_OUTER, SHOULDER_Y_OUTER), 4, 4)
     ]);
     this.geometries.push(shoulderGeo);
     const shoulder = new THREE.Mesh(shoulderGeo, shoulderMat);
@@ -918,6 +950,20 @@ export class Track {
       side: THREE.DoubleSide
     });
     this.materials.push(railMat);
+    /* V75 护栏梁细节化（用户指令「栏杆细节化」）：`armcoTexture` 提供波纹板压筋 +
+     * 氧化/划痕/螺栓孔 + 下缘泥土污染带。⚠ 朝向：`buildRibbon` 的 uv = (col.u, s/vScale)
+     * ⇒ **u = 梁高（0..1）、v = 弧长（s/4）**，贴图按此 bake（横向 u = 梁高）。
+     * 立柱**不**用此材质（InstancedMesh 共享材质会一起变、且 Box UV 不合理）——
+     * 保持原 `railMat` 给立柱，新建 `beamMat` 只给梁 ⇒ 梁 1 DC / 立柱 1 DC 不变。 */
+    const beamMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: armcoTexture(anisotropy),
+      roughness: 0.52,
+      metalness: 0.62,
+      side: THREE.DoubleSide
+    });
+    this.materials.push(beamMat);
+    this.textures.push(beamMat.map as THREE.CanvasTexture);
     // 分段外移：梁横向 = ±guardrailLateral(s)（现代径流弯 14.5、急弯 11.2，cos² 过渡）。
     // 同拓扑（4 条 strip × 环 × 2 tri），只变横向位置 ⇒ tri 增量 ≈0。
     const railDynX = (s: number, col: Column): number => Math.sign(col.x) * guardrailLateral(s) - col.x;
@@ -928,7 +974,7 @@ export class Track {
       buildRibbon(strip(11.2, 0.73, 11.2, 0.83), 4, 4, true, undefined, railDynX)
     ]);
     this.geometries.push(beamGeo);
-    const beam = new THREE.Mesh(beamGeo, railMat);
+    const beam = new THREE.Mesh(beamGeo, beamMat);
     beam.name = 'guardrail-beam';
     beam.receiveShadow = true;
     this.group.add(beam);
@@ -964,7 +1010,9 @@ export class Track {
         const lat = side * railLat;
         const al = Math.abs(lat);
         const surfY =
-          al <= 11.6 ? f.center.y + f.right.y * lat + f.up.y * shoulderY(al) : terrainHeight(s, lat);
+          al <= SHOULDER_OUTER
+            ? f.center.y + f.right.y * lat + f.up.y * shoulderY(al)
+            : terrainHeight(s, lat);
         p.set(
           f.center.x + f.right.x * lat,
           surfY + (0.66 - 0.15),

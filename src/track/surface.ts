@@ -199,6 +199,20 @@ const KERB_OUTER = ROAD.halfWidth + ROAD.kerbWidth;
 const SHOULDER_BLEND = 1.4;
 
 /**
+ * 土路肩外缘横向（m）= 路缘外缘 8.4 + 路肩宽 3.2。
+ *
+ * 渲染（Track.ts 土路肩 ribbon `strip(±SHOULDER_OUTER, SHOULDER_Y_OUTER, ±8.4, -0.02)`）
+ * 与立柱贴地判定共用此常量 —— 数值即原硬编码 11.6，**逐位相同**，仅去硬编码。
+ */
+export const SHOULDER_OUTER = 11.6;
+
+/**
+ * 土路肩外缘相对路面中心平面的沉降（m）。
+ * 与 `shoulderY()` 的线性剖面终点同源（原硬编码 −0.35，逐位相同）。
+ */
+export const SHOULDER_Y_OUTER = -0.35;
+
+/**
  * 可驾驶表面高程（世界 y）：弧长 s + 横向 lateral → 车应贴着的表面高度。
  *
  * 横剖面（与 Track.ts ribbon 同口径）：

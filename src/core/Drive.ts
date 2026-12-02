@@ -15,7 +15,7 @@
  * 纯状态（无 three / 无 DOM / 无 Game 依赖）—— 全部渲染/音效副作用经回调上抛，
  * 保证 Node 里可直接步进复算（D2 圈速与回归测试同一入口）。
  */
-import { BRAKE, DRIVE as DRIVE_POWER, GRAVITY, MS_TO_KMH, VEHICLE } from '../config/physics';
+import { BRAKE, DRIVE as DRIVE_POWER, GRAVITY, MS_TO_KMH, TIRE, VEHICLE } from '../config/physics';
 import { getTrack } from '../track/nordschleife';
 import { gravelOuter, railLimitAt } from '../track/guardrail';
 import { surfaceHeight, gripAt } from '../track/surface';
@@ -292,6 +292,66 @@ export function gripEllipseFactor(axNorm: number, gain: number): number {
 /** 甩尾 slip 视觉增益（V57 AC 载荷转移耦合的甩尾分量；手刹漂移另由 rearGrip 通道驱动） */
 const SLIP_OVERSTEER_GAIN = 1.5;
 
+/* ══ Phase 2 · GT3 极端工况拟真（A 胎温 / B 单侧路缘 / C 落地弹跳 / D ABS） ══════ */
+
+/** 平滑阶跃（smoothstep）：edge0→edge1 之间 0→1，边缘外钳制；三次 ⇒ C1 连续无跳变 */
+function smoothStep01(edge0: number, edge1: number, x: number): number {
+  const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
+  return t * t * (3 - 2 * t);
+}
+
+/**
+ * A · 轮胎温度附着乘数（纯函数，0..1）。
+ * 窗口 [optimal−window, optimal+window] 内 = 1；低于下沿 smoothstep 降到 muColdFactor；
+ * 高于上沿 smoothstep（125→185°C）降到 muHotFactor。全程 C1 连续，无阶跃。
+ */
+export function tyreMuFactorFor(tempC: number): number {
+  const lo = TIRE.tempOptimalC - TIRE.tempWindowC;
+  const hi = TIRE.tempOptimalC + TIRE.tempWindowC;
+  if (tempC <= lo) {
+    // 冷区：0°C 达下限 → 环境温度(35) 线性升到窗口下沿(55) 处 1.0；窗口内恒 1
+    const t = clamp(tempC / Math.max(lo, 1), 0, 1);
+    return TIRE.muColdFactor + (1 - TIRE.muColdFactor) * (t * t * (3 - 2 * t));
+  }
+  if (tempC >= hi) {
+    return 1 - (1 - TIRE.muHotFactor) * smoothStep01(hi, hi + 30, tempC);
+  }
+  return 1;
+}
+
+/**
+ * A · 胎温单步（°C）：生热 ∝ 摩擦功（|latUse·v| + |longUse·v|，W/kg），
+ * 散热 ∝ (T − T_ambient)。纯函数，便于标定/单测。
+ */
+export function stepTyreTemp(tempC: number, latUse: number, longUse: number, v: number, dt: number): number {
+  const powerPerKg = Math.abs(latUse * v) + Math.abs(longUse * v); // W/kg（比摩擦功）
+  const heat = TIRE.heatGainDegPerSec * powerPerKg * dt; // °C
+  const cool = (tempC - TIRE.tempAmbientC) * TIRE.coolRateDegPerSec * dt; // °C
+  return tempC + heat - cool;
+}
+
+/**
+ * B · 单侧路缘横摆扰动（纯函数）。按左右轮各自 |lateral| 分别算 curbMag，取差值：
+ *   · 双侧压缘（对称）⇒ 差≈0 ⇒ 退回「向路内」量级（与旧 curbYaw 同量级）；
+ *   · 单侧压缘（offLat=+8.0，左轮在缘、右轮在路面）⇒ 差值非 0 ⇒ 更强的不对称推头/甩尾。
+ * 幅值仍由调用方 cap 钳住（不绕过摩擦圆）。
+ */
+export function kerbAsymYaw(curbMagL: number, curbMagR: number, lateral: number): number {
+  const diff = curbMagR - curbMagL; // >0 = 右轮压缘更强
+  const avg = 0.5 * (curbMagL + curbMagR);
+  const inward = -Math.sign(lateral) * avg * 0.06; // 双侧对称分量（向路内，旧口径）
+  return inward + diff * 0.12; // 不对称分量（单轮压缘的额外横摆）
+}
+
+/**
+ * D · ABS 方波调制（纯函数）。8Hz、占空比 duty、深度 depth（≤0.18）：
+ * 相位 p∈[0,1)，p<duty 输出 1，否则 1−depth ⇒ 制动力循环脉动（踏板脉动感）。
+ */
+export function absModulation(phase: number, duty: number, depth: number): number {
+  const p = phase - Math.floor(phase);
+  return p < duty ? 1 : 1 - depth;
+}
+
 /** 驾驶输入（0..1 / −1..1） */
 export interface DriveInput {
   /** 油门 0..1 */
@@ -464,6 +524,14 @@ export class Drive {
   /** V73 物理撞击反弹：撞护栏沿右向（背离墙）注入的横向速度 m/s（指数衰减，向路内弹回） */
   private latBounce = 0;
   private impactCooldown = 0;
+  /** A · GT3 胎温状态 °C（私有；placeAt 复位为 TIRE.tempAmbientC） */
+  private tyreTempC: number = TIRE.tempAmbientC;
+  /** D · ABS 调制相位累加器（连续弧长 |v|·dt，不用 st.s —— closestS 量化 ~4m 会走阶梯） */
+  private absPhase = 0;
+  /** C · 落地悬挂压缩余韵幅值 rad（复用 pitch 通道，|值| ≤ pitchLimitRad·0.5） */
+  private landPitchKick = 0;
+  /** C · 落地二次弹跳：已用弹跳标志（每次腾空最多 1 次反弹） */
+  private bounceUsed = false;
   private readonly telemetryObj: DriveTelemetry = {
     speedKmh: 0,
     lateral: 0,
@@ -535,6 +603,10 @@ export class Drive {
     this.surfaceInit = false;
     this.vibDist = 0; // 传送重置振动相位（连续性对感知无碍，测试可复现）
     this.latBounce = 0; // V73 撞墙反弹复位
+    this.tyreTempC = TIRE.tempAmbientC; // A · 胎温复位（冷胎 = 环境温）
+    this.absPhase = 0; // D · ABS 相位复位
+    this.landPitchKick = 0; // C · 落地悬挂余韵复位
+    this.bounceUsed = false; // C · 落地反弹标志复位
     this.onBodyPose?.(0, 0);
   }
 
@@ -587,6 +659,8 @@ export class Drive {
     const mu =
       D.tyreMu *
       shoulderFactor *
+      // A · GT3 胎温附着乘数（冷/热两端降、窗口内 1.0，smoothstep 无阶跃）
+      tyreMuFactorFor(this.tyreTempC) *
       // V39 赛道局部抓地（AC 式材质 μ 分区：Karussell 混凝土 0.9 / 赛车线 1.02 / 修补面 ±3%）
       gripAt(s, lateral) *
       // 飞坡落地冲击：腾空落地后侧向抓地瞬降（0.25s 内 0.8×），落地后须稳住重心
@@ -616,7 +690,20 @@ export class Drive {
     const depth = latAbs > 7.5 ? clamp((latAbs - 7.5) / 2, 0, 1) : 0; // 7.5→0 .. 9.5→1
     const curbTier = latAbs > 7.5 && latAbs < 8.8 ? 1.6 : 1.0; // 路缘凸起很强（V25b：1.2→1.6）
     const curbMag = depth * curbTier * speedK; // 0..2.24（速度/分带增强）
-    const curbYaw = curbMag > 0 ? -Math.sign(lateral) * curbMag * 0.06 : 0; // 向路内 rad/s（V25b：0.04→0.06）
+    // B · 单侧路缘双轮独立冲击：按左右轮各自 |lateral| 分别算 curbMag，横摆取差值
+    // （单轮压缘 ⇒ 更强的不对称推头/甩尾）；双侧对称压缘时 diff≈0，退回旧「向路内」量级。
+    // 幅值仍由下方 cap 钳住（不绕过摩擦圆）。
+    const latL = lateral - HALF_TRACK_M;
+    const latR = lateral + HALF_TRACK_M;
+    const absL = Math.abs(latL);
+    const absR = Math.abs(latR);
+    const depthL = absL > 7.5 ? clamp((absL - 7.5) / 2, 0, 1) : 0;
+    const depthR = absR > 7.5 ? clamp((absR - 7.5) / 2, 0, 1) : 0;
+    const tierL = absL > 7.5 && absL < 8.8 ? 1.6 : 1.0;
+    const tierR = absR > 7.5 && absR < 8.8 ? 1.6 : 1.0;
+    const curbMagL = depthL * tierL * speedK;
+    const curbMagR = depthR * tierR * speedK;
+    const curbYaw = curbMag > 0 || curbMagL > 0 || curbMagR > 0 ? kerbAsymYaw(curbMagL, curbMagR, lateral) : 0;
     const kin = (v * Math.tan(st.steer)) / D.wheelbaseM + curbYaw;
     // 手刹时后轴抓地下降 ⇒ 允许比前轮附着略大的横摆（甩尾的「转」分量）
     // V57 AC 式载荷转移耦合（understeer/oversteer，勿回退）：弯中纵向载荷转移 ΔFz ∝ m·a_x·hCG/L，
@@ -686,6 +773,8 @@ export class Drive {
       Math.min((D.powerW * D.driveEfficiency) / Math.max(av, 1), driveLimit) *
       clamp(input.throttle, 0, 1);
 
+    // D · ABS 调制相位累加（连续 |v|·dt，不用 st.s —— closestS 量化 ~4m 会走阶梯）
+    this.absPhase += av * dt;
     let a = 0;
     // V3 怠速蠕行：D 挡松油门/松刹车低速缓慢滑行（≤5km/h），模拟液力变矩器怠速带
     // （重车蠕行沉稳不窜）；只在前进/静止、无刹车无手刹时生效，超 5km/h 即停（不叠加驱动）。
@@ -698,7 +787,12 @@ export class Drive {
         // brake=1 → 映射=1（制动距离 / ABS 1.1g 基线不变，见 drive_model 回归）。
         const b = clamp(input.brake, 0, 1);
         const bEff = b * b * (3 - 2 * b);
-        a -= Math.min(D.brakeDecelMs2, longAvail) * bEff;
+        // D · GT3 ABS 调制：联合工况（|axN|>0.92 且 latUse/gripLat>0.55）8Hz 方波
+        // （占空比 0.82、深度 0.18）。直线满刹 latUse=0 ⇒ 不触发 ⇒ 100-0 基线逐位不变。
+        const absActive = Math.abs(axN) > 0.92 && latUse / Math.max(gripLat, 1e-6) > 0.55;
+        const absK = absActive ? absModulation(this.absPhase * 8, 0.82, 0.18) : 1;
+        const brakeF = Math.min(D.brakeDecelMs2, longAvail) * bEff * absK;
+        a -= brakeF;
       } else a -= D.reverseAccelMs2; // 停稳后同键转倒车
     }
     if (input.handbrake) a -= dir * Math.min(D.handbrakeDecel, longAvail);
@@ -735,6 +829,9 @@ export class Drive {
     ) {
       vNext = 0; // 滑行阻力不把车推过零点
     }
+    // A · 胎温单步（生热 ∝ 摩擦功，散热 ∝ T−ambient）。
+    // ⚠ 用**本步**纵向力合力 a（含电机/制动/阻力）作 longUse —— 此刻 a 已积分完毕。
+    this.tyreTempC = clamp(stepTyreTemp(this.tyreTempC, latUse, a, v, dt), TIRE.tempAmbientC, 260);
     st.accel = (vNext - v) / dt;
     st.speed = vNext;
 
@@ -799,11 +896,21 @@ export class Drive {
         // 腾空：自由落体（重力已加）
         st.y += this.vy * dt;
         if (st.y <= surfaceY) {
-          // 落地：贴回表面，触发侧向抓地瞬降
+          // C · 落地：撞击垂直速度 |vy| 注入一次悬挂压缩（复用 pitch 通道点头/抬头余韵，
+          // 幅值有界 ≤ pitchLimitRad·0.5）；|vy|>4m/s 且本次腾空未弹跳过 ⇒ 一次小反弹
+          // （restitution 0.18），弹起后 airborne 保持、bounceUsed 置位 ⇒ 下次落地 vy 归零。
+          const impactVy = Math.abs(this.vy);
           st.y = surfaceY;
-          this.airborne = false;
-          this.vy = 0;
-          this.landingTimer = D.landingGripTime;
+          this.landPitchKick = clamp(-this.vy * 0.02, -D.pitchLimitRad * 0.5, D.pitchLimitRad * 0.5);
+          if (impactVy > 4 && !this.bounceUsed) {
+            this.vy = impactVy * 0.18; // 反弹（向上）
+            this.bounceUsed = true;
+            this.landingTimer = D.landingGripTime;
+          } else {
+            this.airborne = false;
+            this.vy = 0;
+            this.landingTimer = D.landingGripTime;
+          }
         }
       } else if (surfaceY >= st.y) {
         // 贴地且表面抬升/持平：车被托上，记录向上垂直速度（上坡惯性，供过顶腾空）
@@ -814,6 +921,7 @@ export class Drive {
         // 表面下降：车保留垂直惯性 —— 若仍在上抛（vy>0）则腾空，否则跟随缓坡
         if (this.vy > 0.02) {
           this.airborne = true;
+          this.bounceUsed = false; // 新一次腾空 ⇒ 允许一次落地反弹
           st.y += this.vy * dt;
         } else {
           const vGround = (surfaceY - this.lastSurfaceY) / dt;
@@ -868,7 +976,10 @@ export class Drive {
       suspensionTarget(latAccel, D.rollMaxRad, D.rollRefMs2, 0.7, 7.0) * D.rollGain + surfTilt;
     const pitchTarget =
       suspensionTarget(st.accel, D.pitchMaxRad, D.pitchRefMs2, 0.7, 11.0) +
-      Math.atan(f.grade);
+      Math.atan(f.grade) +
+      // C · 落地悬挂压缩余韵（复用 pitch 通道；指数衰减 τ~0.25s，幅值已 ≤ pitchLimitRad·0.5）
+      this.landPitchKick;
+    this.landPitchKick *= Math.exp(-4 * dt);
     [this.rollBody, this.rollVel] = stepSuspension(
       this.rollBody,
       this.rollVel,
