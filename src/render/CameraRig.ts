@@ -85,7 +85,9 @@ export function viewIndexForDigit(digit: number, count: number): number {
  * - v800 且非强制：可切（程序化 ↔ GLB）。
  */
 export function canToggleCarModel(carId: string, forcedGlb: boolean): boolean {
-  return carId === 'v800' && !forcedGlb;
+  // V74：三车都可切（GLB↔程序化双表示，暂停「切换车辆模型」/KeyM 通用）；仅
+  // `#car=v800w` 对 v800 强制锁死（r7/ding 不受该 QA 钩子影响）。
+  return !(carId === 'v800' && forcedGlb);
 }
 
 /** 纯函数：模型切换目标（程序化↔GLB 互斥，布尔翻转）。 */
@@ -94,15 +96,12 @@ export function toggleModelTarget(current: boolean): boolean {
 }
 
 /**
- * 纯函数：KeyM 不可切换时的 HUD 提示文案（可切则返回 null，调用方不 toast）。
- * 区分两种不可切换根因，提示不误导：
- * - v800 但 `#car=v800w` 强制 GLB → 说明被 hash 锁死。
- * - r7/ding → 说明该档只有 GLB 整车。
+ * 纯函数：模型切换不可切时的 HUD 提示文案（可切则返回 null，调用方不 toast）。
+ * V74：唯一不可切根因是 `#car=v800w` 对 v800 强制锁死（r7/ding 现可切）。
  */
 export function modelToggleToast(carId: string, forcedGlb: boolean): string | null {
   if (canToggleCarModel(carId, forcedGlb)) return null;
-  if (carId === 'v800') return '已强制 GLB 高精（#car=v800w），KeyM 不可用';
-  return '该档无程序化/GLB 双版本';
+  return '已强制 GLB 高精（#car=v800w），无法切换';
 }
 
 interface ModePose {

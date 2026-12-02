@@ -200,10 +200,9 @@ export class Game {
   private readonly offLat = parseFloat(/[#&]offlat=([-\d.]+)/.exec(window.location.hash)?.[1] ?? '0');
   /** V53：`#car=v800w|r7` 选择用户重绘的 GLB 整车（更细腻纹理）；缺省 V800 程序化分件 */
   private readonly carHash = /[#&]car=([a-zA-Z0-9_-]+)/.exec(window.location.hash)?.[1];
-  /** V71：V800 当前是否用 GLB 高精模型（初始 = `#car=v800w` 强制；KeyM 翻转）。
-   *  仅 carId==='v800' 且非强制时 KeyM 生效（程序化↔GLB）；r7/ding 恒 false（仅提示）。
-   *  selectCar 换回 v800 时按 carHash 同步（buildCarAdapter 的 GLB 分支同源）。 */
-  private useGlbV800 = this.carHash === 'v800w';
+  /** V71：当前车是否用 GLB 高精模型（V74 泛化到三车：v800w/r7/ding ⇒ GLB，v800 ⇒ 程序化）。
+   *  selectCar / toggleCarModel 同步；KeyM 与暂停「切换车辆模型」翻转（仅 `#car=v800w` 强制锁死）。 */
+  private useGlb = this.carHash === 'v800w';
 
   private readonly onResize = (): void => this.resize();
   private readonly onOrientation = (): void => {
@@ -322,10 +321,30 @@ export class Game {
    * `#car=v800w` 是 V800 GLB 版 QA 钩子（优先于档位）；否则 r7/ding 走 GLB 整车，
    * v800（缺省）走程序化分件。GLB 车外部壳异步挂载（同 V800 模式）。
    */
+  /**
+   * V74：GLB 资产基路径。站点部署在子路径（vite `base:'./'`），绝对 `/cars/...` 会解析到
+   * 站点根 → 404（R7/Ding 高模不加载、切到 GLB 落灰盒占位，实锤）。用 BASE_URL 拼相对路径：
+   * 页在 `N-rburgring/` 下 `./cars/x.glb` → `N-rburgring/cars/x.glb`。vitest 下 BASE_URL 亦被
+   * Vite 注入（'./'），Node fetch 对相对 URL 报错 → 占位回退，H3 测试语义不变。
+   */
+  private static glbAssetUrl(file: string): string {
+    const base = (import.meta.env.BASE_URL as string | undefined) ?? './';
+    return `${base}cars/${file}`;
+  }
+
+  /**
+   * 当前 (carId, carHash) 是否走 GLB 高精（与 buildCarAdapter 的 GLB 分支同源）。
+   * `#car=v800w` 只对 v800 生效；r7/ding 恒 GLB；v800 缺省程序化。
+   */
+  private static usesGlb(carId: VehicleId, carHash?: string): boolean {
+    if (carHash === 'v800w') return carId === 'v800';
+    return carId === 'r7' || carId === 'ding';
+  }
+
   private buildCarAdapter(carId: VehicleId, carHash?: string): CarLike {
-    if (carHash === 'v800w') return createGlbCarAdapter('/cars/V800NEWbai_4k.glb');
-    if (carId === 'r7') return createGlbCarAdapter('/cars/R7newpurple_4k.glb');
-    if (carId === 'ding') return createGlbCarAdapter('/cars/鼎new_4k.glb');
+    if (carHash === 'v800w') return createGlbCarAdapter(Game.glbAssetUrl('V800NEWbai_4k.glb'));
+    if (carId === 'r7') return createGlbCarAdapter(Game.glbAssetUrl('R7newpurple_4k.glb'));
+    if (carId === 'ding') return createGlbCarAdapter(Game.glbAssetUrl('鼎new_4k.glb'));
     // v800：程序化分件（resolveAssemblyPaintId 只接受 v800/r7，此处 carId 已收窄为 'v800'）
     return createV800CarAdapter(this.tier, resolveAssemblyPaintId(carId) ?? undefined);
   }
@@ -355,8 +374,8 @@ export class Game {
     this.carId = carId;
     this.car = this.buildCarAdapter(carId, this.carHash === 'v800w' && carId === 'v800' ? this.carHash : undefined);
     this.scene.add(this.car.root);
-    // V71：同步 V800 模型档标记（buildCarAdapter 的 GLB 分支同源：v800 且 carHash=v800w ⇒ GLB）
-    this.useGlbV800 = carId === 'v800' && this.carHash === 'v800w';
+    // V71/V74：同步模型档标记（buildCarAdapter 的 GLB 分支同源：v800w/r7/ding ⇒ GLB）
+    this.useGlb = Game.usesGlb(carId, this.carHash === 'v800w' && carId === 'v800' ? this.carHash : undefined);
     // ④ 换 drive 模型（new Drive 构造已 resetToStart 到当前赛道起点）
     this.drive = new Drive(getDriveModel(carId));
     this.drive.onImpact = (strength, x, y, z) => this.onImpact(strength, x, y, z);
@@ -621,15 +640,15 @@ export class Game {
   }
 
   /**
-   * V71 · M 键：V800 程序化分件 ↔ GLB 高精整车 运行时切换。
+   * V71/V74 · M 键与暂停「切换车辆模型」：当前车 程序化分件 ↔ GLB 高精整车 运行时切换。
    *
    * 只换**视觉**（车只是外观）：Drive 物理 / profile / 圈速 / 机位全部不动。
-   * 门控由 canToggleCarModel 决定（v800 且非 `#car=v800w` 强制）；r7/ding / 强制
-   * 只 toast 不切换（文案由 modelToggleToast 单源给出）。
+   * V74 泛化到三车（v800/r7/ding 均有 GLB↔程序化双表示）；仅 `#car=v800w` 对 v800
+   * 强制锁死（toast 不切换，文案由 modelToggleToast 单源给出）。
    *
    * 流程（与 selectCar 换车同构，但 profile/drive 不换）：
    *  ① dispose 旧车（geometry/material/texture 逐个释放 + removeFromParent）
-   *  ② 按 useGlbV800 翻转建目标适配器（V800 GLB / 程序化分件）
+   *  ② 按 useGlb 翻转建目标适配器（GLB 高精 / 程序化分件）
    *  ③ scene.add → 重绑 interiorViews / applyVisibility / rig.setInteriorViews
    *  ④ setHeadlights + snapPrevPose（首帧贴位姿，无横移）
    *  ⑤ HUD toast 说明切换后的动画能力。
@@ -641,14 +660,26 @@ export class Game {
       if (msg) this.hud.showToast(msg, false, 1600);
       return;
     }
-    const next = toggleModelTarget(this.useGlbV800);
+    const next = toggleModelTarget(this.useGlb);
     // ① dispose 旧车（含 GLB 异步加载中：dispose 置 disposed 标志，加载回调早退零泄漏）
     this.car.dispose();
-    // ② 重建目标适配器（视觉不变；Drive 物理零影响）
-    this.useGlbV800 = next;
+    // ② 重建目标适配器（视觉不变；Drive 物理零影响）。V74 泛化到三车：GLB 按车选资产，
+    //    程序化用 createV800CarAdapter（r7 取其涂装，ding/v800 用默认）。
+    this.useGlb = next;
     this.car = next
-      ? createGlbCarAdapter('/cars/V800NEWbai_4k.glb')
-      : createV800CarAdapter(this.tier, resolveAssemblyPaintId('v800') ?? undefined);
+      ? createGlbCarAdapter(
+          Game.glbAssetUrl(
+            this.carId === 'r7' ? 'R7newpurple_4k.glb' : this.carId === 'ding' ? '鼎new_4k.glb' : 'V800NEWbai_4k.glb'
+          )
+        )
+      : createV800CarAdapter(
+          this.tier,
+          (this.carId === 'r7'
+            ? resolveAssemblyPaintId('r7')
+            : this.carId === 'v800'
+              ? resolveAssemblyPaintId('v800')
+              : undefined) ?? undefined
+        );
     this.scene.add(this.car.root);
     // ③ 重绑 interiorViews / applyVisibility / rig 内饰机位（profile/cameraScale 不变）
     const interiorViews = (this.car as CarLike & { interiorViews?: InteriorViews }).interiorViews ?? null;

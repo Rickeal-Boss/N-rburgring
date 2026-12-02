@@ -23,23 +23,67 @@ import type { CarLike } from './V800Adapter';
 /** 与 manifest.scale 一致（GLB bbox 与 body.glb 逐位相同，勿改） */
 const GLB_SCALE = 4.75;
 
+/**
+ * V74：低模占位（加载期间 + 最终失败后共用）。灰色车体 + 深色座舱，车底贴 root 原点。
+ * 尺寸按车辆近似（米/世界单位，与 VEHICLE lengthM/widthM/heightM 同级）；挂 body
+ * （继承 body.rotation.y=π，盒体对称无方向性）。
+ */
+function buildLowPlaceholder(): THREE.Group {
+  const bodyBox = new THREE.Mesh(
+    new THREE.BoxGeometry(2.0, 1.0, 5.5),
+    new THREE.MeshStandardMaterial({ color: 0x3a3f4a, roughness: 0.7, metalness: 0.25 })
+  );
+  bodyBox.position.y = 0.55; // 车底贴地：车身下缘 ~0.05 离地
+  bodyBox.castShadow = true;
+  bodyBox.receiveShadow = true;
+  const cabinBox = new THREE.Mesh(
+    new THREE.BoxGeometry(1.8, 0.7, 2.9),
+    new THREE.MeshStandardMaterial({ color: 0x23262e, roughness: 0.55, metalness: 0.3 })
+  );
+  cabinBox.position.set(0, 1.35, 0.3); // 局部 +Z=车头（body rotY(π)→世界 -Z 前进），座舱略偏车头侧
+  cabinBox.castShadow = true;
+  cabinBox.receiveShadow = true;
+  const g = new THREE.Group();
+  g.add(bodyBox, cabinBox);
+  return g;
+}
+
+/** V74：遍历释放占位/模型（几何+材质，零泄漏）。 */
+function disposeObject(obj: THREE.Object3D): void {
+  obj.traverse((o) => {
+    const mesh = o as THREE.Mesh;
+    if (mesh.isMesh) {
+      mesh.geometry?.dispose();
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const mt of mats) mt?.dispose();
+    }
+  });
+}
+
 export function createGlbCarAdapter(url: string, opts?: { scale?: number }): CarLike {
   const root = new THREE.Group();
   const body = new THREE.Group();
   body.rotation.y = Math.PI; // 车头 +Z → -Z（游戏前进方向，与 V800 契约一致）
   root.add(body);
 
-  let model: THREE.Object3D | null = null;
+  // V74：加载期间车不可见（body 空）→ 切换/选车后车「消失」数秒（50MB GLB）。立即放
+  // 低模占位保证车始终可见；GLB 就绪时移除释放；最终失败保留占位。物理零影响（车只是视觉）。
+  const placeholder = buildLowPlaceholder();
+  body.add(placeholder);
+  let model: THREE.Object3D | null = placeholder;
   let disposed = false;
   const loader = new GLTFLoader();
   // V73：加载失败重试一次（1.2s 后）——R7/Ding 切换时大 GLB（~50MB）运行时加载偶发
   // 瞬态失败（网络/显存/竞态）会直接落占位灰盒（「高模无自动下载」）。重试兜底，
-  // 占位只在最终重试仍失败后出现（车始终可见可辨识，物理不受影响）。
+  // 占位已在加载期间显示，最终重试仍失败时保留（车始终可见可辨识，物理不受影响）。
   const tryLoad = (attempt: number): void => {
     loader.load(
       url,
       (gltf) => {
         if (disposed) return;
+        // 移除并释放加载期占位
+        body.remove(placeholder);
+        disposeObject(placeholder);
         const m = gltf.scene;
         m.scale.setScalar(opts?.scale ?? GLB_SCALE);
         m.traverse((o) => {
@@ -62,31 +106,7 @@ export function createGlbCarAdapter(url: string, opts?: { scale?: number }): Car
           return;
         }
         console.warn('[GlbCar] load failed after retry:', url, err);
-        // H3 可见回退：GLB 加载失败（404/离线/跨域）时 model 保持 null、root 内只剩空 body 组
-        // ⇒ 车隐形但物理照常（r7/ding/v800w 资产缺失时车「看不见但撞得到」）。注入程序化
-        // 低模车身占位保证车始终可见可辨识（物理完全不受影响，车只是视觉）。
-        // 尺寸按车辆近似（米/世界单位，与 VEHICLE lengthM/widthM/heightM 同级）；挂 body
-        // （继承 body.rotation.y=π，盒体对称无方向性）；车底贴 root 原点（y 半高抬起）。
-        if (disposed) return;
-        const bodyBox = new THREE.Mesh(
-          new THREE.BoxGeometry(2.0, 1.0, 5.5),
-          new THREE.MeshStandardMaterial({ color: 0x3a3f4a, roughness: 0.7, metalness: 0.25 })
-        );
-        bodyBox.position.y = 0.55; // 车底贴地：车身下缘 ~0.05 离地
-        bodyBox.castShadow = true;
-        bodyBox.receiveShadow = true;
-        const cabinBox = new THREE.Mesh(
-          new THREE.BoxGeometry(1.8, 0.7, 2.9),
-          new THREE.MeshStandardMaterial({ color: 0x23262e, roughness: 0.55, metalness: 0.3 })
-        );
-        cabinBox.position.set(0, 1.35, 0.3); // 局部 +Z=车头（body rotY(π)→世界 -Z 前进），座舱略偏车头侧
-        cabinBox.castShadow = true;
-        cabinBox.receiveShadow = true;
-        // 统一挂一个占位组，dispose 时随 model 遍历释放（几何/材质都释放，零泄漏）
-        const placeholder = new THREE.Group();
-        placeholder.add(bodyBox, cabinBox);
-        body.add(placeholder);
-        model = placeholder;
+        // 占位已在加载期间显示并保留（model 仍指向 placeholder），车始终可见可辨识。
       }
     );
   };
@@ -112,14 +132,7 @@ export function createGlbCarAdapter(url: string, opts?: { scale?: number }): Car
     dispose() {
       disposed = true;
       if (model) {
-        model.traverse((o) => {
-          const mesh = o as THREE.Mesh;
-          if (mesh.isMesh) {
-            mesh.geometry?.dispose();
-            const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-            for (const mt of mats) mt?.dispose();
-          }
-        });
+        disposeObject(model);
       }
       root.removeFromParent();
     }
