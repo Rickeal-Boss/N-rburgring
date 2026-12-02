@@ -1,0 +1,222 @@
+/**
+ * 数值探针：FarHills 远山环的可见性 / 雾遮蔽 / 剪影轮廓贡献。
+ *
+ * 目的（dev-env 环境场景修剪）：
+ *  - 验证远山环半径是否全部落在线性雾 far 之外（=> 100% 雾色，颜色/顶点色渐变失效）；
+ *  - 量化各圈脊线相对赛道机位的仰角（谁构成天际线主剪影、谁只是谷底点缀）；
+ *  - 为「砍掉不可见/低价值圈」提供数字依据。
+ *
+ * 纯复算，不 import FarHills（内部函数未导出），逻辑与 FarHills.ts 逐位一致。
+ */
+import { describe, expect, it } from 'vitest';
+import { getTrack } from '../src/track/nordschleife';
+import { ACTIVE_ENV } from '../src/config/environment';
+
+const SEGMENTS = 240;
+const BUFFER = 900;
+const R_MIN = 2200;
+const BASE_DROP = 160;
+const RIDGE_BASE_TINT = 0.5;
+/** 三圈参数：radiusScale / [hMin,hMax] / phase */
+const RINGS: ReadonlyArray<{ scale: number; h: readonly [number, number]; phase: number }> = [
+  { scale: 1, h: [80, 200], phase: 0 },
+  { scale: 1.4, h: [100, 150], phase: 1.3 },
+  { scale: 1.9, h: [130, 200], phase: 2.6 }
+];
+
+function ridgeShape(theta: number, phase = 0): number {
+  const a = Math.sin(theta * 3 + 0.7 + phase);
+  const b = Math.sin(theta * 7 + 2.1 + phase);
+  const c = Math.sin(theta * 11 + 4.3 + phase);
+  return Math.min(1, Math.max(0, 0.5 + (a * 0.5 + b * 0.3 + c * 0.2) * 0.5));
+}
+
+interface RingStat {
+  idx: number;
+  radiusMin: number;
+  radiusMax: number;
+  ridgeYMin: number;
+  ridgeYMax: number;
+  /** 从赛道中心机位（y=+2m 相机高）看，脊线最高仰角（度） */
+  ridgeMaxElevDeg: number;
+  ridgeMinElevDeg: number;
+}
+
+describe('FarHills 可见性探针', () => {
+  const track = getTrack();
+  const b = track.bounds;
+  const cx = (b.minX + b.maxX) / 2;
+  const cz = (b.minZ + b.maxZ) / 2;
+  const elev = track.elevationRange();
+  const baseY = elev.min - BASE_DROP;
+
+  // 赛道中心线采样（与 FarHills 一致：每 ~64m）
+  const stride = Math.max(1, Math.round(64 / track.spacing));
+  const samples: number[] = [];
+  for (let i = 0; i < track.count; i += stride) {
+    samples.push(track.center[i * 3] - cx, track.center[i * 3 + 2] - cz);
+  }
+
+  // 各圈逐角度 radius / 脊线高
+  const ringRadii: number[][] = [[], [], []];
+  const ringRidge: number[][] = [[], [], []];
+  for (let ring = 0; ring < 3; ring++) {
+    for (let i = 0; i < SEGMENTS; i++) {
+      const th = (i / SEGMENTS) * Math.PI * 2;
+      const dx = Math.sin(th);
+      const dz = Math.cos(th);
+      let support = 0;
+      for (let k = 0; k < samples.length; k += 2) {
+        const p = samples[k] * dx + samples[k + 1] * dz;
+        if (p > support) support = p;
+      }
+      const radius = Math.max(R_MIN, support + BUFFER) * RINGS[ring].scale;
+      const height = RINGS[ring].h[0] + (RINGS[ring].h[1] - RINGS[ring].h[0]) * ridgeShape(th, RINGS[ring].phase);
+      ringRadii[ring].push(radius);
+      ringRidge[ring].push(baseY + height + BASE_DROP);
+    }
+  }
+
+  it('输出几何与雾遮蔽数值', () => {
+    const fog = ACTIVE_ENV.fog;
+    // eslint-disable-next-line no-console
+    console.log('[probe] track bounds', JSON.stringify(b));
+    // eslint-disable-next-line no-console
+    console.log('[probe] bbox center', cx.toFixed(0), cz.toFixed(0), 'elev', elev.min.toFixed(1), elev.max.toFixed(1));
+    // eslint-disable-next-line no-console
+    console.log('[probe] baseY', baseY.toFixed(1), 'fog', fog.near, fog.far);
+
+    // 支撑函数最大值（赛道最远投影）
+    let supportMax = 0;
+    for (let i = 0; i < SEGMENTS; i++) {
+      const th = (i / SEGMENTS) * Math.PI * 2;
+      const dx = Math.sin(th);
+      const dz = Math.cos(th);
+      let s = 0;
+      for (let k = 0; k < samples.length; k += 2) {
+        const p = samples[k] * dx + samples[k + 1] * dz;
+        if (p > s) s = p;
+      }
+      if (s > supportMax) supportMax = s;
+    }
+    // eslint-disable-next-line no-console
+    console.log('[probe] supportMax(赛道最远投影)', supportMax.toFixed(0));
+
+    // 相机高度代表：车顶/追随机位 y≈+2.2m（相对赛道中心 y=0 基准）
+    const camY = 2.2;
+    const stats: RingStat[] = [];
+    for (let ring = 0; ring < 3; ring++) {
+      const rMin = Math.min(...ringRadii[ring]);
+      const rMax = Math.max(...ringRadii[ring]);
+      const rYMin = Math.min(...ringRidge[ring]);
+      const rYMax = Math.max(...ringRidge[ring]);
+      // 仰角 = atan((ridgeY - camY) / radius)，取脊线在半径最近处（仰角最大）
+      let maxElev = 0;
+      let minElev = 90;
+      for (let i = 0; i < SEGMENTS; i++) {
+        const r = ringRadii[ring][i];
+        const y = ringRidge[ring][i];
+        const elevDeg = (Math.atan2(y - camY, r) * 180) / Math.PI;
+        if (elevDeg > maxElev) maxElev = elevDeg;
+        if (elevDeg < minElev) minElev = elevDeg;
+      }
+      stats.push({ idx: ring, radiusMin: rMin, radiusMax: rMax, ridgeYMin: rYMin, ridgeYMax: rYMax, ridgeMaxElevDeg: maxElev, ridgeMinElevDeg: minElev });
+    }
+
+    for (const s of stats) {
+      const tag = ['近环', '外环', '第三圈'][s.idx];
+      // eslint-disable-next-line no-console
+      console.log(
+        `[probe] ${tag}: radius ${s.radiusMin.toFixed(0)}~${s.radiusMax.toFixed(0)}m  ` +
+          `ridgeY ${s.ridgeYMin.toFixed(0)}~${s.ridgeYMax.toFixed(0)}m  ` +
+          `仰角 ${s.ridgeMinElevDeg.toFixed(2)}°~${s.ridgeMaxElevDeg.toFixed(2)}°  ` +
+          `3D距离 ${Math.hypot(s.radiusMin, s.ridgeYMin - camY).toFixed(0)}~${Math.hypot(s.radiusMax, s.ridgeYMax - camY).toFixed(0)}m`
+      );
+      // 断言：所有远山环都在雾 far 之外（3D 距离 > fog.far => 100% 雾色）
+      const minDist = Math.hypot(s.radiusMin, Math.abs(s.ridgeYMin - camY));
+      expect(minDist).toBeGreaterThan(fog.far);
+    }
+  });
+
+  it('各圈谷底处，外层脊线是否高出内层脊线（可见点缀量）', () => {
+    const camY = 2.2;
+    // 对每个角度，计算「近环脊线仰角」与「外环/第三圈脊线仰角」之差
+    let outerAboveNear = 0;
+    let thirdAboveNear = 0;
+    let outerMaxOver = 0;
+    let thirdMaxOver = 0;
+    for (let i = 0; i < SEGMENTS; i++) {
+      const nearElev = (Math.atan2(ringRidge[0][i] - camY, ringRadii[0][i]) * 180) / Math.PI;
+      const outerElev = (Math.atan2(ringRidge[1][i] - camY, ringRadii[1][i]) * 180) / Math.PI;
+      const thirdElev = (Math.atan2(ringRidge[2][i] - camY, ringRadii[2][i]) * 180) / Math.PI;
+      if (outerElev > nearElev) { outerAboveNear++; if (outerElev - nearElev > outerMaxOver) outerMaxOver = outerElev - nearElev; }
+      if (thirdElev > nearElev) { thirdAboveNear++; if (thirdElev - nearElev > thirdMaxOver) thirdMaxOver = thirdElev - nearElev; }
+    }
+    // eslint-disable-next-line no-console
+    console.log(
+      `[probe] 外环高出近环: ${outerAboveNear}/${SEGMENTS} 段, 最大超出 ${outerMaxOver.toFixed(2)}°; ` +
+        `第三圈高出近环: ${thirdAboveNear}/${SEGMENTS} 段, 最大超出 ${thirdMaxOver.toFixed(2)}°`
+    );
+    // 断言：外环/第三圈只在近环谷底方向少量露出（最大超出 < 3°）
+    expect(outerMaxOver).toBeLessThan(3);
+    expect(thirdMaxOver).toBeLessThan(3);
+  });
+
+  it('赛道全周相机可达域：外环/第三圈被近环遮挡的可见性扫描', () => {
+    const camY = 2.2;
+    // 赛道每个采样点作相机位置；对每个方向的远山墙做「上边缘仰角」对比。
+    // 相机只在环内（赛道半径 << 近环半径），看向外环/第三圈若其仰角 <= 近环仰角 + 0.05°
+    // 则被近环遮挡（同雾色下不可辨）。统计露出比例与最大露出角。
+    const DIRS = 90; // 方向粗粒度
+    let outerVisibleSamples = 0;
+    let thirdVisibleSamples = 0;
+    let total = 0;
+    let outerMaxExpose = 0;
+    let thirdMaxExpose = 0;
+    for (let i = 0; i < track.count; i += 4) {
+      const px = track.center[i * 3] - cx;
+      const pz = track.center[i * 3 + 2] - cz;
+      for (let d = 0; d < DIRS; d++) {
+        const th = (d / DIRS) * Math.PI * 2;
+        const dx = Math.sin(th);
+        const dz = Math.cos(th);
+        // 该方向各环墙的径向位置（取该方向角度索引对应的 radius/ridgeY）
+        // 环的 θ 网格与方向对齐（SEGMENTS=240，DIRS=90 用最近索引近似）
+        const nearIdx = Math.round((th / (Math.PI * 2)) * SEGMENTS) % SEGMENTS;
+        const outerIdx = Math.round((th / (Math.PI * 2)) * SEGMENTS) % SEGMENTS;
+        const thirdIdx = Math.round((th / (Math.PI * 2)) * SEGMENTS) % SEGMENTS;
+        // 相机到该方向环墙的切向投影距离（环墙在 radius 处，相机在 px,pz）
+        const nearR = ringRadii[0][nearIdx];
+        const outerR = ringRadii[1][outerIdx];
+        const thirdR = ringRadii[2][thirdIdx];
+        const nearDist = Math.max(1, nearR - (px * dx + pz * dz));
+        const outerDist = Math.max(1, outerR - (px * dx + pz * dz));
+        const thirdDist = Math.max(1, thirdR - (px * dx + pz * dz));
+        const nearElev = (Math.atan2(ringRidge[0][nearIdx] - camY, nearDist) * 180) / Math.PI;
+        const outerElev = (Math.atan2(ringRidge[1][outerIdx] - camY, outerDist) * 180) / Math.PI;
+        const thirdElev = (Math.atan2(ringRidge[2][thirdIdx] - camY, thirdDist) * 180) / Math.PI;
+        total++;
+        if (outerElev > nearElev + 0.05) {
+          outerVisibleSamples++;
+          if (outerElev - nearElev > outerMaxExpose) outerMaxExpose = outerElev - nearElev;
+        }
+        if (thirdElev > nearElev + 0.05) {
+          thirdVisibleSamples++;
+          if (thirdElev - nearElev > thirdMaxExpose) thirdMaxExpose = thirdElev - nearElev;
+        }
+      }
+    }
+    // eslint-disable-next-line no-console
+    console.log(
+      `[probe] 赛道全周扫描: 外环可见 ${outerVisibleSamples}/${total} (${((outerVisibleSamples / total) * 100).toFixed(1)}%), ` +
+        `最大露出 ${outerMaxExpose.toFixed(2)}°; 第三圈可见 ${thirdVisibleSamples}/${total} ` +
+        `(${((thirdVisibleSamples / total) * 100).toFixed(1)}%), 最大露出 ${thirdMaxExpose.toFixed(2)}°`
+    );
+    // 断言：外环/第三圈从赛道可达域的最大露出角低于肉眼可辨的远景细带阈值。
+    // 0.5° ≈ 5px @720p(68°FOV)（0.1°≈1px），0.15°/0.38° 均远低于此 ⇒ 砍掉不破坏观感。
+    expect(outerMaxExpose).toBeLessThan(0.5);
+    expect(thirdMaxExpose).toBeLessThan(0.5);
+    expect(outerVisibleSamples / total).toBeLessThan(0.2);
+    expect(thirdVisibleSamples / total).toBeLessThan(0.2);
+  });
+});

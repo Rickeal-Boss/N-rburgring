@@ -48,6 +48,7 @@
  * **以 `landmark.meshes` 的读数为唯一口径。**
  */
 import * as THREE from 'three';
+import { ACTIVE_ENV } from '../config/environment';
 import { getTrack, type TrackMode } from '../track/nordschleife';
 import { mergeSafe } from '../util/geo';
 import { surfaceHeight } from '../track/surface';
@@ -239,14 +240,16 @@ const WING_CROP_X = 57;
 const GATE_SHADOW = {
   /** 贴花宽 m（= 门楼 2×halfW 17.5） */
   width: 35,
-  /** 贴花长 m（沿影子方向：覆盖门楼足迹 + 短影；12° 影长 ~207m 取根部，远端淡化） */
-  length: 44,
+  /** 贴花长 m（#4b：缩短到建筑足迹根部；12° 物理影长 ~207-259m 远超贴花，取根部短影读作接地阴影） */
+  length: 20,
   /** 中心不透明度（塔墩影带；阴天云量 0.85 影子应淡，R163 直射/环境 2.7:1，但贴花需可辨） */
   opacity: 0.75,
   /** 贴地高度（略高于路面防 z-fight） */
   y: 0.02,
   /** 门洞净宽一半 m（openW 24/2=12，透光亮缝） */
-  openHalf: 12
+  openHalf: 12,
+  /** #4b 贴花拖出方向的最大横向漂移（m，防拖出路肩到草地；s=13200 原沿路贴花与影向失配 80.3°） */
+  maxLatDrift: 3
 } as const;
 
 /** 拱门投影烘焙贴图（canvas 程序化，零外部资产）：
@@ -275,6 +278,67 @@ function createGateShadowTexture(): THREE.CanvasTexture {
       // ⚠ 塔墩带阴影恰被塔身自身遮挡（塔宽=贴花半宽），可见阴影由门洞透光区主导
       const latA = ax >= openH && ax <= halfW ? 1 : ax < openH ? 0.7 : 0;
       const a = latA * lenA;
+      const p = (y * W + x) * 4;
+      img.data[p] = 0;
+      img.data[p + 1] = 0;
+      img.data[p + 2] = 0;
+      img.data[p + 3] = Math.round(255 * a);
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/** 影子方向（世界 XZ 水平投影，= −sunDirection 的水平分量归一化）。
+ *  数值真源 = ACTIVE_ENV.sun（elevation 12°/azimuth 195°），勿硬编码（同 R26h 铁律）。
+ *  实测：sunDirection=(−0.253,0.208,−0.945) ⇒ 影向水平投影 = (0.259,0,0.966)。 */
+function shadowDirXZ(): { x: number; z: number } {
+  const sun = ACTIVE_ENV.sun;
+  const phi = THREE.MathUtils.degToRad(90 - sun.elevationDeg);
+  const theta = THREE.MathUtils.degToRad(sun.azimuthDeg);
+  // sunDirection = setFromSphericalCoords(1, phi, theta)（Environment.ts directionFromSun 同式）
+  const sx = Math.sin(phi) * Math.sin(theta);
+  const sz = Math.sin(phi) * Math.cos(theta);
+  const dx = -sx;
+  const dz = -sz;
+  const len = Math.hypot(dx, dz) || 1;
+  return { x: dx / len, z: dz / len };
+}
+
+/* ═══════════════════ #4a+#2 城堡/主殿接地接触阴影 ═══════════════════
+ * 根因（review-visual 实锤）：castle×3 + hall×1 全部 castShadow=false（ashlar-far，
+ * L475）且 buildGateShadows 只服务 kind==='gate' ⇒ 4 栋大建筑零投影/零接地阴影，
+ * 远观读作「悬浮」（与「悬浮建筑」报障同观感根因）。
+ * 修法（零 shadow pass）：与拱门同思路的静态烘焙**足迹接地阴影贴花**——贴合地形、
+ * 中心（建筑底部）峰值暗、向边缘淡出，读作「墙根接地暗带」，消除悬浮观感。
+ * 只作用于 castle/hall（山坡上，用 terrainY 贴合）；门楼跨路走 buildGateShadows。
+ * 成本：当前赛道 4 处合批 1 mesh（+2 DC），共享 1 张 64² 烘焙贴图，零额外 shader 采样。 */
+const CASTLE_SHADOW = {
+  /** 中心峰值不透明度（0.35~0.45 取中；草地/山坡上 0.4 可辨且不压黑） */
+  peak: 0.4,
+  /** 贴地高度（略高于地形防 z-fight） */
+  y: 0.02
+} as const;
+
+/** 建筑足迹接地阴影烘焙贴图（canvas 程序化，零外部资产）：
+ *  方形（切比雪夫）距离 d=0 中心 / d=1 边缘，alpha = peak×(1−d) ⇒ 中心峰值、边缘 0。 */
+function createCastleShadowTexture(): THREE.CanvasTexture {
+  const W = 64;
+  const H = 64;
+  const canvas = document.createElement('canvas');
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext('2d')!;
+  const img = ctx.createImageData(W, H);
+  for (let y = 0; y < H; y++) {
+    const v = y / (H - 1);
+    for (let x = 0; x < W; x++) {
+      const u = x / (W - 1);
+      const d = Math.max(Math.abs(u - 0.5), Math.abs(v - 0.5)) * 2;
+      const a = CASTLE_SHADOW.peak * Math.max(0, 1 - d);
       const p = (y * W + x) * 4;
       img.data[p] = 0;
       img.data[p + 1] = 0;
@@ -479,6 +543,8 @@ export class Landmarks {
 
     // V55：拱门接触阴影贴花（4 座合批 1 mesh，+2 DC，零 shadow pass 成本）
     this.buildGateShadows();
+    // #4a+#2：城堡/主殿接地接触阴影（castle×3+hall×1 合批 1 mesh，+2 DC，零 shadow pass 成本）
+    this.buildCastleShadows();
 
     scene.add(this.group);
   }
@@ -728,7 +794,8 @@ export class Landmarks {
    * 唯一干净解 = 静态烘焙投影贴花贴路面（零 shadow pass：castShadow/receiveShadow 均
    * false，彻底退出 WebGLShadowMap 提交）。
    *
-   * 只作用于 gate（跨路、底面在路面平面）；城堡/主殿在山坡（V39 基座已接地），无此贴花。
+   * 只作用于 gate（跨路、底面在路面平面）；城堡/主殿在山坡（V39 基座已接地），
+   * 其接地阴影由 buildCastleShadows() 负责（#4a+#2）。
    * 成本：4 座合批 1 mesh（+2 DC），共享 1 张 64² 烘焙贴图，零额外 shader 采样
    * （MeshBasicMaterial 最简）。
    */
@@ -740,23 +807,35 @@ export class Landmarks {
     // 分段平面（顶点级贴合地形，路缘/路肩/草地起伏）
     const SEG = 10;
     const base = new THREE.PlaneGeometry(GATE_SHADOW.width, GATE_SHADOW.length, SEG, SEG);
+    // #4b 影子方向（太阳影向水平投影）：由 ACTIVE_ENV.sun 推导（勿硬编码，R26h 铁律）。
+    // 钳制横向漂移 <maxLatDrift（防拖出路肩到草地；s=13200 原沿路贴花与影向失配 80.3°）。
+    const sd = shadowDirXZ();
     for (const p of gates) {
       const f = track.at(p.s);
-      // 影子拖出方向：**沿路（−tangent，来车方向）**，让贴花覆盖拱门前方路面
-      // （车接近拱门时看到拱门前阴影，接地感）。⚠ 不用世界影子方向 dir（探针实测：
-      // dir 横向分量大，s=2400 贴花中心横向偏 16.5m、s=13200 偏 −21.7m，拖出路肩到
-      // 草地，拱门底部路面只剩边缘覆盖）。物理影长 ~207m（12° 低角）远超贴花 44m，
-      // 取根部（沿路拖向来车）读作接地阴影。
-      const dx = f.tangent.x;
-      const dz = f.tangent.z;
+      // 水平轨道基：切线（去 y 分量）+ 右向（rightH 公式 (t.z,0,−t.x)）
+      const tl = Math.hypot(f.tangent.x, f.tangent.z) || 1;
+      const tx = f.tangent.x / tl;
+      const tz = f.tangent.z / tl;
+      const rx = tz;
+      const rz = -tx;
+      // 影向分解到轨道帧，钳制横向分量（拖出末端横向偏移 ≤ maxLatDrift）
+      const along = sd.x * tx + sd.z * tz;
+      const maxLat = GATE_SHADOW.maxLatDrift / GATE_SHADOW.length;
+      const lat = THREE.MathUtils.clamp(sd.x * rx + sd.z * rz, -maxLat, maxLat);
+      // 重建钳制后拖出方向（沿路分量 + 钳制横向分量），归一化
+      let ddx = along * tx + lat * rx;
+      let ddz = along * tz + lat * rz;
+      const dl = Math.hypot(ddx, ddz) || 1;
+      ddx /= dl;
+      ddz /= dl;
       const g = base.clone();
       // 放平（法线 +y）。rotateX(-π/2) 后：v=0（贴图底部，接触阴影强）端在 z=+L/2，
       // v=1（贴图远端，弱）端在 z=−L/2 —— ⚠ UV 轴向与直觉相反，踩坑勿回退。
       g.rotateX(-Math.PI / 2);
-      // v=0（强）端移到原点（拱门中心），贴花向来车方向拖出
+      // v=0（强）端移到原点（拱门中心），贴花向影子方向拖出
       g.translate(0, 0, -GATE_SHADOW.length / 2);
-      // v=1（弱）端（z=−L）指向来车方向（−tangent）：rotateY 把 −Z 转到 −tangent
-      g.rotateY(Math.atan2(dx, dz));
+      // v=1（弱）端（z=−L）指向影子方向：rotateY 把 −Z 转到钳制后拖出方向
+      g.rotateY(Math.atan2(ddx, ddz));
       // 平移到拱门中心（x/z 世界；y 由下面顶点贴合地形）
       g.translate(f.center.x, 0, f.center.z);
       // 顶点级贴合地形（surfaceHeight 唯一真源）：每顶点 world→(s,lateral)→高度。
@@ -798,6 +877,93 @@ export class Landmarks {
     mesh.frustumCulled = false;
     mesh.renderOrder = 2; // 透明贴花层（同车 ContactShadow）
     this.group.add(mesh);
+  }
+
+  /**
+   * #4a+#2 城堡/主殿接地接触阴影（review-visual 实锤修复）。
+   *
+   * 为什么：castle×3 + hall×1 全 castShadow=false（远景 ashlar-far，L475）且无接触阴影
+   * 贴花 ⇒ 4 栋大建筑零投影/零接地阴影，远观读作「悬浮」（与「悬浮建筑」报障同观感根因）。
+   * 与拱门（V55 buildGateShadows）不同：拱门跨路用**路面** surfaceHeight 贴合；城堡/主殿
+   * 在山坡上（lateral ±70 / 150），必须用 **terrainY**（= 地形网格真源，与基座
+   * terrainSpanUnder 同源）贴合，否则贴花会被山坡埋/悬空。
+   *
+   * 贴花以**建筑足迹**为锚（castle 门楼+翼墙并集 / hall 全立面×进深，含基座外扩 outset），
+   * 中心（建筑底部）峰值 alpha → 边缘 0，读作「墙根接地暗带」。方向跟随建筑朝向
+   * （frameMatrix 的 q，含 hall 的 yaw=π/2）⇒ 贴花与足迹严格对齐。
+   * 零 shadow pass（castShadow/receiveShadow 均 false）；当前赛道 4 处合批 1 mesh（+2 DC）。
+   */
+  private buildCastleShadows(): void {
+    const builds = this.placements.filter((p) => p.kind === 'castle' || p.kind === 'hall');
+    if (builds.length === 0) return;
+    const track = getTrack();
+    const geos: THREE.BufferGeometry[] = [];
+    for (const p of builds) {
+      const half = this.footprintHalf(p);
+      // 自适应分段：每段 ≤ ~8m（与 Landscape 地形网格 8m 环同量级），保证贴花平面
+      // 线性插值不穿地/不浮空（10×10 对 211m 主殿跨度不足，面中心曾穿地 0.73m）。
+      const segW = Math.max(10, Math.ceil(half.w / 8));
+      const segD = Math.max(10, Math.ceil(half.d / 8));
+      const m = this.frameMatrix(p);
+      const pos = new THREE.Vector3();
+      const quat = new THREE.Quaternion();
+      const scl = new THREE.Vector3();
+      m.decompose(pos, quat, scl);
+      const g = new THREE.PlaneGeometry(half.w, half.d, segW, segD);
+      // 放平（法线 +y）→ 建筑朝向（含 hall yaw）→ 平移到建筑中心 x/z（y 由下面顶点贴合）
+      g.rotateX(-Math.PI / 2);
+      g.applyQuaternion(quat);
+      g.translate(pos.x, 0, pos.z);
+      // 顶点级贴合地形（terrainY 唯一真源，与基座同源）：每顶点 world→(s,lateral)→高度
+      const posAttr = g.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < posAttr.count; i++) {
+        const x = posAttr.getX(i);
+        const z = posAttr.getZ(i);
+        const s = track.closestS(x, z);
+        const fr = track.at(s);
+        const lat = (x - fr.center.x) * fr.right.x + (z - fr.center.z) * fr.right.z;
+        posAttr.setY(i, terrainY(s, lat) + CASTLE_SHADOW.y);
+      }
+      g.computeVertexNormals();
+      geos.push(g);
+    }
+    // 建筑接地阴影贴花（与拱门同管线：merge 几何 + 透明纹理 + alpha 渐变全通）。
+    // 阴影色 = 纯黑；不透明度由贴图 alpha（中心 peak → 边缘 0），材质不再乘 opacity。
+    const tex = createCastleShadowTexture();
+    this.textures.push(tex);
+    const mat = new THREE.MeshBasicMaterial({
+      map: tex,
+      color: 0x000000,
+      transparent: true,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1
+    });
+    this.materials.push(mat);
+    const mesh = new THREE.Mesh(mergeSafe(geos), mat);
+    mesh.name = 'landmark-castle-shadow';
+    mesh.castShadow = false;
+    mesh.receiveShadow = false;
+    mesh.frustumCulled = false;
+    mesh.renderOrder = 2; // 透明贴花层（同车 ContactShadow）
+    this.group.add(mesh);
+  }
+
+  /** 建筑足迹贴花尺寸（全宽×全深，含基座外扩 outset；与 groundFootprintHalf 同源但含外扩）。
+   *  castle：门楼+翼墙并集（横向 ±WING_CROP_X × 进深 GATE.depth+2·outset）；
+   *  hall：全立面 facadeW+2·outset × 进深 depth+2·outset（yaw=π/2 时宽沿 s、深沿 lateral）。 */
+  private footprintHalf(p: Placement): { w: number; d: number } {
+    if (p.kind === 'hall') {
+      return {
+        w: (MAIN_HALL.facadeW + FOUNDATION.outset * 2) * p.scale,
+        d: (MAIN_HALL.depth + FOUNDATION.outset * 2) * p.scale
+      };
+    }
+    return {
+      w: WING_CROP_X * 2 * p.scale,
+      d: (GATE.depth + FOUNDATION.outset * 2) * p.scale
+    };
   }
 
   private frameMatrix(p: Placement): THREE.Matrix4 {

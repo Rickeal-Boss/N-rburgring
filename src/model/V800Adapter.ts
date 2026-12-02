@@ -6055,10 +6055,11 @@ const R48_LAMP_TONE: boolean =
       // V7 方向盘视觉转动（旧仓 no-op「直线赛道无转向输入」，新仓自由驾驶需盘随转向）：
       // 转 steerPivot 绕局部 Z（盘面法线），幅度 = 前轮转角 × 视觉比。st.steer ∈ ±0.48..0.593
       // （前轮 34° 低速满舵），k=6 ⇒ 满舵盘转 ≈3.56 rad ≈204°（0.57 圈），可见且不夸张。
-      // 方向：steer>0（右转）盘应顺时针（驾驶者视角）。pivot 局部 +Z = 工厂 +Z = 车头，
-      //   驾驶者在局部 −Z 端（车尾）看盘 ⇒ 绕 +Z 正角从驾驶者看即顺时针 ⇒ 取正号。
-      //   （若目检发现盘转反，把 6 改 −6。）
-      if (steerPivot) steerPivot.rotation.z = angle * 6;
+      // 方向：steer>0（左转，Drive 口径：yawRate 正=左转、h 增大=左转）盘应逆时针（驾驶者
+      //   视角）。pivot 局部 +Z = 工厂 +Z = 车头，驾驶者在局部 −Z 端（车尾）看盘 ⇒ 绕 +Z
+      //   正角从驾驶者看即顺时针 ⇒ 左转需负角 ⇒ 取负号。
+      //   （若目检发现盘转反，把 −6 改回 6。）
+      if (steerPivot) steerPivot.rotation.z = -angle * 6;
     },
     snapPedal(): void {
       if (pedalT >= 0) return; // 只触发一次

@@ -488,13 +488,14 @@ export class Game {
       e.preventDefault();
       return;
     }
-    if (this.phase !== 'running') return;
-    if (code === 'KeyC') {
+    // C 键循环机位：menu 除外（那是 orbit 菜单相机），countdown/running/paused 均可用。
+    if (this.phase !== 'menu' && code === 'KeyC') {
       this.cycleCamera();
       e.preventDefault();
       return;
     }
-    if (code === 'KeyR') {
+    // R 键回到赛道：仅 running 语义（countdown 物理冻结、menu 无车道）。
+    if (this.phase === 'running' && code === 'KeyR') {
       this.drive.resetToTrack();
       this.lap.resetLap();
       this.lapView = this.lap.state();
@@ -503,9 +504,15 @@ export class Game {
       e.preventDefault();
       return;
     }
-    if (code === 'Space' || code.startsWith('Arrow')) e.preventDefault();
-    this.keys.add(code);
-    this.readInput();
+    // 移动键（WASD/方向键/空格）：在 countdown 提前注册（否则按住 W 跨过
+    // countdown→running 时，要等下一次 keydown 重复事件才写入 keys，表现为
+    // 「只视角动而车辆不动」——相机已动、车却没动）。paused 下也注册（恢复即可开）。
+    // menu 相位不注册（开始驾驶时 beginCountdown 会 clearInput，无泄漏、无误驱动）。
+    if (this.phase !== 'menu') {
+      if (code === 'Space' || code.startsWith('Arrow')) e.preventDefault();
+      this.keys.add(code);
+      this.readInput();
+    }
   }
 
   private keyUp(e: KeyboardEvent): void {
@@ -517,10 +524,10 @@ export class Game {
     const k = this.keys;
     this.input.throttle = k.has('KeyW') || k.has('ArrowUp') ? 1 : 0;
     this.input.brake = k.has('KeyS') || k.has('ArrowDown') ? 1 : 0;
-    // steer>0 ⇒ yawRate>0 ⇒ 车头转向 +X；模型局部 +X = 车右侧 ⇒ steer>0 = 右转。
-    // 故 A=左(D)、D=右(A) 的语义需要：A → steer=-1，D → steer=+1。
+    // steer>0=左转（Drive 口径：yawRate 正=左转、h 增大=左转、车头朝 +Z 时 +X 在左）。
+    // 故 A→+1（左）、D→−1（右）；方向键同理。
     this.input.steer =
-      (k.has('KeyD') || k.has('ArrowRight') ? 1 : 0) - (k.has('KeyA') || k.has('ArrowLeft') ? 1 : 0);
+      (k.has('KeyA') || k.has('ArrowLeft') ? 1 : 0) - (k.has('KeyD') || k.has('ArrowRight') ? 1 : 0);
     this.input.handbrake = k.has('Space');
   }
 

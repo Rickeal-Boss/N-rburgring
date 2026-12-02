@@ -152,6 +152,19 @@ function elevationRaw(s: number, L: number): number {
   y += 4.5 * bumpAt(s, 4900, 200); // Schwedenkreuz 轻微单 crest
   y += 5 * bumpAt(s, 16350, 220); // Pflanzgarten 第一跳
   y += 7 * bumpAt(s, 16750, 250); // Pflanzgarten 第二跳（楼梯式，更大跌落）
+  // ── 飞坡高速起跳唇（V74 拟真补强，勿回退）──────────────────────────────────
+  // 真实北环 Flugplatz/Schwedenkreuz 在 ~140km/h+ 会「起飞」——标志性跳台。原宽 crest
+  // （A=6m/w=240m 的 raised-cosine）在 200km/h 也只产生 v²·|y″|≈3.1m/s² < g，车永不离地
+  // （数值探针实测 airborne=0，vyMax=2.68 只是上坡惯性）。补一片**窄而高曲率**的 crest 唇
+  // （A=0.7m/w=22m，|y″|apex=0.00714 ⇒ 起跳 ~133km/h），读作 AC 式「跳台顶一瞬」：
+  //   · ≥133km/h：v²·|y″|>g ⇒ 车保持上坡垂直惯性离地（Drive 的 vy/airborne/landing 接管）；
+  //   · <133km/h（含 60km/h 巡航）：v²·|y″|<g ⇒ 仍贴地，仅一个 ~5% 短坡（0.49m/s² 瞬减），
+  //     不触发落地抓地衰减 ⇒ 60km/h 整圈/crest 回归（vyMax<5、yStep<0.05）不受影响。
+  //   ⚠ 只叠**北环**两个高速 crest（Flugplatz 2100 / Schwedenkreuz 4900）；Pflanzgarten
+  //   是低中速盲跳（corner target 75-85km/h，<起跳阈）保留原形。唇 C1（cos² 边缘斜率 0），
+  //   不产生 y 台阶/折角（垂直动力学以「腾空」处理，非视觉 glitch）。
+  y += 0.7 * bumpAt(s, 2100, 22); // Flugplatz 起跳唇
+  y += 0.7 * bumpAt(s, 4900, 22); // Schwedenkreuz 起跳唇
   return y;
 }
 

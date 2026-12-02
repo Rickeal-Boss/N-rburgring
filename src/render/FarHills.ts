@@ -1,16 +1,22 @@
 /**
- * 远景地平线 · 远山环（spec A3 双圈 + V2 第三层雾霭 = 3 mesh / 3 draw call）
+ * 远景地平线 · 远山环（单圈剪影，1 mesh / 1 draw call）
  *
  * 为什么需要：Landscape 的横向剖面只铺到 ±1400m，剖面高程在 1400m 处已降到 −40m，
  * 于是天空与地面的交界是一条**平滑一刀切**的地平线（D1 截图可辨）。本模块在
  * 地形之外补低多边形山脊剪影，给地平线加「远山」层次。
  *
- * spec A3：近环 H 60→80 / 140→200、色 0x9c9384 → 0x9a9a86（略偏绿，读作远森林）；
- * 新增**第二圈外环**（radius ×1.4、高 100~150m、更浅色 0xa8a89b、`fog:true`）——
- * 大气透视两层山脊，给地平线加深度。V2 再加**第三层雾霭远山**（×1.9、H 130~200、
- * 最浅色 0xb5b5a9、`fog:true`）⇒ 三层山脊互相嵌套，空气透视读得出纵深。
+ * spec A3 曾用三层环（近环 ×1 / 外环 ×1.4 / 第三圈 ×1.9）互相嵌套读大气纵深，
+ * 但实测（tests/farhills_probe.test.ts 赛道全周相机可达域扫描）：
+ *  - 场景雾是**线性 Fog(far=2200m)**（config/environment.ts），而三环的相机距离
+ *    全部 ≥2200m（近环 2201~4757m / 外环 3081~6656m / 第三圈 4181~9033m）⇒ 远山
+ *    在绝大多数机位被雾完全吞没（100% 雾色），三环的**颜色差 / 顶点色渐变全失效**；
+ *  - 外环只在 2.5% 方向露出、最大超出近环脊线 **0.15°**（≈1.6px @720p）；
+ *    第三圈在 10.1% 方向露出、最大超出 **0.38°**（≈4px）——都是**同色雾边**，
+ *    低于肉眼可辨的远景细带阈值（≈0.5°/5px）。
+ *  ⇒ 外环 / 第三圈是「被雾吃掉、低价值」的纯装饰：**砍掉**，只保留近环主剪影
+ *    （仰角 0.83°~3.04°，构成天际线）。省 960 tri + 2 draw call，可见观感零损。
  *
- * 几何（每圈）：闭合三角带（base 环 → 脊线环），角度分段 240（= 8~12 段可见山脊的
+ * 几何（单圈）：闭合三角带（base 环 → 脊线环），角度分段 240（= 8~12 段可见山脊的
  * 低模感，但轮廓连续不锯齿）。每个角度：
  *   radius(θ) = max(spec 下限, 赛道在该方向的最远支撑距离) + 缓冲，再 ×radiusScale
  *   height(θ) = hMin..hMax（多个低频正弦叠加，确定性、无随机表）
@@ -18,10 +24,11 @@
  * 赛道之外 —— 直接取「bbox 中心 + 2200~3200m」会在赛道最远端（离 bbox 中心
  * 约 4.0km）把山脊插进赛道中间，那是错的。
  *
- * 着色（每圈）：`MeshBasicMaterial`（不受光，雾同色）+ `fog: true`（与 Environment
- * 的线性 Fog(near,far) 同色，远景自动被雾吃掉一部分——V49b 起 FogExp2→Fog）+ V2
- * `vertexColors`（基部 0.85、脊线 1.0，勾山脊天光高光/山脚雾霭层次）；不投影、不接收
- * 阴影；`frustumCulled=false`。
+ * 着色（单圈）：`MeshBasicMaterial`（不受光，雾同色）+ `fog: true`（与 Environment
+ * 的线性 Fog(near,far) 同色，远景自动被雾吃掉一部分）+ `vertexColors`（基部 0.5、
+ * 脊线 1.0，勾山脊天光高光/山脚雾霭层次——只在赛道边缘朝外机位（近环距离 ~900m、
+ * 33% 雾）有效，中心区域机位远山全雾色只读剪影）；不投影、不接收阴影；
+ * `frustumCulled=false`。
  * 尺寸/颜色口径来自 D2 任务书 + spec A3；不改 Renderer/Lighting/Environment 任何数值。
  */
 import * as THREE from 'three';
@@ -29,26 +36,11 @@ import { getTrack } from '../track/nordschleife';
 
 /** 雾色（与 config/environment.ts 的 fog.color 同值，作为地平线剪影基色） */
 const HILL_COLOR_NEAR = 0x9a9a86;
-/** 外环更浅（大气透视更远一层） */
-const HILL_COLOR_OUTER = 0xa8a89b;
-/** V2 第三层（最远）雾霭远山颜色：最浅，读作空气透视第三层
- *  V3 0xb5b5a9 → 0xbcbcb2（再浅一档）：空气透视第三层更贴近雾色，读作更远更霾 */
-const HILL_COLOR_THIRD = 0xbcbcb2;
 /** 角度分段（三角带 2 面/段 ⇒ 480 面/圈，低模剪影足够平滑） */
 const SEGMENTS = 240;
 /** 近环山脊高度区间 m（spec A3：60→80 / 140→200） */
 const NEAR_H_MIN = 80;
 const NEAR_H_MAX = 200;
-/** 外环山脊高度区间 m（spec A3：100~150） */
-const OUTER_H_MIN = 100;
-const OUTER_H_MAX = 150;
-/** V2 第三层山脊高度区间 m（×1.9 更远，抬高以保持可见角高） */
-const THIRD_H_MIN = 130;
-const THIRD_H_MAX = 200;
-/** 外环半径倍数（spec A3：×1.4） */
-const OUTER_RADIUS_SCALE = 1.4;
-/** V2 第三层半径倍数（最远，大气透视） */
-const THIRD_RADIUS_SCALE = 1.9;
 /** V2 山脊顶点色：基部略暗（沉入雾霭）、脊线 1.0（勾出天光高光/背光层次）。
  *  V49 地平线雾霭软化：0.85 → **0.50**（近）/0.48（外）/0.45（第三）——
  *  远山**脚部**加深到≈地形暗色（87,81,59），与地形软融合（消 Δ44 硬边），
@@ -93,18 +85,10 @@ export class FarHills {
       samples.push(track.center[i * 3] - cx, track.center[i * 3 + 2] - cz);
     }
 
-    // 近环：H 80~200、略偏绿（远森林）；外环：×1.4、H 100~150、更浅（大气透视）；
-    // V2 第三层：×1.9、H 130~200、最浅（空气透视第三层）。各环相位错开（0/1.3/2.6），
-    // 让外层在相邻内层的「低谷」处露出脊峰 ⇒ 三层山脊互相嵌套，地平线读出纵深。
-    // V3 谷底雾霭：基部 tint 按圈递降（0.85 / 0.83 / 0.80），山脚逐层沉入雾带（零新增 mesh）。
-    // V49 地平线雾霭软化：递降加深为 0.50 / 0.48 / 0.45（远山脚≈地形暗色，软融合 Δ44 硬边）。
+    // 单圈：近环 H 80~200、略偏绿（远森林），相位 0，基部雾霭 tint 0.5（山脚沉入雾带）。
+    // spec A3 的第三层 / 第二层外环已砍（见文件头：雾 far=2200 吞没、露出角 ≤0.38°
+    // 同色雾边、低于肉眼可辨阈值），只保留近环主剪影（仰角 0.83°~3.04°）。
     this.parts.push(this.buildRing(scene, samples, cx, cz, baseY, 1, NEAR_H_MIN, NEAR_H_MAX, HILL_COLOR_NEAR, 'far-hills', 0, RIDGE_BASE_TINT));
-    this.parts.push(
-      this.buildRing(scene, samples, cx, cz, baseY, OUTER_RADIUS_SCALE, OUTER_H_MIN, OUTER_H_MAX, HILL_COLOR_OUTER, 'far-hills-outer', 1.3, 0.48)
-    );
-    this.parts.push(
-      this.buildRing(scene, samples, cx, cz, baseY, THIRD_RADIUS_SCALE, THIRD_H_MIN, THIRD_H_MAX, HILL_COLOR_THIRD, 'far-hills-third', 2.6, 0.45)
-    );
   }
 
   /**
