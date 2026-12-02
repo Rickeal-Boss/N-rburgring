@@ -208,6 +208,25 @@ export function karussellConcreteTexture(anisotropy: number): THREE.CanvasTextur
   crossJoint(size / 4);
   crossJoint(size / 2);
   crossJoint((3 * size) / 4);
+  // V72 用户指令「旋转木马更强的标识线」：混凝土带两缘加**红白交替警示条纹**
+  // （Karussell 标志性边缘：混凝土碗底与沥青交界处红白警示）。u∈[0,0.07] 与
+  // u∈[0.93,1]（各 ~1m 宽），沿 v（行车方向）每 ~2m 红/白交替 —— 读作 AC 式
+  // 混凝土碗「红白护缘」，近距/中距辨识度极高。视觉-only，零物理/赛道数值改动。
+  const edgeStripe = (x0: number, x1: number): void => {
+    const block = size / 4; // 4 块/tile ≈ 2m/块
+    for (let b = 0; b < 4; b++) {
+      const y = b * block;
+      const red = b % 2 === 0;
+      ctx.fillStyle = red ? 'rgba(190,44,40,0.95)' : 'rgba(238,238,234,0.95)';
+      ctx.fillRect(x0, y, x1 - x0, block);
+    }
+    // 条纹内缘细黑线（读作护缘边界，防红白与混凝土糊成一团）
+    ctx.fillStyle = 'rgba(30,30,28,0.5)';
+    ctx.fillRect(x0, 0, 1.5, size);
+    if (x0 < size / 2) ctx.fillRect(x1 - 1.5, 0, 1.5, size);
+  };
+  edgeStripe(0, 18);
+  edgeStripe(size - 18, size);
   const tex = canvasTexture(canvas);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;

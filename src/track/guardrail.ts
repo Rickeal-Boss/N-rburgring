@@ -41,7 +41,7 @@ const TRANS = 60;
  * 南环：无现代径流弯。
  */
 const MODERN_CENTERS: Readonly<Record<string, readonly number[]>> = {
-  nordschleife: [5875, 9500, 12310, 18250],
+  nordschleife: [4300, 5875, 9500, 12310, 18250],
   suedschleife: []
 };
 

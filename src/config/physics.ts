@@ -27,8 +27,8 @@ export const VEHICLE = {
   wheelbaseM: 3.43,
   /** 轮胎 255/55 R19 */
   wheelRadiusM: 0.382,
-  /** 电子限速 200km/h（替换原版 260） */
-  maxSpeedKmh: 200,
+  /** 电子限速 240km/h（V72 用户指令「车辆最高时速应设置在240」；Drive 读此钳制，autopilot 巡航目标 <240 不受影响） */
+  maxSpeedKmh: 240,
   /** 传动效率 */
   driveEfficiency: 0.92,
   /** 单速减速器速比（程序化示意值，用于电扭矩→轮端力换算） */

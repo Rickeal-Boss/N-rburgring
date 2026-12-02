@@ -118,7 +118,7 @@ export const NORTH_CORNERS: readonly CornerInfo[] = [
   // ── Döttinger Höhe 2135m 直道（环绕跨过起终线，回到 Antoniusbuche） ──
   {
     name: 'Döttinger Höhe', s: 20600, direction: 'S', type: 'straight',
-    brakeDistanceM: null, targetSpeedKmh: 200,
+    brakeDistanceM: null, targetSpeedKmh: 240,
     curb: 'none', gradeBank: 'flat', authority: 'estimate',
     note: '2135m 直道；加速段，无刹'
   }

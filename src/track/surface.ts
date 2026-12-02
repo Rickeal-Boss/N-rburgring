@@ -61,10 +61,54 @@ function tableAt(table: readonly (readonly [number, number])[], x: number): numb
   return last[1];
 }
 
+/**
+ * V72 山体高于道路段（用户指令「部分地段山体比道路高」）。
+ *
+ * 现状：terrainHeight 的 PROFILE 全为负（地形恒低于路面），任何地段都不存在「山体高于路」。
+ * 真实纽北穿行 Eifel 丘陵/林区，多处路段山体（或林坡）高出路肩 —— 本表在指定 s 窗内，
+ * 于路外侧 |x|>30m 处叠加**正**高程爬升（读作车穿行于两侧丘陵/林坡之间，部分坡顶高于路面）。
+ *
+ * 表项 [s_center, halfWidth(m), 峰值升幅(m)]。窗用 raised-cosine（C1，无 y 台阶/折角）。
+ * ⚠ 铁律「|x|≤24m 起伏恒 0」保持：升幅起点 30m（sstep(30,60)），24m 内完全不抬，
+ *   不顶穿路肩/路面；30→300m 渐升（sstep(60,300)），避免路旁陡崖翻边。
+ * ⚠ 选段：Fuchsröhre 盲谷林地（s≈7200）/ Klostertal 密林（s≈13400）/ Hohe Acht 爬坡
+ *   （s≈16100）/ Brünnchen-Pflanzgarten 林地（s≈18800）；均按**几何**定位（勿用 km 标签）。
+ */
+const MOUNTAIN_SECTIONS: ReadonlyArray<readonly [number, number, number]> = [
+  [7200, 900, 22],
+  [13400, 800, 26],
+  [16100, 700, 24],
+  [18800, 1000, 20]
+];
+
 /** 平滑阶跃：x 在 [edge0,edge1] 内 0→1，边缘外钳制 */
 function sstep(edge0: number, edge1: number, x: number): number {
   const t = Math.min(1, Math.max(0, (x - edge0) / (edge1 - edge0)));
   return t * t * (3 - 2 * t);
+}
+
+/**
+ * V72 山体抬升量（世界 y，m）：s 窗内路外侧 |x|>30m 的正高程（0 = 无山体）。
+ * 纯函数（无 three / 无 DOM），Node 可复算。与 terrainHeight 同层叠加。
+ */
+function mountainRise(s: number, lateral: number): number {
+  const ax = Math.abs(lateral);
+  const gate = sstep(30, 60, ax);
+  if (gate <= 0) return 0;
+  let rise = 0;
+  for (let i = 0; i < MOUNTAIN_SECTIONS.length; i++) {
+    const sc = MOUNTAIN_SECTIONS[i][0];
+    const hw = MOUNTAIN_SECTIONS[i][1];
+    const amp = MOUNTAIN_SECTIONS[i][2];
+    const d = Math.abs(s - sc);
+    if (d < hw) {
+      const w = Math.cos((Math.PI / 2) * (d / hw));
+      const w2 = w * w;
+      const riseAmp = amp * sstep(60, 300, ax);
+      if (w2 * riseAmp > rise) rise = w2 * riseAmp;
+    }
+  }
+  return rise * gate;
 }
 
 /**
@@ -88,7 +132,9 @@ export function terrainHeight(s: number, lateral: number): number {
   const hfAmp = 0.6 * sstep(40, 80, ax);
   const hf =
     hfAmp * (Math.sin(s * 0.18 + lateral * 0.09 + 1.2) * 0.7 + Math.sin(s * 0.12 + lateral * 0.15 + 4.4) * 0.3);
-  return f.center.y + bankY + tableAt(PROFILE, ax) + bumps + hf;
+  // V72 山体高于道路段（|x|>30m 正高程，|x|≤24 恒 0 —— 不顶穿路肩/路面）
+  const mtn = mountainRise(s, lateral);
+  return f.center.y + bankY + tableAt(PROFILE, ax) + bumps + hf + mtn;
 }
 
 /**

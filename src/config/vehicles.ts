@@ -51,7 +51,7 @@ export const VEHICLE_PROFILES: Record<VehicleId, VehicleProfile> = {
     brakeBreakable: true,
     brakeTempGainScale: 0.75,
     massKg: 3300,
-    maxSpeedKmh: 200,
+    maxSpeedKmh: 240,
     lengthM: 5.495,
     widthM: 2.006,
     heightM: 1.85,
@@ -64,7 +64,7 @@ export const VEHICLE_PROFILES: Record<VehicleId, VehicleProfile> = {
     brakeBreakable: true,
     brakeTempGainScale: 0.75,
     massKg: 1850,
-    maxSpeedKmh: 200,
+    maxSpeedKmh: 240,
     // 尺寸 = R7 GLB bbox [0.516, 0.38, 1.168] × 4.75 ≈ 2.45 / 1.81 / 5.55 m（含后视镜等，
     // 仅作 HUD 口径；与 V800 的官方尺寸同列展示，非工程级精度）
     lengthM: 5.55,
@@ -79,7 +79,7 @@ export const VEHICLE_PROFILES: Record<VehicleId, VehicleProfile> = {
     brakeBreakable: true,
     brakeTempGainScale: 0.75,
     massKg: 2100,
-    maxSpeedKmh: 200,
+    maxSpeedKmh: 240,
     // 尺寸 = 鼎new GLB bbox [0.498, 0.346, 1.172] × 4.75 ≈ 2.37 / 1.64 / 5.57 m（含后视镜等，
     // 仅作 HUD 口径；Y 高 1.64m 明显低于 V800 1.85 与 R7 1.81，是更低车身）
     lengthM: 5.57,

@@ -279,7 +279,9 @@ export class Game {
         onRestart: () => this.restartFromLine(),
         onToggleMute: () => this.toggleMute(),
         onSelectTrack: (mode) => this.selectTrack(mode),
-        onSelectCar: (carId) => this.selectCar(carId as VehicleId)
+        onSelectCar: (carId) => this.selectCar(carId as VehicleId),
+        onToggleModel: () => this.toggleCarModel(),
+        onMainMenu: () => this.backToMenu()
       },
       this.mode,
       this.carId
@@ -448,6 +450,27 @@ export class Game {
     this.hud.setPaused(false);
     this.hud.showToast('已回到起终线', false, 1600);
     this.beginCountdown();
+  }
+
+  /**
+   * 暂停浮层「回主菜单」：作废本圈 + 回首屏（**不换车**，复用 selectCar 的回菜单语义）。
+   *
+   * 与 selectCar 的区别：不动 car / profile / drive / 赛道，只把状态机打回 menu、
+   * 清输入、作废当前圈时，并隐藏 HUD / 暂停浮层、亮起首屏（menu.showStart 内部
+   * setVisible(pausePanel,false)）。车停在本位（不 resetToStart），用户重新「开始
+   * 驾驶」时经 startRun 的 resetToStart 回起点。
+   */
+  private backToMenu(): void {
+    if (this.phase === 'menu') return;
+    this.phase = 'menu';
+    this.clearInput();
+    this.rig.setMode('orbit'); // 回菜单相机转回环绕（与 selectCar 回菜单一致）
+    this.lap.resetLap();
+    this.lapView = EMPTY_LAP_STATE;
+    this.lapViewAt = -1;
+    this.hud.setVisible(false);
+    this.menu.showStart(this.lap.best);
+    this.car.setHeadlights(true);
   }
 
   /**

@@ -389,7 +389,9 @@ export class Nordschleife {
       center: KARUSSELL_S,
       halfCore: 30,
       halfBlend: 50,
-      bank: (14 * Math.PI) / 180,
+      // V72 用户指令「旋转木马更强的倾斜度」：14°→15° 注入（base bank ~3° ⇒ 峰值 ≈18°，
+      // 研究权威值 16.5-18° 上缘，勿回 30°（中文误传））。仍是真实内倾量级，非夸张。
+      bank: (15 * Math.PI) / 180,
       dir: +1 // RIGHT 弯 → +1（右低，与 rawBank sign 一致）
     };
     const karussellBank = (s: number): number => {

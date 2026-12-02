@@ -27,6 +27,10 @@ export interface MenuCallbacks {
   onSelectTrack: (mode: TrackMode) => void;
   /** 首屏车辆选择：切换 V800 / R7 / 鼎new（Game 侧做 dispose/重建 + 换 drive 模型） */
   onSelectCar: (carId: string) => void;
+  /** 暂停浮层「切换车辆模型」：V800 程序化↔GLB 高精（仅视觉替换，不退暂停/不倒计时） */
+  onToggleModel: () => void;
+  /** 暂停浮层「回主菜单」：作废本圈 + 回首屏（不换车，复用 selectCar 的回菜单语义） */
+  onMainMenu: () => void;
 }
 
 /** 选车卡片展示元数据（物理参数在 config/vehicles + core/Drive，UI 只做档位定位） */
@@ -154,9 +158,14 @@ export class Menu {
     const pauseRow2 = el('div', 'btn-row btn-row-sub');
     const restartBtn = el('button', 'btn ghost', '回到起终线');
     this.muteBtn = el('button', 'btn ghost', '静音');
-    pauseRow2.append(restartBtn, this.muteBtn);
-    pause.append(pauseRow1, pauseRow2);
-    pause.append(el('div', 'pause-hint', 'Esc 继续驾驶 · 暂停期间物理与圈时均冻结'));
+    const modelBtn = el('button', 'btn ghost', '切换车辆模型');
+    pauseRow2.append(restartBtn, this.muteBtn, modelBtn);
+    // 「回主菜单」独立一行（暂停操作第三钮），避免窄屏下四钮同排溢出
+    const pauseRow3 = el('div', 'btn-row btn-row-sub');
+    const menuBtn = el('button', 'btn ghost', '回主菜单');
+    pauseRow3.append(menuBtn);
+    pause.append(pauseRow1, pauseRow2, pauseRow3);
+    pause.append(el('div', 'pause-hint', 'Esc 继续驾驶 · 暂停期间可切换模型/回主菜单 · 物理与圈时冻结'));
 
     this.startPanel = start;
     this.pausePanel = pause;
@@ -178,6 +187,14 @@ export class Menu {
     this.muteBtn.addEventListener('click', () => {
       const muted = cb.onToggleMute();
       this.muteBtn.textContent = muted ? '取消静音' : '静音';
+    });
+    modelBtn.addEventListener('click', () => {
+      blurIfInside(this.root);
+      cb.onToggleModel();
+    });
+    menuBtn.addEventListener('click', () => {
+      blurIfInside(this.root);
+      cb.onMainMenu();
     });
     this.nrBtn.addEventListener('click', () => {
       blurIfInside(this.root);
