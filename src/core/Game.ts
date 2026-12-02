@@ -38,7 +38,16 @@ import { isMotionBlurEnabled } from '../config/motionBlur';
 import { AdaptiveQuality, type QualitySettings } from '../config/quality';
 import { readShellStatus, SHELL_NO_SHELL_STATES } from '../config/r51Perf';
 import { FxSystems, impactSparkParams, type FxFrameInput } from '../fx';
-import { CameraRig, isInteriorMode, type CameraMode } from '../render/CameraRig';
+import {
+  CameraRig,
+  canToggleCarModel,
+  isInteriorMode,
+  modelToggleToast,
+  nextViewFor,
+  toggleModelTarget,
+  viewIndexForDigit,
+  type CameraMode
+} from '../render/CameraRig';
 import { Postfx } from '../render/Postfx';
 import { createRenderer } from '../render/Renderer';
 import { createV800CarAdapter, type CarLike } from '../model/V800Adapter';
@@ -63,6 +72,19 @@ import { Loop } from './Loop';
 const PHYSICS_HZ = 120;
 /** C 键循环机位（D2：追随/机盖/车内/侧面；orbit 仅供菜单） */
 const CYCLE_VIEWS: readonly CameraMode[] = ['chase', 'hood', 'cabin', 'side'];
+/** V71：机位 HUD 文案（Digit1~4 直选 / C 键循环的 toast 共用；全模式覆盖防漏键） */
+const VIEW_LABELS: Record<CameraMode, string> = {
+  chase: '追随',
+  hood: '机盖',
+  cabin: '车内',
+  side: '侧面',
+  orbit: '环绕',
+  cabinDriver: '主驾',
+  cabinPassenger: '副驾',
+  cabinRear: '后排',
+  free: '自由',
+  crash: '远景'
+};
 /** 车模基准偏航（spec 车头 +Z，body 恒定 rotY(π)） */
 const MODEL_BASE_YAW = Math.PI;
 /** 加载屏最长等待外部壳的时间（超时即放行，绝不把用户卡在 loading） */
@@ -178,6 +200,10 @@ export class Game {
   private readonly offLat = parseFloat(/[#&]offlat=([-\d.]+)/.exec(window.location.hash)?.[1] ?? '0');
   /** V53：`#car=v800w|r7` 选择用户重绘的 GLB 整车（更细腻纹理）；缺省 V800 程序化分件 */
   private readonly carHash = /[#&]car=([a-zA-Z0-9_-]+)/.exec(window.location.hash)?.[1];
+  /** V71：V800 当前是否用 GLB 高精模型（初始 = `#car=v800w` 强制；KeyM 翻转）。
+   *  仅 carId==='v800' 且非强制时 KeyM 生效（程序化↔GLB）；r7/ding 恒 false（仅提示）。
+   *  selectCar 换回 v800 时按 carHash 同步（buildCarAdapter 的 GLB 分支同源）。 */
+  private useGlbV800 = this.carHash === 'v800w';
 
   private readonly onResize = (): void => this.resize();
   private readonly onOrientation = (): void => {
@@ -185,6 +211,11 @@ export class Game {
   };
   private readonly onKeyDown = (e: KeyboardEvent): void => this.keyDown(e);
   private readonly onKeyUp = (e: KeyboardEvent): void => this.keyUp(e);
+  /** V71：滚轮缩放（菜单 orbit + 驾驶所有机位；addZoom 按机位分流，车内/机盖缩放为 no-op） */
+  private readonly onWheel = (e: WheelEvent): void => {
+    e.preventDefault();
+    this.rig.addZoom(e.deltaY);
+  };
   /** 窗口失焦：清空按键，防「切出去再回来油门还踩着」 */
   private readonly onBlur = (): void => {
     this.keys.clear();
@@ -262,6 +293,9 @@ export class Game {
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
     window.addEventListener('blur', this.onBlur);
+    // V71：滚轮缩放（canvas 捕获；passive:false 才能 preventDefault 停页滚）。
+    // 不挡 window 滚轮 —— 菜单/页面试图滚页时 canvas 已全屏，此处吞掉合理。
+    this.renderer.domElement.addEventListener('wheel', this.onWheel, { passive: false });
 
     // 车先摆到起点（菜单 orbit 相机围着它转）
     this.snapPrevPose();
@@ -319,6 +353,8 @@ export class Game {
     this.carId = carId;
     this.car = this.buildCarAdapter(carId, this.carHash === 'v800w' && carId === 'v800' ? this.carHash : undefined);
     this.scene.add(this.car.root);
+    // V71：同步 V800 模型档标记（buildCarAdapter 的 GLB 分支同源：v800 且 carHash=v800w ⇒ GLB）
+    this.useGlbV800 = carId === 'v800' && this.carHash === 'v800w';
     // ④ 换 drive 模型（new Drive 构造已 resetToStart 到当前赛道起点）
     this.drive = new Drive(getDriveModel(carId));
     this.drive.onImpact = (strength, x, y, z) => this.onImpact(strength, x, y, z);
@@ -494,6 +530,24 @@ export class Game {
       e.preventDefault();
       return;
     }
+    // V71 · Digit1~4 直选机位（与 KeyC 同门控：menu 除外；countdown/running/paused 均可用）。
+    if (this.phase !== 'menu') {
+      const digit =
+        code === 'Digit1' ? 1 : code === 'Digit2' ? 2 : code === 'Digit3' ? 3 : code === 'Digit4' ? 4 : 0;
+      const idx = digit !== 0 ? viewIndexForDigit(digit, CYCLE_VIEWS.length) : -1;
+      if (idx >= 0) {
+        this.selectViewByIndex(idx);
+        e.preventDefault();
+        return;
+      }
+    }
+    // V71 · M 键：V800 程序化↔GLB 高精模型切换（仅 v800 且非强制；r7/ding 仅提示）。
+    // 与 KeyC 同门控（menu 除外）：HUD 隐藏时 toast 不可见，故不进 menu。
+    if (this.phase !== 'menu' && code === 'KeyM') {
+      this.toggleCarModel();
+      e.preventDefault();
+      return;
+    }
     // R 键回到赛道：仅 running 语义（countdown 物理冻结、menu 无车道）。
     if (this.phase === 'running' && code === 'KeyR') {
       this.drive.resetToTrack();
@@ -532,9 +586,62 @@ export class Game {
   }
 
   private cycleCamera(): void {
-    this.cycleIndex = (this.cycleIndex + 1) % CYCLE_VIEWS.length;
-    this.rig.setMode(CYCLE_VIEWS[this.cycleIndex]);
+    this.selectViewByIndex(nextViewFor(this.cycleIndex, CYCLE_VIEWS.length));
+  }
+
+  /** V71 · 直选/循环机位落点共用：同步 cycleIndex + setMode + 音效 + HUD toast */
+  private selectViewByIndex(index: number): void {
+    this.cycleIndex = index;
+    this.rig.setMode(CYCLE_VIEWS[index]);
     this.sfx.uiClick();
+    this.hud.showToast(`机位 ${VIEW_LABELS[CYCLE_VIEWS[index]]}`, false, 1200);
+  }
+
+  /**
+   * V71 · M 键：V800 程序化分件 ↔ GLB 高精整车 运行时切换。
+   *
+   * 只换**视觉**（车只是外观）：Drive 物理 / profile / 圈速 / 机位全部不动。
+   * 门控由 canToggleCarModel 决定（v800 且非 `#car=v800w` 强制）；r7/ding / 强制
+   * 只 toast 不切换（文案由 modelToggleToast 单源给出）。
+   *
+   * 流程（与 selectCar 换车同构，但 profile/drive 不换）：
+   *  ① dispose 旧车（geometry/material/texture 逐个释放 + removeFromParent）
+   *  ② 按 useGlbV800 翻转建目标适配器（V800 GLB / 程序化分件）
+   *  ③ scene.add → 重绑 interiorViews / applyVisibility / rig.setInteriorViews
+   *  ④ setHeadlights + snapPrevPose（首帧贴位姿，无横移）
+   *  ⑤ HUD toast 说明切换后的动画能力。
+   */
+  private toggleCarModel(): void {
+    const forcedGlb = this.carHash === 'v800w';
+    if (!canToggleCarModel(this.carId, forcedGlb)) {
+      const msg = modelToggleToast(this.carId, forcedGlb);
+      if (msg) this.hud.showToast(msg, false, 1600);
+      return;
+    }
+    const next = toggleModelTarget(this.useGlbV800);
+    // ① dispose 旧车（含 GLB 异步加载中：dispose 置 disposed 标志，加载回调早退零泄漏）
+    this.car.dispose();
+    // ② 重建目标适配器（视觉不变；Drive 物理零影响）
+    this.useGlbV800 = next;
+    this.car = next
+      ? createGlbCarAdapter('/cars/V800NEWbai_4k.glb')
+      : createV800CarAdapter(this.tier, resolveAssemblyPaintId('v800') ?? undefined);
+    this.scene.add(this.car.root);
+    // ③ 重绑 interiorViews / applyVisibility / rig 内饰机位（profile/cameraScale 不变）
+    const interiorViews = (this.car as CarLike & { interiorViews?: InteriorViews }).interiorViews ?? null;
+    this.applyVisibility = (
+      this.car as CarLike & { applyVisibility?: (state: { interior: boolean }) => void }
+    ).applyVisibility;
+    this.rig.setInteriorViews(interiorViews);
+    // ④ 灯光 + 位姿吸附（首帧直接贴新位姿，无横移）
+    this.car.setHeadlights(true);
+    this.snapPrevPose();
+    // ⑤ HUD toast
+    this.hud.showToast(
+      next ? '高精模型：轮子/转向/尾灯/内饰为静态烘焙，仅外观' : '程序化模型：分件动画完整',
+      false,
+      2400
+    );
   }
 
   /* ══ 物理 / 渲染 ═══════════════════════════════════════════════════════ */
@@ -817,6 +924,8 @@ export class Game {
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
     window.removeEventListener('blur', this.onBlur);
+    // V71：滚轮监听（与 addEventListener 同目标，必须对称移除，防重复挂载泄漏）
+    this.renderer.domElement.removeEventListener('wheel', this.onWheel);
     this.loop.dispose();
     this.sfx.dispose();
     this.fx.dispose();

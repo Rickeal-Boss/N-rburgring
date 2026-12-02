@@ -53,6 +53,58 @@ export function cycleViewsFor(hasInteriorViews: boolean): readonly CameraMode[] 
     : ['chase', 'hood', 'cabin', 'orbit', 'side'];
 }
 
+/* ── V71 · 输入/相机/模型 可单测纯函数 ────────────────────────────────────────
+ * 这些函数无 THREE / 无 DOM 依赖（纯逻辑），Game.ts 与单测共用同一真源，
+ * 避免「按键序列 → 机位/模型状态」的分流逻辑散落两端、各写一套漂移。
+ * 全 node 可 import（本模块顶层 window 访问均带 typeof 守卫）。 */
+
+/**
+ * 纯函数：机位循环「下一下标」（wrap-around）。
+ * - 正常：`(current+1) % count`（chase→hood→cabin→side→chase）。
+ * - 防御：count ≤ 0（无机位表）恒返回 0；current 越界按 mod 收进合法域。
+ */
+export function nextViewFor(current: number, count: number): number {
+  if (count <= 0) return 0;
+  return ((current % count) + 1) % count;
+}
+
+/**
+ * 纯函数：数字键 `1..count` 直选机位下标（0-based）。
+ * - digit ∈ [1, count] → `digit - 1`（Digit1→0=chase, Digit2→1=hood, ...）。
+ * - digit < 1 或 > count → `-1`（调用方忽略，不越界）。
+ */
+export function viewIndexForDigit(digit: number, count: number): number {
+  if (digit < 1 || digit > count) return -1;
+  return digit - 1;
+}
+
+/**
+ * 纯函数：KeyM 是否可切换 V800 程序化↔GLB 高精模型。
+ * - 强制 GLB（`#car=v800w`）：V800 被锁死在 GLB，无程序化版本 → 不可切。
+ * - r7/ding：仅 GLB 整车（无程序化双版本）→ 不可切。
+ * - v800 且非强制：可切（程序化 ↔ GLB）。
+ */
+export function canToggleCarModel(carId: string, forcedGlb: boolean): boolean {
+  return carId === 'v800' && !forcedGlb;
+}
+
+/** 纯函数：模型切换目标（程序化↔GLB 互斥，布尔翻转）。 */
+export function toggleModelTarget(current: boolean): boolean {
+  return !current;
+}
+
+/**
+ * 纯函数：KeyM 不可切换时的 HUD 提示文案（可切则返回 null，调用方不 toast）。
+ * 区分两种不可切换根因，提示不误导：
+ * - v800 但 `#car=v800w` 强制 GLB → 说明被 hash 锁死。
+ * - r7/ding → 说明该档只有 GLB 整车。
+ */
+export function modelToggleToast(carId: string, forcedGlb: boolean): string | null {
+  if (canToggleCarModel(carId, forcedGlb)) return null;
+  if (carId === 'v800') return '已强制 GLB 高精（#car=v800w），KeyM 不可用';
+  return '该档无程序化/GLB 双版本';
+}
+
 interface ModePose {
   offset: THREE.Vector3;
   look: THREE.Vector3;

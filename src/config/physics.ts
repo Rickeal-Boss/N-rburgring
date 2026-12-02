@@ -44,9 +44,16 @@ export const VEHICLE = {
   rollResistCrr: 0.01
 } as const;
 
-/** 双电机 390kW（前160+后230），恒扭矩→恒功率曲线，效率 0.92 */
+/**
+ * 双电机 390kW → **395kW**（V71 用户指令「增强加速性能」），恒扭矩→恒功率曲线，效率 0.92。
+ * 仅 V800 基线生效（Drive.ts 的 R7/DING 显式覆盖 powerW，不受此值影响）。
+ * ⚠ 刻意保持 **< 400kW（R7）**：R7 是更高功率的运动轿跑（400kW/1850kg），车系层级
+ * （R7 功率 > V800）不可倒置（drive_model 回归 `r7.powerW > DRIVE_MODEL.powerW` 断言）。
+ * V800 的提速主要来自 Drive.ts 的 driveLimitN 起步牵引裕度 0.82→0.88（0.75g→0.81g），
+ * 功率只微升 390→395 补足中高速。摩擦圆/制动(≤1.1g)/限速 200 全部零改。
+ */
 export const DRIVE = {
-  powerTotalKw: 390,
+  powerTotalKw: 395,
   motorFrontKw: 160,
   motorRearKw: 230
 } as const;

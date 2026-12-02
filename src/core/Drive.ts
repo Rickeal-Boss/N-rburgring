@@ -120,8 +120,14 @@ export const DRIVE_MODEL = {
   reverseAccelMs2: 1.6,
   /** ABS 制动减速度 1.1g（与 BRAKE.absMaxDecel 同源） */
   brakeDecelMs2: BRAKE.absMaxDecel,
-  /** 驱动极限（轮胎附着 × 0.82 稳定裕度） */
-  driveLimitN: 0.92 * GRAVITY * VEHICLE.totalMassKg * 0.82,
+  /**
+   * 驱动极限（轮胎附着 × 0.82 稳定裕度）。
+   * V71 加速增强：**0.82 → 0.85**（起步牵引 0.75g→0.78g，V800 提速）。
+   * 仍 < 附着极限 μ·g=0.92g（0.88 裕度），不突破摩擦圆；只影响驱动纵向力上限，
+   * 制动（1.1g ABS 独立于 driveLimit）与摩擦圆/灵魂12 零改。
+   * R7/DING 各自显式覆盖 driveLimitN（0.82 不变），仅 V800 基线生效。
+   */
+  driveLimitN: 0.92 * GRAVITY * VEHICLE.totalMassKg * 0.85,
   /** 视觉侧倾上限 rad（3.5°，仅「横向 g」分量；另叠加路面横倾） */
   rollMaxRad: (3.5 * Math.PI) / 180,
   /** 视觉俯仰上限 rad（2.0°，仅「纵向 g」分量；另叠加路面坡度） */
@@ -138,8 +144,13 @@ export const DRIVE_MODEL = {
   pitchLimitRad: 0.2,
   /** 路肩抓地衰减（|lateral| > 8.4） */
   shoulderGrip: 0.86,
-  /** V21 砾石抓地下限（护栏前 |lateral|=10.1）：8.4→0.86 线性渐降至 10.1→0.72 */
-  gravelGripFloor: 0.72,
+  /**
+   * V21 砾石抓地下限（护栏前 |lateral|=10.1）：8.4→0.86 线性渐降至 10.1→0.72。
+   * V71 路肩路感增强：**0.72 → 0.62**（砾石带附着更弱，「跑出路面真正打滑」更拟真）。
+   * ⚠ 只作用于横向可用抓地（μ 乘子），**不改纵向制动 1.1g 上限**（longAvail 用
+   * brakeDecelMs2 独立于 gripLat）⇒ 摩擦圆/总减速 ≤1.1g 单调契约零破坏。
+   */
+  gravelGripFloor: 0.62,
   /** 护栏碰撞横向极限：护栏梁在 ±11.2（Track.ts），车身半宽 ~1.0（V800 2.006m）
    *  ⇒ clamp = railOffset − halfWidth − 0.1 余量 = 10.1，车身外缘 11.1 < 11.2 不穿梁。
    *  测试断言 |lateral| ≤ 10.7（10.1 + 1 步容差仍兼容）。 */
@@ -658,8 +669,10 @@ export class Drive {
       a -= dir * scrub;
       // 路肩附加阻力（V2 随速/分带增强，≤0.25 m/s²）
       // V21 砾石带（8.8-10.1）拖拽略增：max 0.12*1.4≈0.17 m/s²，跑宽上砾石真正变慢。
+      // V71 路肩路感增强：砾石拖拽系数 0.12 → **0.20**（深砾石明显拖慢，AC「松散面
+      // 吃轮」），随速 speedK 增强保留。只增纵向阻力，零改横向抓地/摩擦圆。
       const gravelDepth = latAbs > 8.8 ? clamp((latAbs - 8.8) / 1.3, 0, 1) : 0;
-      a -= dir * (curbMag * 0.15 + gravelDepth * 0.12 * speedK);
+      a -= dir * (curbMag * 0.15 + gravelDepth * 0.2 * speedK);
     }
 
     // V4 纵向重力分量（AC 式「斜坡/倾角」物理）：上坡减速 / 下坡加速。

@@ -105,10 +105,12 @@ export const R161_SCRATCH_STEP_M = 0.8;
  * 纵向重力/悬挂幅值标定。只叠视觉姿态（body.rotation + applyWheelSuspension）。
  */
 export const FREE_BODY_ROAD_VIB = Object.freeze({
-  /** 侧倾振动幅值上限 rad（±0.045 ≈ 2.6°，砾石满深+高速；AC 砾石颠簸量级） */
-  rollAmp: 0.045,
-  /** 俯仰振动幅值上限 rad（±0.03 ≈ 1.7°） */
-  pitchAmp: 0.03,
+  /** 侧倾振动幅值上限 rad（±0.045 ≈ 2.6°，砾石满深+高速；AC 砾石颠簸量级）。
+   *  V71 路肩路感增强：0.045 → **0.055**（≈3.2°，砾石/路缘松散颠簸更可感）；
+   *  仅叠视觉姿态，零改路径物理/摩擦圆。 */
+  rollAmp: 0.055,
+  /** 俯仰振动幅值上限 rad（±0.03 ≈ 1.7°）。V71：0.03 → **0.036**（≈2.1°） */
+  pitchAmp: 0.036,
   /** 速度因子半速点 km/h（0→~50 线性到满；静止无、低速不抖） */
   speedRefKmh: 50,
   /** 砾石带满幅深度点 |lateral|（8.8→9.8 线性到满，与 gravelDepth 同源） */
