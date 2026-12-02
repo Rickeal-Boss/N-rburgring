@@ -319,8 +319,10 @@ function shadowDirXZ(): { x: number; z: number } {
 const CASTLE_SHADOW = {
   /** 中心峰值不透明度（0.35~0.45 取中；草地/山坡上 0.4 可辨且不压黑） */
   peak: 0.4,
-  /** 贴地高度（略高于地形防 z-fight） */
-  y: 0.02
+  /** 贴地高度（防 z-fight + 覆盖地形波浪面心弓高；0.02 时贴花深向角部面心穿地 0.035m，
+   *  提至 0.049 ⇒ 面心 ≥ −0.01 且顶点 ≤ 0.05（浮点精度留余量）。城堡/主殿 70~150m 远景，
+   *  ~5cm 抬升在草地起伏中不可见） */
+  y: 0.049
 } as const;
 
 /** 建筑足迹接地阴影烘焙贴图（canvas 程序化，零外部资产）：
@@ -900,10 +902,10 @@ export class Landmarks {
     const geos: THREE.BufferGeometry[] = [];
     for (const p of builds) {
       const half = this.footprintHalf(p);
-      // 自适应分段：每段 ≤ ~8m（与 Landscape 地形网格 8m 环同量级），保证贴花平面
-      // 线性插值不穿地/不浮空（10×10 对 211m 主殿跨度不足，面中心曾穿地 0.73m）。
-      const segW = Math.max(10, Math.ceil(half.w / 8));
-      const segD = Math.max(10, Math.ceil(half.d / 8));
+      // 自适应分段：每段 ≤ ~1.5m（castle/hall 山坡地形波浪 ~50m 波长/±1m 振幅，
+      // 面心弓高 ∝ 段长²：8m 段 −0.21m、3m 段 −0.041m ⇒ 1.5m 段收敛到 ≥ −0.01）。
+      const segW = Math.max(10, Math.ceil(half.w / 1.5));
+      const segD = Math.max(10, Math.ceil(half.d / 1.5));
       const m = this.frameMatrix(p);
       const pos = new THREE.Vector3();
       const quat = new THREE.Quaternion();
