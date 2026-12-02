@@ -133,8 +133,8 @@ describe('B2 多方向（前进/倒车/急倒切换）', () => {
       expect(drive.state.speed).toBeLessThanOrEqual(0.01); // 不反向转正
     }
     expect(drive.state.speed).toBeLessThan(-0.2);
-    // 倒车限速 8km/h
-    expect(Math.abs(drive.state.speed)).toBeLessThanOrEqual(8 / MS_TO_KMH + 0.1);
+    // 倒车限速 50km/h（V73）
+    expect(Math.abs(drive.state.speed)).toBeLessThanOrEqual(50 / MS_TO_KMH + 0.1);
   });
 
   it('前进-急倒切换：符号正确、无失控、无 NaN', () => {
@@ -158,7 +158,7 @@ describe('B2 多方向（前进/倒车/急倒切换）', () => {
       if (phase === 'braking' && drive.state.speed < 0) phase = 'reversing';
       if (phase === 'reversing') {
         expect(drive.state.speed).toBeLessThan(0); // 倒车全程为负
-        expect(Math.abs(drive.state.speed)).toBeLessThanOrEqual(8 / MS_TO_KMH + 0.1);
+        expect(Math.abs(drive.state.speed)).toBeLessThanOrEqual(50 / MS_TO_KMH + 0.1);
       }
       if (Math.abs(drive.state.slip) > 0.6) phase = 'done'; // 甩头 = 失控
     }

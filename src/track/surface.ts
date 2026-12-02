@@ -19,7 +19,7 @@
  *   |x| > 8.4       由路缘顶平滑过渡到地形高程（土路肩/草地，terrainHeight）
  *   —— 压路缘有真实「顶一下」、跑出路面车随地形下沉，不再悬浮。
  */
-import { getTrack, ROAD, KARUSSELL_S } from './nordschleife';
+import { getTrack, getCurrentMode, ROAD, KARUSSELL_S } from './nordschleife';
 
 /** 基准剖面（|x| → 相对路面中心的高差，m） */
 const PROFILE: readonly (readonly [number, number])[] = [
@@ -81,6 +81,18 @@ const MOUNTAIN_SECTIONS: ReadonlyArray<readonly [number, number, number]> = [
   [18800, 1000, 20]
 ];
 
+/**
+ * V73 南环山体高于道路段（用户指令「南环部分山体段视觉山体比道路高未处理」）。
+ * 南环（Gellhorn South）长 7.747km，其 s 帧独立（0..7747），与北环 MOUNTAIN_SECTIONS
+ * （s=7200..18800 北环帧）不重叠 ⇒ 必须独立表。选 3 段沿南环均布（几何定位，
+ * raised-cosine 窗，铁律 |x|≤24 起伏恒 0 保持：升幅起点 30m 同北环）。
+ */
+const SUED_MOUNTAIN_SECTIONS: ReadonlyArray<readonly [number, number, number]> = [
+  [1500, 700, 18],
+  [3600, 800, 22],
+  [5800, 750, 20]
+];
+
 /** 平滑阶跃：x 在 [edge0,edge1] 内 0→1，边缘外钳制 */
 function sstep(edge0: number, edge1: number, x: number): number {
   const t = Math.min(1, Math.max(0, (x - edge0) / (edge1 - edge0)));
@@ -95,11 +107,13 @@ function mountainRise(s: number, lateral: number): number {
   const ax = Math.abs(lateral);
   const gate = sstep(30, 60, ax);
   if (gate <= 0) return 0;
+  // V73：按赛道模式选山体表（北环 4 段 / 南环 3 段，s 帧各自独立不重叠）
+  const sections = getCurrentMode() === 'suedschleife' ? SUED_MOUNTAIN_SECTIONS : MOUNTAIN_SECTIONS;
   let rise = 0;
-  for (let i = 0; i < MOUNTAIN_SECTIONS.length; i++) {
-    const sc = MOUNTAIN_SECTIONS[i][0];
-    const hw = MOUNTAIN_SECTIONS[i][1];
-    const amp = MOUNTAIN_SECTIONS[i][2];
+  for (let i = 0; i < sections.length; i++) {
+    const sc = sections[i][0];
+    const hw = sections[i][1];
+    const amp = sections[i][2];
     const d = Math.abs(s - sc);
     if (d < hw) {
       const w = Math.cos((Math.PI / 2) * (d / hw));

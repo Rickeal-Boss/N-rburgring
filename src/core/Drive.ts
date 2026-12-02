@@ -114,10 +114,10 @@ export const DRIVE_MODEL = {
   handbrakeDecel: 9,
   /** 电子限速 200 km/h */
   maxSpeedMs: VEHICLE.maxSpeedKmh / MS_TO_KMH,
-  /** 倒车限速 8 km/h */
-  reverseMaxMs: 8 / MS_TO_KMH,
-  /** 倒车驱动力（恒值 m/s²） */
-  reverseAccelMs2: 1.6,
+  /** 倒车限速 50 km/h（V73 用户指令「R 档后退速度限制为 50」；倒车也按电子限速口径钳制） */
+  reverseMaxMs: 50 / MS_TO_KMH,
+  /** 倒车驱动力（恒值 m/s²；V73 提高到 2.5 使 50km/h 倒车可达且不拖沓） */
+  reverseAccelMs2: 2.5,
   /** ABS 制动减速度 1.1g（与 BRAKE.absMaxDecel 同源） */
   brakeDecelMs2: BRAKE.absMaxDecel,
   /**
@@ -136,6 +136,22 @@ export const DRIVE_MODEL = {
   rollRefMs2: 6.0,
   /** 俯仰灵敏度（R156：pitchMaxRad / 7.756） */
   pitchRefMs2: 7.756,
+  /**
+   * V73 底盘（重心高度）侧倾增益 ——「轿车底盘物理改低」。
+   * 轿车（R7/Ding）重心低 ⇒ 同等横向 g 下车身侧倾更小（更贴地/更稳）。1.0 = V800 MPV
+   * 基线；R7/Ding 覆盖 <1。**只缩视觉侧倾（suspensionTarget 的 roll 分量），零改摩擦圆/
+   * 抓地/横摆/纵向 1.1g** —— 纯姿态特性，回归不敏感（roll 只进视觉 st.roll）。
+   */
+  rollGain: 1.0,
+  /**
+   * V73 漂移细化：速度渐进甩尾增益（0 = 速度无关，沿用旧值）。高速手刹甩尾更「转」、
+   * 低速手刹掉头更温和 —— 真实漂移的转速随速感。0.25 ⇒ 120km/h 手刹 yaw 增益 +25%。
+   * ⚠ 只加 cap（driftYawBoost），仍被 maxYawRate 钳，摩擦圆/灵魂12 零改。
+   */
+  driftSpeedGain: 0.25,
+  /** V73 漂移细化：甩尾（slip 高）时后轴抓地恢复变慢系数（0 = 无）。0.4 ⇒ 满 slip
+   * 恢复 τ 0.45→0.63（车保持甩尾姿态稍久，滑移更可控渐进回稳），slip 衰减后恢复原速。 */
+  slipRecoverSlowK: 0.4,
   /** 二阶悬挂（R156：ω=8.5 / ζ=0.45） */
   susOmega: 8.5,
   susZeta: 0.45,
@@ -155,8 +171,16 @@ export const DRIVE_MODEL = {
    *  ⇒ clamp = railOffset − halfWidth − 0.1 余量 = 10.1，车身外缘 11.1 < 11.2 不穿梁。
    *  测试断言 |lateral| ≤ 10.7（10.1 + 1 步容差仍兼容）。 */
   railLimit: 10.1,
-  /** 护栏碰撞速度保留比例 */
-  railKeep: 0.82,
+  /** 护栏碰撞速度保留比例（V73：0.82 → **0.9**，减轻撞护栏阻尼——撞后保留更多前进速度） */
+  railKeep: 0.9,
+  /** V73 物理撞击反弹：撞护栏时沿右向（背离墙）注入的横向反弹速度系数（每 m/s 法向撞击速度）。
+   *  latBounce = −sign·railBounceK·av（m/s），随后按 railBounceTau 指数衰减 ⇒ 车真正「弹回」路内，
+   *  非纯贴墙刮擦。零改摩擦圆/纵向 1.1g（只作用于横向位置，向路内推）。 */
+  railBounceK: 0.32,
+  /** 反弹横向速度衰减率（1/s）：railBounceTau=4 ⇒ 半衰期 ~0.17s，一次清晰回弹后衰减 */
+  railBounceTau: 4,
+  /** 反弹横向速度上限 m/s（防高速撞墙瞬移） */
+  railBounceMax: 3.5,
   /** 碰撞事件冷却 s（防 120Hz 每步触发） */
   impactCooldown: 0.35,
   /** 起步位置（起终线前 40m） */
@@ -213,7 +237,9 @@ export const DRIVE_MODEL_R7: DriveModel = {
   yawResponseTau: 0.06,
   driveLimitN: 0.92 * GRAVITY * 1850 * 0.82,
   // V57 AC 式载荷转移耦合：运动轿跑重心低/轴距短 ⇒ 载荷转移响应更敏感（V800 0.10）
-  loadBalanceGain: 0.14
+  loadBalanceGain: 0.14,
+  // V73 底盘物理改低：运动轿跑重心更低 ⇒ 车身侧倾更小（V800 1.0）
+  rollGain: 0.82
 };
 
 /**
@@ -240,7 +266,9 @@ export const DRIVE_MODEL_DING: DriveModel = {
   yawResponseTau: 0.065,
   driveLimitN: 0.92 * GRAVITY * 2100 * 0.82,
   // V57 AC 式载荷转移耦合：重心/轴距居中 ⇒ 介于 V800 0.10 与 R7 0.14
-  loadBalanceGain: 0.12
+  loadBalanceGain: 0.12,
+  // V73 底盘物理改低：轿车重心低 ⇒ 车身侧倾更小（V800 1.0；Ding 比 R7 更低更稳）
+  rollGain: 0.8
 };
 
 /** 按车取驱动模型（缺省/未知 = V800 基线，逐位不变） */
@@ -433,6 +461,8 @@ export class Drive {
   /** V54 路面激励振动：连续弧长累加器 m（st.s 被 closestS 量化到 ~4m 档，不能直接用；
    *  累加 |speed|·dt 得单调连续弧长，正弦平滑振荡，频率∝车速，AC 式） */
   private vibDist = 0;
+  /** V73 物理撞击反弹：撞护栏沿右向（背离墙）注入的横向速度 m/s（指数衰减，向路内弹回） */
+  private latBounce = 0;
   private impactCooldown = 0;
   private readonly telemetryObj: DriveTelemetry = {
     speedKmh: 0,
@@ -504,6 +534,7 @@ export class Drive {
     this.landingTimer = 0;
     this.surfaceInit = false;
     this.vibDist = 0; // 传送重置振动相位（连续性对感知无碍，测试可复现）
+    this.latBounce = 0; // V73 撞墙反弹复位
     this.onBodyPose?.(0, 0);
   }
 
@@ -536,7 +567,12 @@ export class Drive {
 
     /* ── 2. 后轴抓地（手刹收紧 / 松开恢复）────────────────────────────── */
     const gripTarget = input.handbrake ? D.driftGripFloor : 1;
-    st.rearGrip = damp(st.rearGrip, gripTarget, 1 / (input.handbrake ? D.gripDecayTau : D.gripRecoverTau), dt);
+    // V73 漂移细化：甩尾（slip 高）时后轴抓地恢复变慢（τ 随 slip 增大至
+    // gripRecoverTau·(1+slipRecoverSlowK)）——车保持甩尾姿态稍久、渐进回稳，不瞬间咬合。
+    const slipAbs = Math.abs(st.slip);
+    const recoverTau =
+      D.gripRecoverTau * (1 + D.slipRecoverSlowK * clamp(slipAbs / 0.5, 0, 1));
+    st.rearGrip = damp(st.rearGrip, gripTarget, 1 / (input.handbrake ? D.gripDecayTau : recoverTau), dt);
 
     /* ── 3. 横向：yawRate = v·tan(δ)/L，摩擦圆钳 |v·yawRate| ≤ μg ─────── */
     const latAbs = Math.abs(lateral);
@@ -604,7 +640,11 @@ export class Drive {
     const balanceGate = clamp((speedKmh - D.balanceStartKmh) / 20, 0, 1);
     const loadBal =
       1 + clamp(-D.loadBalanceGain * axN, -D.loadBalanceGain, D.loadBalanceGain) * balanceGate;
-    const driftYawBoost = (1 + (1 - st.rearGrip) * 0.35) * loadBal;
+    // V73 漂移细化：速度渐进甩尾增益（driftSpeedGain）——高速手刹甩尾更「转」，
+    // 低速手刹掉头更温和。driftSpeedK：0@≤40km/h → 1@≥120km/h 线性。仍被 maxYawRate 钳。
+    const driftSpeedK = clamp((speedKmh - 40) / 80, 0, 1);
+    const driftYawBoost =
+      (1 + (1 - st.rearGrip) * (0.35 + D.driftSpeedGain * driftSpeedK)) * loadBal;
     // V59：横向 yaw 上限用椭圆修正后的 gripLatEff（纵向占用削横向）——联合工况下
     // 制动入弯/出弯加速时横摆能力沿椭圆下降（AC 联合滑移），单轴稳态回归 gripLat。
     const cap = Math.min(D.maxYawRate, (gripLatEff / Math.max(av, D.refSpeedMs)) * driftYawBoost);
@@ -714,6 +754,14 @@ export class Drive {
     st.x += Math.sin(moveHeading) * vAvg * dt;
     st.z += Math.cos(moveHeading) * vAvg * dt;
     st.heading = wrapAngle(st.heading + st.yawRate * dt);
+    // V73 物理撞击反弹：沿当前右向注入横向速度（撞护栏后向路内弹回，指数衰减）。
+    // 正=朝 +right；撞墙时 latBounce 设为 −sign·railBounceK·av（背离墙向路内），
+    // 只作用于横向位置（下步 closestS 重算 lateral），零改纵向速度/摩擦圆/1.1g。
+    if (this.latBounce !== 0) {
+      st.x += f.right.x * this.latBounce * dt;
+      st.z += f.right.z * this.latBounce * dt;
+      this.latBounce *= Math.exp(-D.railBounceTau * dt);
+    }
 
     /* ── 7. 步进后沿路坐标 + 路面高程 ─────────────────────────────────── */
     s = track.closestS(st.x, st.z);
@@ -794,13 +842,16 @@ export class Drive {
         st.speed = vNext * D.railKeep;
         const strength = clamp(av / 25, 0.12, 1);
         this.onImpact?.(strength, st.x, st.y + 0.7, st.z);
+        // V73 物理撞击反弹：沿右向背离墙注入横向速度（向路内弹回），指数衰减。
+        // railBounceK·av m/s（法向撞击速度加权），钳 railBounceMax 防高速瞬移。
+        this.latBounce = clamp(-sign * D.railBounceK * av, -D.railBounceMax, D.railBounceMax);
         // R126 撞墙「被顶晃动」：一次性注入角速度（撞击法向速度 av 加权，pitch 负=车头朝墙点头），
         // 下方二阶自由振荡过冲回摆一次。与旧仓 FREE_BODY_IMPACT_OSC 同源（ω8/ζ0.5），只叠视觉姿态。
         this.impactRollOscVel += FREE_BODY_IMPACT_OSC.rollGain * av;
         this.impactPitchOscVel -= FREE_BODY_IMPACT_OSC.pitchGain * av;
       } else {
-        // 贴墙持续刮擦：轻微耗散（不重复触发撞击演出）
-        st.speed = vNext * Math.exp(-1.5 * dt);
+        // 贴墙持续刮擦：轻微耗散（不重复触发撞击演出；V73 阻尼 1.5→0.8 减轻刮擦减速）
+        st.speed = vNext * Math.exp(-0.8 * dt);
       }
     }
 
@@ -814,7 +865,7 @@ export class Drive {
     // 只由 surfTilt 一个项表达横坡+路缘总侧倾。curbMag 的**物理**破坏（curbYaw 横摆推内 +
     // 纵向 drag）保留不动（「保持我们自己的」）。
     const rollTarget =
-      suspensionTarget(latAccel, D.rollMaxRad, D.rollRefMs2, 0.7, 7.0) + surfTilt;
+      suspensionTarget(latAccel, D.rollMaxRad, D.rollRefMs2, 0.7, 7.0) * D.rollGain + surfTilt;
     const pitchTarget =
       suspensionTarget(st.accel, D.pitchMaxRad, D.pitchRefMs2, 0.7, 11.0) +
       Math.atan(f.grade);

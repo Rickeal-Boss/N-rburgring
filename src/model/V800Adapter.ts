@@ -6256,6 +6256,10 @@ const R48_LAMP_TONE: boolean =
     },
     dispose(): void {
       shellDisposed = true; // R94：先置销毁标记（在途 IIFE 完成时据此释放，而非挂载）
+      // V73：车 root 立即移出场景（根治「切换/起车后旧车残留双车」——此前只释放 GPU
+      // 资源、root 仍留 scene，selectCar/toggleCarModel 后旧程序化车继续渲染）。
+      // 必须先移出再遍历释放（遍历仍会访问 geometry/material，removeFromParent 不影响）。
+      root.removeFromParent();
       // R44 外部壳（几何/材质/贴图独立持有，显式释放）
       shellHandle?.dispose();
       shellHandle = null;
