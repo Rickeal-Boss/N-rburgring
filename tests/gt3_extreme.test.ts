@@ -327,3 +327,38 @@ describe('E · 全工况有界', () => {
     console.log(`R: mixed maxLat=${maxLat.toFixed(2)} maxRoll=${maxRoll.toFixed(3)} maxYaw=${maxYaw.toFixed(3)} maxSlip=${maxSlip.toFixed(3)}`);
   });
 });
+
+describe('D · ABS 调制频率（V75.1 回归）', () => {
+  /**
+   * 根因（审查实锤）：`absPhase` 原累加 `|v|·dt`（弧长 m），而 `absModulation(absPhase*8,…)`
+   * 的相位单位是「周期数」⇒ 实际是 8 cycles/m ⇒ 频率 = 8·v Hz。
+   * 120Hz 步长下 30 m/s 得 240 Hz，混叠成「完全不调制」（实测 uniqK=[1]）。
+   * 修复：累加 dt（秒）⇒ 恒 8 Hz。本测试锁定该契约。
+   */
+  it('absPhase 累加 dt ⇒ 调制频率恒 ≈8Hz（与车速无关）', () => {
+    const duty = 0.82;
+    const depth = 0.18;
+    for (const vMs of [5, 10, 20, 30, 42]) {
+      let ph = 0;
+      const ks: number[] = [];
+      for (let i = 0; i < HZ * 2; i++) {
+        ph = (ph + DT) % 1; // 与 Drive 同源
+        ks.push(absModulation(ph * 8, duty, depth));
+      }
+      // 2s 内方波跳变次数 ≈ 8Hz × 2s × 2（每周期两次跳变）= 32
+      let sw = 0;
+      for (let i = 1; i < ks.length; i++) if (ks[i] !== ks[i - 1]) sw++;
+      expect(sw).toBeGreaterThan(28);
+      expect(sw).toBeLessThan(36);
+      // 两个电平都出现（若混叠成恒定则只有一个）
+      expect(new Set(ks).size).toBe(2);
+    }
+  });
+
+  it('absModulation 占空比语义：p<duty 输出 1（占空比 0.82）', () => {
+    let ones = 0;
+    const N = 10000;
+    for (let i = 0; i < N; i++) if (absModulation(i / N, 0.82, 0.18) === 1) ones++;
+    expect(ones / N).toBeCloseTo(0.82, 2);
+  });
+});

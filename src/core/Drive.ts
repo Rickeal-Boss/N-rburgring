@@ -526,7 +526,12 @@ export class Drive {
   private impactCooldown = 0;
   /** A · GT3 胎温状态 °C（私有；placeAt 复位为 TIRE.tempAmbientC） */
   private tyreTempC: number = TIRE.tempAmbientC;
-  /** D · ABS 调制相位累加器（连续弧长 |v|·dt，不用 st.s —— closestS 量化 ~4m 会走阶梯） */
+  /**
+   * D · ABS 调制相位累加器（**秒**，不用 st.s —— closestS 量化 ~4m 会走阶梯）。
+   * ⚠ 必须累加 dt（时间）而非 |v|·dt（弧长）：`absModulation(absPhase*8,…)` 的相位单位是
+   * 「周期数」，累加弧长会得到 8 cycles/**m** ⇒ 频率 = 8·v Hz（30 m/s 时 240 Hz），
+   * 被 120 Hz 步长混叠成「完全不调制」（实测 v=30 uniqK=[1]）。累加 dt 才是 8 Hz。
+   */
   private absPhase = 0;
   /** C · 落地悬挂压缩余韵幅值 rad（复用 pitch 通道，|值| ≤ pitchLimitRad·0.5） */
   private landPitchKick = 0;
@@ -773,8 +778,10 @@ export class Drive {
       Math.min((D.powerW * D.driveEfficiency) / Math.max(av, 1), driveLimit) *
       clamp(input.throttle, 0, 1);
 
-    // D · ABS 调制相位累加（连续 |v|·dt，不用 st.s —— closestS 量化 ~4m 会走阶梯）
-    this.absPhase += av * dt;
+    // D · ABS 调制相位累加（**秒**；⚠ 勿改回 |v|·dt 弧长 —— 那是 8 cycles/m，
+    // 频率 = 8·v Hz 会被 120Hz 步长混叠掉，实测 30m/s 时调制完全消失）。
+    // 环绕到 [0,1) 防长时间运行浮点精度退化（absModulation 内部再取小数位）。
+    this.absPhase = (this.absPhase + dt) % 1;
     let a = 0;
     // V3 怠速蠕行：D 挡松油门/松刹车低速缓慢滑行（≤5km/h），模拟液力变矩器怠速带
     // （重车蠕行沉稳不窜）；只在前进/静止、无刹车无手刹时生效，超 5km/h 即停（不叠加驱动）。
