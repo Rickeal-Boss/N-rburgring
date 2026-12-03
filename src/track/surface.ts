@@ -15,9 +15,10 @@
  *
  * 可驾驶表面（`surfaceHeight`）横剖面（与 Track.ts ribbon 同口径）：
  *   |x| ≤ 7         路面（平面外推，y=center.y+right.y·lateral）
- *   7  < |x| ≤ 8.4  白石路缘（真实凸起石条，KERB_LIP=0.10，smooth 起坡/落坡）
- *   |x| > 8.4       由路缘顶平滑过渡到地形高程（土路肩/草地，terrainHeight）
- *   —— 压路缘有真实「顶一下」、跑出路面车随地形下沉，不再悬浮。
+ *   7  < |x| ≤ 8.4  白石路缘（真实凸起石条，KERB_LIP=0.15，smooth 起坡/落坡）
+ *   |x| > 8.4       路缘顶 sstep（8.4→8.85）落到**土路肩剖面** `shoulderSurfaceY`
+ *                   （8.85→11.6 与渲染逐位同源）→ 11.6→13.0 sstep 落到地形高程。
+ *   —— 压路缘有真实「顶一下」、跑出路面车随地形下沉，不再悬浮；深路肩不再「陷进土里」。
  */
 import { getTrack, getCurrentMode, ROAD, KARUSSELL_S } from './nordschleife';
 
@@ -195,8 +196,15 @@ export function crownHeightAt(s: number, lateral: number): number {
 const KERB_INNER = ROAD.halfWidth;
 /** 路缘外缘 = 7 + 1.4 = 8.4m */
 const KERB_OUTER = ROAD.halfWidth + ROAD.kerbWidth;
-/** 路缘顶→地形过渡带宽度（m）：8.4 → 9.8 平滑落到土路肩/草地 */
-const SHOULDER_BLEND = 1.4;
+/**
+ * 路缘顶→土路肩剖面混合带宽度（m）：8.4 → 8.85（0.45m）sstep 落到土路肩。
+ * V76 由 1.4（8.4→9.8）收窄为 0.45 —— 原 1.4m 混合段使深路肩物理 Y 比渲染低 0.22m。
+ * ⚠ 0.45m 窄带正是**路缘外立面**所在（渲染在 8.4 处两侧列 y 都=−0.02，石条 0.15m 高差
+ *   由路缘 ribbon 自身承担）⇒ 该带内物理高于渲染 ≤0.17m 属预期（读作「刚压过路缘顶」）。
+ */
+const SHOULDER_BLEND = 0.45;
+/** 土路肩外缘→地形混合带宽度（m）：11.6 → 13.0（1.4m）sstep 落到 terrainHeight */
+const SHOULDER_TERRAIN_BLEND = 1.4;
 
 /**
  * 土路肩外缘横向（m）= 路缘外缘 8.4 + 路肩宽 3.2。
@@ -213,13 +221,38 @@ export const SHOULDER_OUTER = 11.6;
 export const SHOULDER_Y_OUTER = -0.35;
 
 /**
+ * 土路肩**内缘**（= 路缘外缘 8.4m）相对路面中心平面的沉降（m）。
+ * 与渲染 ribbon 列 `strip(±8.4, -0.02, …)` 的内端点同源（原硬编码 −0.02，逐位相同）。
+ */
+export const SHOULDER_INNER_Y = -0.02;
+
+/**
+ * 土路肩剖面（相对路面中心平面，m）—— **渲染与物理的唯一真源**（V76）。
+ *
+ * |lat| ≤ 8.4 → `SHOULDER_INNER_Y`（−0.02，逐位等于原硬编码）；
+ * 8.4 → 11.6 线性到 `SHOULDER_Y_OUTER`（−0.35，逐位等于原硬编码）；≥11.6 钳制。
+ *
+ * 被 `surfaceHeight`（物理）与 `Track.shoulderY`（渲染立柱/砾石贴地）共同调用 ⇒
+ * 「车贴着可见土路肩走」不再有 0.22m 的渲染/物理错位。
+ * 纯函数（无 three / 无 DOM），Node 可复算。
+ */
+export function shoulderSurfaceY(latAbs: number): number {
+  if (latAbs <= KERB_OUTER) return SHOULDER_INNER_Y;
+  if (latAbs >= SHOULDER_OUTER) return SHOULDER_Y_OUTER;
+  const t = (latAbs - KERB_OUTER) / (SHOULDER_OUTER - KERB_OUTER);
+  return SHOULDER_INNER_Y + t * (SHOULDER_Y_OUTER - SHOULDER_INNER_Y);
+}
+
+/**
  * 可驾驶表面高程（世界 y）：弧长 s + 横向 lateral → 车应贴着的表面高度。
  *
  * 横剖面（与 Track.ts ribbon 同口径）：
  *   |x| ≤ 7         路面平面（center.y + right.y·lateral）；
  *   7 < |x| ≤ 8.4   白石路缘：smooth 起坡（7→7.5）到 KERB_LIP，平台到 8.4；
- *   |x| > 8.4       由路缘顶（roadY+KERB_LIP）平滑过渡到 terrainHeight（8.4→9.8 渐入）。
- * 全程连续（无 Y 台阶），车压路缘「顶一下」、出路面随地形下沉，读作 AC 式路缘/路肩。
+ *   |x| > 8.4       8.4→8.85 由路缘顶（roadY+KERB_LIP）sstep 落到**土路肩剖面**
+ *                   （`shoulderSurfaceY`，与渲染 ribbon 逐位同源）；8.85→11.6 直接取
+ *                   该剖面；11.6→13.0 sstep 过渡到 terrainHeight，之后纯地形。
+ * 全程连续（无 Y 台阶），车压路缘「顶一下」、深路肩不再「陷进土里」（V76 修 0.22m 错位）。
  */
 export function surfaceHeight(s: number, lateral: number): number {
   const track = getTrack();
@@ -234,11 +267,22 @@ export function surfaceHeight(s: number, lateral: number): number {
     const t = sstep(KERB_INNER, KERB_INNER + 0.5, ax);
     return roadY + KERB_LIP * t;
   }
-  // 路缘之外：路缘顶平滑过渡到地形高程（8.4→9.8），之后纯地形
-  const kerbTop = roadY + KERB_LIP;
+  // 路缘之外：土路肩剖面（渲染同源真源 shoulderSurfaceY）。
+  // ⚠ 直接相加（不乘 f.up.y）—— 与 team-lead 口径 `shoulderY = roadY + shoulderSurfaceY(ax)`
+  //   一致；Karussell 陡 bank（up.y≈0.951）处残差 −0.017m 属 V75.1 既有约定差（路缘顶同法）。
+  const shoulderY = roadY + shoulderSurfaceY(ax);
+  if (ax <= KERB_OUTER + SHOULDER_BLEND) {
+    // 8.4→8.85（0.45m）：路缘顶（+KERB_LIP）sstep 落到土路肩剖面（8.85 处 ⇒ 逐位相等）
+    const t = sstep(KERB_OUTER, KERB_OUTER + SHOULDER_BLEND, ax);
+    const kerbTop = roadY + KERB_LIP;
+    return kerbTop + (shoulderY - kerbTop) * t;
+  }
+  if (ax <= SHOULDER_OUTER) return shoulderY; // 8.85→11.6：与渲染逐位同源
+  // 11.6→13.0：土路肩外缘 sstep 过渡到地形高程，之后纯地形
+  const t2 = sstep(SHOULDER_OUTER, SHOULDER_OUTER + SHOULDER_TERRAIN_BLEND, ax);
   const terr = terrainHeight(s, lateral);
-  const blend = sstep(KERB_OUTER, KERB_OUTER + SHOULDER_BLEND, ax);
-  return kerbTop + (terr - kerbTop) * blend;
+  const y = shoulderY + (terr - shoulderY) * t2;
+  return y;
 }
 
 /**

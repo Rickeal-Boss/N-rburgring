@@ -15,7 +15,7 @@
  * 纯状态（无 three / 无 DOM / 无 Game 依赖）—— 全部渲染/音效副作用经回调上抛，
  * 保证 Node 里可直接步进复算（D2 圈速与回归测试同一入口）。
  */
-import { BRAKE, DRIVE as DRIVE_POWER, GRAVITY, MS_TO_KMH, TIRE, VEHICLE } from '../config/physics';
+import { BRAKE, DRIVE as DRIVE_POWER, GRAVITY, MS_TO_KMH, SHOULDER, TIRE, VEHICLE } from '../config/physics';
 import { getTrack } from '../track/nordschleife';
 import { gravelOuter, railLimitAt } from '../track/guardrail';
 import { surfaceHeight, gripAt } from '../track/surface';
@@ -361,6 +361,25 @@ export interface DriveInput {
   /** 转向 −1..1（正 = 左） */
   steer: number;
   handbrake: boolean;
+}
+
+/** 路肩起始 |lat|（= 路缘外缘 8.4m，与 track/surface.KERB_OUTER 同值） */
+const SHOULDER_START_LAT = 8.4;
+
+/**
+ * 路肩附加滚动阻力减速度（m/s²，纯函数 of |lat| / 车速）——V76 GT3 极端工况拟真。
+ *
+ * `SHOULDER.dragDecelMs2 · depthFactor · speedFactor`：
+ *   depthFactor = clamp((latAbs−8.4)/(dragDepthK−8.4), 0, 1)（8.4→9.6 渐入）
+ *   speedFactor = clamp(speedKmh/dragSpeedKmh, 0, 1)（0→40km/h 渐入）
+ * |lat| ≤ 8.4 ⇒ **恒 0（逐位）** ⇒ 100-0 制动 / 0-100 / 转弯半径基线不变。
+ * 数值来源见 `config/physics.SHOULDER`（GT3 深砾石经验值，非厂家数据）。
+ */
+export function shoulderDragDecel(latAbs: number, speedKmh: number): number {
+  const ax = Math.abs(latAbs); // 左右镜像恒等（中心线标量模型）
+  const depth = clamp((ax - SHOULDER_START_LAT) / (SHOULDER.dragDepthK - SHOULDER_START_LAT), 0, 1);
+  const speed = clamp(speedKmh / SHOULDER.dragSpeedKmh, 0, 1);
+  return SHOULDER.dragDecelMs2 * depth * speed;
 }
 
 export const IDLE_INPUT: DriveInput = { throttle: 0, brake: 0, steer: 0, handbrake: false };
@@ -783,6 +802,8 @@ export class Drive {
     // 环绕到 [0,1) 防长时间运行浮点精度退化（absModulation 内部再取小数位）。
     this.absPhase = (this.absPhase + dt) % 1;
     let a = 0;
+    // 本步机械制动减速度幅值（m/s²，≥0）——供路肩阻力合并后统一钳制（铁律 ≤1.1g）
+    let brakeDecel = 0;
     // V3 怠速蠕行：D 挡松油门/松刹车低速缓慢滑行（≤5km/h），模拟液力变矩器怠速带
     // （重车蠕行沉稳不窜）；只在前进/静止、无刹车无手刹时生效，超 5km/h 即停（不叠加驱动）。
     // 幅度 0.45 m/s²（≈0.05g）—— 低速蠕行真实感；对 0-100 / 制动 / 巡航均无实质影响。
@@ -798,8 +819,8 @@ export class Drive {
         // （占空比 0.82、深度 0.18）。直线满刹 latUse=0 ⇒ 不触发 ⇒ 100-0 基线逐位不变。
         const absActive = Math.abs(axN) > 0.92 && latUse / Math.max(gripLat, 1e-6) > 0.55;
         const absK = absActive ? absModulation(this.absPhase * 8, 0.82, 0.18) : 1;
-        const brakeF = Math.min(D.brakeDecelMs2, longAvail) * bEff * absK;
-        a -= brakeF;
+        brakeDecel = Math.min(D.brakeDecelMs2, longAvail) * bEff * absK;
+        a -= brakeDecel;
       } else a -= D.reverseAccelMs2; // 停稳后同键转倒车
     }
     if (input.handbrake) a -= dir * Math.min(D.handbrakeDecel, longAvail);
@@ -814,6 +835,13 @@ export class Drive {
       // 吃轮」），随速 speedK 增强保留。只增纵向阻力，零改横向抓地/摩擦圆。
       const gravelDepth = latAbs > 8.8 ? clamp((latAbs - 8.8) / 1.3, 0, 1) : 0;
       a -= dir * (curbMag * 0.15 + gravelDepth * 0.2 * speedK);
+      // V76 路肩/砾石滚动阻力（GT3 极端工况拟真 B 项，见 config/physics.SHOULDER）：
+      //   压土路肩（|lat|>8.4）附加滚动阻力，深度 8.4→9.6 渐入、随速 0→40km/h 渐入。
+      //   |lat|≤8.4 ⇒ 恒 0 ⇒ 100-0 制动 / 0-100 / 转弯半径基线逐位不变。
+      // ⚠ 铁律：总纵向减速 = min(brakeDecel + shoulderDrag, ABS_MAX_DECEL) ——
+      //   对 demand 单调、上限 1.1g（brakeDecel 已含 ABS 调制，此处只并入不放大）。
+      const shoulderDrag = shoulderDragDecel(latAbs, speedKmh);
+      a += brakeDecel - Math.min(brakeDecel + shoulderDrag, BRAKE.absMaxDecel);
     }
 
     // V4 纵向重力分量（AC 式「斜坡/倾角」物理）：上坡减速 / 下坡加速。

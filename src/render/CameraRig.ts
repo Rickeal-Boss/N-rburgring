@@ -232,6 +232,28 @@ export function freeFovForSpeed(speed: number): number {
   return 60 + Math.min(speed / 55, 1) * 12;
 }
 
+/**
+ * V76 · 相机避穿地保险钳位的最小离地余量（m）。
+ *
+ * 唯一穿地通道 = orbit / free 的**用户纵向拖拽**：`sph.phi = clamp(phi + userPitch, 0.2, π−0.2)`
+ * ⇒ phi>π/2 时相机落到锚点下方最多 r·cos(0.2)≈7.65m（orbit r=7.8）⇒ 地下。
+ * 0.4m 余量：远小于默认姿态最低离地 0.780m（free 2,268 组合实测）⇒ 钳位恒不触发、
+ * 构图零变化，只在用户把相机拖到地下时兜底。
+ */
+export const CAM_MIN_CLEARANCE = 0.4;
+
+/**
+ * 相机避穿地保险钳位（纯函数，Node 可复算）：返回 `max(camY, anchorY + clearance)`。
+ * ⚠ 只钳 **y**（不改 x/z、不改视线）⇒ 默认构图逐位不变；free-fly 早退分支不调用（飞航自由）。
+ */
+export function clampCameraAboveGround(
+  camY: number,
+  anchorY: number,
+  clearance: number = CAM_MIN_CLEARANCE
+): number {
+  return Math.max(camY, anchorY + clearance);
+}
+
 const MODES: Record<CameraMode, (speed: number, portrait: boolean, time: number) => void> = {
   orbit: (_speed, portrait, time) => {
     // 相位 3π/4：t=0 机位落在右前 45°（游戏里车头朝 -Z，无相位时 t=0 正对车尾，
@@ -675,6 +697,10 @@ export class CameraRig {
       cam.position.x += sh * (Math.sin(t * 9.0) * 0.72 + Math.sin(t * 17.0 + 1.3) * 0.28) * 0.5;
       cam.position.y += sh * (Math.sin(t * 10.5 + 0.7) * 0.72 + Math.sin(t * 19.0 + 2.1) * 0.28) * 0.5;
     }
+    // V76 · 避穿地保险钳位（P0）：只改 y，施加在 shake 之后、lookAt 之前 ⇒ 平移/抖动脉冲
+    //   不旋转视线；默认姿态最低离地 0.780m ⇒ 恒不触发、构图零变化。
+    //   free-fly 早退分支（:592）不调用 —— 飞航态自由。
+    cam.position.y = clampCameraAboveGround(cam.position.y, this.anchor.y);
     cam.lookAt(
       this.anchor.x + this.lookOffset.x + this.panOffset.x,
       this.anchor.y + this.lookOffset.y + this.panOffset.y,

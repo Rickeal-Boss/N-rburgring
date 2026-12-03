@@ -18,13 +18,15 @@
 import * as THREE from 'three';
 import { getTrack, getCurrentMode, selectApexes, KARUSSELL_S } from '../track/nordschleife';
 import { guardrailLateral, gravelOuter, guardrailShiftAt } from '../track/guardrail';
-import { KERB_LIP, SHOULDER_OUTER, SHOULDER_Y_OUTER, crownHeightAt, terrainHeight } from '../track/surface';
+import { KERB_LIP, SHOULDER_OUTER, SHOULDER_Y_OUTER, crownHeightAt, shoulderSurfaceY, terrainHeight } from '../track/surface';
 import { mergeSafe } from '../util/geo';
 import { makeLcg } from '../util/math';
 import { canvasTexture, makeCanvas, textTexture } from '../util/canvasTex';
 import {
+  NORMAL_STRENGTH,
   armcoTexture,
   karussellConcreteTexture,
+  normalTextureFromCanvas,
   roadTexture,
   shoulderTexture
 } from './scene/roadTexture';
@@ -265,14 +267,14 @@ const GANTRY_WHITE_V = 0.9;
 
 /**
  * 土路肩剖面局部高（相对路面 center 平面，m）。
- * 与 buildRibbon 的土路肩列 `strip(±SHOULDER_OUTER, SHOULDER_Y_OUTER, ±8.4, -0.02)` 同源
- * （线性 8.4→SHOULDER_OUTER，端点常量见 track/surface.ts —— 数值即原硬编码 11.6 / −0.35）。
+ * V76：**直接委托 `surface.shoulderSurfaceY()`**（渲染/物理唯一真源）——
+ * 与 buildRibbon 的土路肩列 `strip(±SHOULDER_OUTER, SHOULDER_Y_OUTER, ±8.4, -0.02)`
+ * 及物理 `surfaceHeight` 三者同源，深路肩不再有 0.22m 的渲染/物理错位。
  * 取可见表面（土路肩 ribbon）而非 Landscape.terrainPoint —— terrainPoint 在该带
  * 恒低 0.088~0.340m（已数值验证），砾石若贴地形会**埋入土路肩之下**不可见。
  */
 function shoulderY(latAbs: number): number {
-  const t = Math.min(1, Math.max(0, (latAbs - 8.4) / (SHOULDER_OUTER - 8.4)));
-  return -0.02 + t * (SHOULDER_Y_OUTER + 0.02);
+  return shoulderSurfaceY(latAbs);
 }
 
 /** 一个横向列：局部 x + 局部 y + 贴图 u */
@@ -770,11 +772,23 @@ export class Track {
 
     /* ── 石板路面（半宽 7m，三带贴图 v=s/12）──────────────────────────── */
     const roadTex = roadTexture(anisotropy);
+    // V76 · 程序化法线贴图（高度源 = **烘焙前**的 roadTex 画布灰度）。
+    // ⚠ 必须在 `bakeRoadMarkings` **之前**取：中线/边线是 0.11~0.15m 宽的亮色带，
+    //   若参与高度场会被 Sobel 读成「沿全环凸起的 0.5m 高筋」，在掠射光下读作塑料棱。
+    //   取在烘焙前 ⇒ 法线只承载沥青骨料/裂缝/补丁的微观起伏（真正想要的那部分）。
+    //   NoColorSpace 由 normalTextureFromCanvas 内设（铁律）。零新增 mesh/DC/贴图档位。
+    const roadNrm = normalTextureFromCanvas(
+      roadTex.image as HTMLCanvasElement,
+      anisotropy,
+      NORMAL_STRENGTH.road
+    );
     bakeRoadMarkings(roadTex); // V2：中线/边线/行车带磨损烘焙进既有 roadTexture 画布
-    this.textures.push(roadTex);
+    this.textures.push(roadTex, roadNrm);
     this.materials.push(
       new THREE.MeshStandardMaterial({
         map: roadTex,
+        normalMap: roadNrm,
+        normalScale: new THREE.Vector2(NORMAL_STRENGTH.road, NORMAL_STRENGTH.road),
         roughness: 0.9,
         metalness: 0.04,
         envMapIntensity: 0.15,
@@ -882,10 +896,19 @@ export class Track {
      * DoubleSide：侧面（内外立面）从任何角度可见。 */
     const kerbTex = kerbTexture();
     this.textures.push(kerbTex);
+    // V76 · 路缘法线（高度源 = 同一张 kerbTex 画布灰度 ⇒ 逐像素同源）
+    const kerbNrm = normalTextureFromCanvas(
+      kerbTex.image as HTMLCanvasElement,
+      anisotropy,
+      NORMAL_STRENGTH.kerb
+    );
+    this.textures.push(kerbNrm);
     const kerbMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       roughness: 0.8,
       map: kerbTex,
+      normalMap: kerbNrm,
+      normalScale: new THREE.Vector2(NORMAL_STRENGTH.kerb, NORMAL_STRENGTH.kerb),
       side: THREE.DoubleSide
     });
     this.materials.push(kerbMat);
@@ -919,9 +942,18 @@ export class Track {
     const soil = shoulderTexture(anisotropy);
     soil.repeat.set(1, 1);
     this.textures.push(soil);
+    // V76 · 土路肩法线（高度源 = 同一张 soil 画布灰度 ⇒ 骨料颗粒逐像素同源）
+    const soilNrm = normalTextureFromCanvas(
+      soil.image as HTMLCanvasElement,
+      anisotropy,
+      NORMAL_STRENGTH.shoulder
+    );
+    this.textures.push(soilNrm);
     const shoulderMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: soil,
+      normalMap: soilNrm,
+      normalScale: new THREE.Vector2(NORMAL_STRENGTH.shoulder, NORMAL_STRENGTH.shoulder),
       roughness: 0.92,
       metalness: 0.02
     });
@@ -962,8 +994,17 @@ export class Track {
       metalness: 0.62,
       side: THREE.DoubleSide
     });
+    // V76 · 护栏梁法线（高度源 = beamMat.map 的同一张 armco 画布灰度 ⇒ 压筋/氧化逐像素同源）
+    const beamNrm = normalTextureFromCanvas(
+      beamMat.map!.image as HTMLCanvasElement,
+      anisotropy,
+      NORMAL_STRENGTH.armco
+    );
+    beamMat.normalMap = beamNrm;
+    beamMat.normalScale = new THREE.Vector2(NORMAL_STRENGTH.armco, NORMAL_STRENGTH.armco);
     this.materials.push(beamMat);
     this.textures.push(beamMat.map as THREE.CanvasTexture);
+    this.textures.push(beamNrm);
     // 分段外移：梁横向 = ±guardrailLateral(s)（现代径流弯 14.5、急弯 11.2，cos² 过渡）。
     // 同拓扑（4 条 strip × 环 × 2 tri），只变横向位置 ⇒ tri 增量 ≈0。
     const railDynX = (s: number, col: Column): number => Math.sign(col.x) * guardrailLateral(s) - col.x;

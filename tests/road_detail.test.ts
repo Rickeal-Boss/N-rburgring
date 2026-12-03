@@ -3,9 +3,11 @@
  *
  * 本测试**只断言纯数值契约**（无 three / 无 DOM，Node 可复算）：
  *  1) 锁定契约零破坏：KERB_LIP=0.15 / ROAD_CROWN=0.12 / SHOULDER_OUTER=11.6 /
- *     SHOULDER_Y_OUTER=−0.35（数值逐位相同，仅去硬编码）；
+ *     SHOULDER_Y_OUTER=−0.35 / SHOULDER_INNER_Y=−0.02（数值逐位相同，仅去硬编码）；
  *  2) 穿模红线：土路肩外缘 11.6 > 车走廊半宽 11.106（余 0.494m）；反光片内缘 11.115 不变；
- *  3) 路肩剖面线性（与 shoulderY 同源：8.4→−0.02、11.6→−0.35）；
+ *  3) **V76 渲染/物理同源**：`surfaceHeight` 在 8.85→11.6 满足
+ *     `|shoulderSurfaceY(lat) − (surfaceHeight − center.y)| < 1e-6`（crown=0 段，right.y=0）；
+ *     8.4 处 = KERB_LIP（与路缘分支连续）；8.4~8.85 窄带（路缘外立面）物理−渲染 ∈(0,0.17]；
  *  4) UV 世界尺度口径：路肩 160 px/m（横）/ 128 px/m（纵）、路缘 128 px/m、护栏 128 px/m（纵）；
  *  5) 贴图导出存在（源级守卫，防止后续重构把细节图删掉而无人察觉）。
  *
@@ -18,11 +20,15 @@ import { dirname, resolve } from 'node:path';
 import {
   KERB_LIP,
   ROAD_CROWN,
+  SHOULDER_INNER_Y,
   SHOULDER_OUTER,
   SHOULDER_Y_OUTER,
-  surfaceHeight
+  shoulderSurfaceY,
+  surfaceHeight,
+  terrainHeight
 } from '../src/track/surface';
 import { getTrack } from '../src/track/nordschleife';
+
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, '..');
@@ -38,9 +44,10 @@ describe('V75 锁定契约零破坏', () => {
     expect(ROAD_CROWN).toBe(0.12);
   });
 
-  it('SHOULDER_OUTER / SHOULDER_Y_OUTER 逐位等于原硬编码', () => {
+  it('SHOULDER_OUTER / SHOULDER_Y_OUTER / SHOULDER_INNER_Y 逐位等于原硬编码', () => {
     expect(SHOULDER_OUTER).toBe(11.6);
     expect(SHOULDER_Y_OUTER).toBe(-0.35);
+    expect(SHOULDER_INNER_Y).toBe(-0.02);
   });
 
   it('土路肩外缘不侵入车走廊（11.6 > 11.106）', () => {
@@ -54,27 +61,88 @@ describe('V75 锁定契约零破坏', () => {
   });
 });
 
-describe('V75 路肩剖面（渲染 shoulderY 自身端点）', () => {
+describe('V76 路肩剖面 · 渲染/物理同源（唯一真源 shoulderSurfaceY）', () => {
   /**
-   * ⚠ 措辞修正（V75.1 审查）：本文原 describe 写「与 surfaceHeight 同源」属**过度声明**。
-   * 实测（s=0/5000/10000/17200 四断面，相对路面中心平面）：
-   *   渲染 shoulderY：8.4→−0.020、9.8→−0.164、11.6→−0.350（线性）
-   *   物理 surfaceHeight：8.4→+0.150（路缘顶 KERB_LIP）、9.8→−0.382、11.6→−0.389
-   *   ⇒ 带内平均偏差 0.130m、最大 **0.221m @lat=9.75**。
-   * 该偏差是 **V38 引入路缘凸起（KERB_LIP=0.15）+ 8.4→9.8 混合段**时的既有状态，
-   * V75 仅把 11.6/−0.35 换成常量（数值逐位未变），**非本轮引入**。
-   * 影响：车在 |lat|∈[9.4,10.1]（深路肩）时物理 Y 比渲染低 ~0.22m ⇒ 视觉「陷进土里」。
-   * 本测试只锁定渲染剖面自身端点与单调性，**不**断言跨源一致性（跨源一致需改
-   * surfaceHeight 混合段或加宽土路肩 ribbon，属独立课题，未在 V75 范围）。
+   * V75.1 遗留 P2 已修：原 `surfaceHeight` 在 |lat|>8.4 是「路缘顶 +0.15 平滑落到
+   * terrainHeight(−0.39)」⇒ 深路肩 |lat|∈[9.4,10.1] 物理 Y 比渲染低 **0.221m @9.75**
+   * ⇒ 车「陷进土里」。V76 把渲染/物理都收敛到 `shoulderSurfaceY()`：
+   *   8.4→8.85 路缘顶 sstep 落到剖面；8.85→11.6 直接取剖面（与 ribbon 逐位同源）；
+   *   11.6→13.0 sstep 落到 terrainHeight。
+   *
+   * ⚠ 口径（team-lead 修正版）：渲染 ribbon 在 [8.4,11.6] 就是线性 −0.02→−0.35
+   *   （2 列 strip，ribbon 拓扑/数值本轮零改动），物理 `shoulderY = roadY + shoulderSurfaceY(ax)`
+   *   直接相加（不乘 up.y）⇒ 四断面（right.y=0、crown=0）上
+   *   `|shoulderSurfaceY − (surfaceHeight − center.y)| < 1e-6` 成立。
+   * ⚠ 8.4~8.85 的 0.45m 窄带是**路缘外立面**所在：物理 = 路缘顶 +0.15 高于渲染 ≤0.17m，
+   *   读作「刚压过路缘顶」，**预期且可接受**（8.4 处物理−渲染 = 0.17m）。
+   * ⚠ Karussell 陡 bank（up.y≈0.951）处 ribbon y 列乘 up.y、物理直接相加 ⇒ 残差 −0.017m，
+   *   属 V75.1 既有约定差（路缘顶同法），非本轮引入。
    */
-  it('端点与 shoulderY 线性剖面一致（8.4→−0.02、11.6→−0.35）', () => {
-    const shoulderY = (latAbs: number): number => {
-      const t = Math.min(1, Math.max(0, (latAbs - 8.4) / (SHOULDER_OUTER - 8.4)));
-      return -0.02 + t * (SHOULDER_Y_OUTER + 0.02);
-    };
-    expect(shoulderY(8.4)).toBeCloseTo(-0.02, 9);
-    expect(shoulderY(SHOULDER_OUTER)).toBeCloseTo(-0.35, 9);
-    expect(shoulderY(10.0)).toBeCloseTo(-0.02 + (1.6 / 3.2) * -0.33, 9);
+  it('shoulderSurfaceY 端点逐位等于原常量（8.4→−0.02、11.6→−0.35）', () => {
+    expect(shoulderSurfaceY(8.4)).toBe(SHOULDER_INNER_Y);
+    expect(shoulderSurfaceY(SHOULDER_OUTER)).toBe(SHOULDER_Y_OUTER);
+    // 线性中段（原 shoulderY 口径）
+    expect(shoulderSurfaceY(10.0)).toBeCloseTo(-0.02 + (1.6 / 3.2) * -0.33, 9);
+    // 钳制
+    expect(shoulderSurfaceY(7.0)).toBe(SHOULDER_INNER_Y);
+    expect(shoulderSurfaceY(99)).toBe(SHOULDER_Y_OUTER);
+  });
+
+  it('8.85→11.6：|render − (surfaceHeight − center.y)| < 1e-6（crown=0 段）', () => {
+    const track = getTrack();
+    for (const s of [0, 5000, 10000, 17200]) {
+      const f = track.at(s);
+      expect(f.right.y).toBe(0); // 四断面均无 bank ⇒ crown=0、right.y=0
+      for (const lat of [8.85, 9.0, 9.4, 9.75, 10.1, 11.0, 11.6]) {
+        const physRel = surfaceHeight(s, lat) - f.center.y;
+        const renderRel = shoulderSurfaceY(lat); // 渲染 = center.y + right.y·lat + up.y·shoulderY
+        expect(Math.abs(renderRel - physRel)).toBeLessThan(1e-6);
+      }
+    }
+  });
+
+  it('8.4 处 = KERB_LIP（与路缘分支连续、不塌）', () => {
+    const track = getTrack();
+    for (const s of [0, 5000, 10000, 17200]) {
+      const f = track.at(s);
+      expect(surfaceHeight(s, 8.4) - f.center.y).toBeCloseTo(KERB_LIP, 9);
+      // 8.4 两侧连续（路缘平台 → 混合带起点）
+      expect(Math.abs(surfaceHeight(s, 8.4 + 1e-6) - surfaceHeight(s, 8.4 - 1e-6))).toBeLessThan(1e-3);
+    }
+  });
+
+  it('8.4~8.85 路缘外立面窄带：物理 − 渲染 ∈ (0, 0.17]', () => {
+    const track = getTrack();
+    for (const s of [0, 5000, 10000, 17200]) {
+      const f = track.at(s);
+      for (const lat of [8.4, 8.6, 8.8]) {
+        const d = surfaceHeight(s, lat) - f.center.y - shoulderSurfaceY(lat);
+        expect(d).toBeGreaterThan(0);
+        expect(d).toBeLessThanOrEqual(KERB_LIP - SHOULDER_INNER_Y + 1e-9); // ≤0.17
+      }
+      // 窄带内单调外降
+      let prev = surfaceHeight(s, 8.4);
+      for (let lat = 8.4 + 1e-4; lat <= 8.85; lat += 1e-4) {
+        const y = surfaceHeight(s, lat);
+        expect(y).toBeLessThanOrEqual(prev + 1e-9);
+        prev = y;
+      }
+      // 8.85 处与剖面逐位相等（混合带终点 ⇒ 渲染值）
+      expect(Math.abs(surfaceHeight(s, 8.85) - f.center.y - shoulderSurfaceY(8.85))).toBeLessThan(1e-6);
+    }
+  });
+
+  it('全程连续无 Y 台阶（8.0→13.2 @0.1mm 扫描，单步 <1e-3）', () => {
+    for (const s of [0, 5000, 10000, 17200]) {
+      let prev = surfaceHeight(s, 8.0);
+      for (let lat = 8.0 + 1e-4; lat <= 13.2; lat += 1e-4) {
+        const y = surfaceHeight(s, lat);
+        expect(Math.abs(y - prev)).toBeLessThan(1e-3);
+        prev = y;
+      }
+      // 13.0 之后 = 纯地形
+      expect(Math.abs(surfaceHeight(s, 13.5) - terrainHeight(s, 13.5))).toBeLessThan(1e-12);
+    }
   });
 
   it('路肩带内 surfaceHeight 单调外降（无台阶/翻边）', () => {
@@ -94,6 +162,15 @@ describe('V75 路肩剖面（渲染 shoulderY 自身端点）', () => {
     const yIn = surfaceHeight(s, 8.4 - 1e-6);
     const yOut = surfaceHeight(s, 8.4 + 1e-6);
     expect(Math.abs(yOut - yIn)).toBeLessThan(1e-3);
+  });
+
+  it('|x|≤24 起伏恒 0 不破（8.4→13.0 剖面不含地形起伏项）', () => {
+    // 同 s 下 11.6 处物理 = center.y + shoulderY（地形起伏在 |x|≤24 恒 0）
+    const track = getTrack();
+    for (const s of [0, 5000, 10000, 17200]) {
+      const f = track.at(s);
+      expect(Math.abs(surfaceHeight(s, 11.6) - (f.center.y + SHOULDER_Y_OUTER))).toBeLessThan(1e-9);
+    }
   });
 });
 
@@ -143,5 +220,57 @@ describe('V75 细节贴图源级守卫（防重构静默删除）', () => {
   it('路缘 vScale 由 4 改 2（2m 一循环）', () => {
     expect(trackSrc).toMatch(/buildRibbon\(kerbColsL, 4, 2\)/);
     expect(trackSrc).toMatch(/buildRibbon\(kerbColsR, 4, 2\)/);
+  });
+});
+describe('V76 程序化法线贴图（任务 D · albedo 灰度 → Sobel → NoColorSpace）', () => {
+  /**
+   * 背景：road / kerb / shoulder / armco 四张贴图原**只有 albedo**，近景读作「平贴纸」。
+   * V76 由各自 albedo 画布灰度（同源高度场）经 Sobel 生成法线，挂到 4 个材质。
+   * 铁律：`normalMap.colorSpace = THREE.NoColorSpace`（线性数据不得走 sRGB 解码）。
+   * 性能红线：每像素 +1 次采样；不改 flatShading；不新增贴图尺寸档位。
+   *
+   * ⚠ 本仓 vitest 为 node 环境（无 DOM）⇒ 断言全部走**源级守卫**（与既有 V75 细节贴图
+   *   守卫同法），不在 Node 里跑 canvas 生成。
+   */
+  const roadTexSrc = readFileSync(resolve(ROOT, 'src/render/scene/roadTexture.ts'), 'utf8');
+  const trackSrc = readFileSync(resolve(ROOT, 'src/render/Track.ts'), 'utf8');
+
+  it('heightToNormalCanvas + 4 个 normal 导出存在', () => {
+    expect(roadTexSrc).toMatch(/export function heightToNormalCanvas\(/);
+    expect(roadTexSrc).toMatch(/export function normalTextureFromCanvas\(/);
+    expect(roadTexSrc).toMatch(/export function roadNormalTexture\(/);
+    expect(roadTexSrc).toMatch(/export function kerbNormalTexture\(/);
+    expect(roadTexSrc).toMatch(/export function shoulderNormalTexture\(/);
+    expect(roadTexSrc).toMatch(/export function armcoNormalTexture\(/);
+  });
+
+  it('法线贴图 colorSpace = THREE.NoColorSpace（铁律，唯一赋值点）', () => {
+    expect(roadTexSrc).toMatch(/tex\.colorSpace = THREE\.NoColorSpace;/);
+    // 法线生成不得回退成 sRGB（canvasTexture 默认 SRGB，必须被覆盖）
+    expect(roadTexSrc).toMatch(/normalTextureFromCanvas[\s\S]{0,400}NoColorSpace/);
+  });
+
+  it('NORMAL_STRENGTH 四档 = Track 的 normalScale（0.40/0.55/0.60/0.45）', () => {
+    expect(roadTexSrc).toMatch(/road: 0\.4,/);
+    expect(roadTexSrc).toMatch(/kerb: 0\.55,/);
+    expect(roadTexSrc).toMatch(/shoulder: 0\.6,/);
+    expect(roadTexSrc).toMatch(/armco: 0\.45/);
+  });
+
+  it('高度源 = albedo 画布灰度（同源，不另造噪声）', () => {
+    expect(roadTexSrc).toMatch(/src\[p\] \* 0\.299 \+ src\[p \+ 1\] \* 0\.587 \+ src\[p \+ 2\] \* 0\.114/);
+    expect(roadTexSrc).toMatch(/getImageData\(0, 0, w, h\)/);
+  });
+
+  it('源级守卫：Track.ts 4 个材质均挂 normalMap（防重构丢失）', () => {
+    expect(trackSrc).toMatch(/normalMap: roadNrm/);
+    expect(trackSrc).toMatch(/normalMap: kerbNrm/);
+    expect(trackSrc).toMatch(/normalMap: soilNrm/);
+    expect(trackSrc).toMatch(/beamMat\.normalMap = beamNrm/);
+    // 4 处 normalScale 全部与 NORMAL_STRENGTH 同源（不写死数值）
+    expect(trackSrc.match(/normalScale: new THREE\.Vector2\(NORMAL_STRENGTH\./g)?.length).toBe(3);
+    expect(trackSrc).toMatch(/normalScale = new THREE\.Vector2\(NORMAL_STRENGTH\.armco/);
+    // 性能红线：不改 flatShading
+    expect(trackSrc).not.toMatch(/flatShading/);
   });
 });

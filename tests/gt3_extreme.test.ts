@@ -17,13 +17,15 @@ import {
   IDLE_INPUT,
   absModulation,
   kerbAsymYaw,
+  shoulderDragDecel,
   stepTyreTemp,
   tyreMuFactorFor,
   type DriveInput
 } from '../src/core/Drive';
 import { autopilotInput } from '../src/core/AutoPilot';
 import { railLimitAt } from '../src/track/guardrail';
-import { MS_TO_KMH, TIRE } from '../src/config/physics';
+import { getTrack } from '../src/track/nordschleife';
+import { BRAKE, MS_TO_KMH, SHOULDER, TIRE } from '../src/config/physics';
 
 const HZ = 120;
 const DT = 1 / HZ;
@@ -289,6 +291,122 @@ describe('D · 重刹入弯 ABS 调制', () => {
     // 调制生效 ⇒ 同工况下减速度有可见脉动（max−min 显著 >0）
     expect(mx - mn).toBeGreaterThan(0.3);
     console.log(`R: ABS joint decel min=${mn.toFixed(2)} max=${mx.toFixed(2)} spread=${(mx - mn).toFixed(2)} m/s²`);
+  });
+});
+
+describe('F · 压路肩/砾石滚动阻力（V76 GT3 极端工况拟真）', () => {
+  /**
+   * 现状（V75.1）：`shoulderFactor` 只降 μ，**无额外滚动阻力** ⇒ 压土路肩不掉速。
+   * V76：`SHOULDER.dragDecelMs2 · depthFactor · speedFactor` 附加纵向阻力，
+   * 总纵向减速 = min(brakeDecel + shoulderDrag, ABS_MAX_DECEL)（≤1.1g、对 demand 单调）。
+   * 数值来源：GT3 深砾石滚动阻力经验值（非厂家数据），见 config/physics.SHOULDER。
+   */
+  /** 把车放到直道指定横向（中线 → +right·lat），朝 +s */
+  const placeAt = (lat: number): Drive => {
+    const d = new Drive();
+    d.teleportTo(STRAIGHT_S);
+    const f = getTrack().at(STRAIGHT_S);
+    d.state.x = f.center.x + f.right.x * lat;
+    d.state.z = f.center.z + f.right.z * lat;
+    d.state.heading = Math.atan2(f.tangent.x, f.tangent.z);
+    d.state.lateral = lat;
+    return d;
+  };
+  /** 加速到 kmh（用 autopilot 的 off 保持横向偏移） */
+  const accelTo = (d: Drive, kmh: number, off: number): DriveInput => {
+    const input: DriveInput = { ...IDLE_INPUT };
+    let g = 0;
+    while (d.state.speed * MS_TO_KMH < kmh && g++ < HZ * 40) {
+      autopilotInput(d.state, input, kmh + 5, off);
+      d.step(DT, input);
+    }
+    return input;
+  };
+  /** 100→0 制动距离（lat 由 placeAt 决定） */
+  const stopDist = (lat: number): number => {
+    const d = placeAt(lat);
+    const input = accelTo(d, 100, lat);
+    input.throttle = 0;
+    input.brake = 1;
+    let dist = 0;
+    for (let i = 0; i < HZ * 20; i++) {
+      const before = d.state.speed;
+      d.step(DT, input);
+      const after = d.state.speed;
+      dist += Math.max(0, (before + Math.max(0, after)) * 0.5) * DT;
+      if (after <= 0.08) break;
+    }
+    return dist;
+  };
+  /** 120km/h 滑行 1s 的平均减速度（autopilot 保持横向，油门/刹车 0） */
+  const coastDecel = (lat: number): { mean: number; peak: number } => {
+    const d = placeAt(lat);
+    const input = accelTo(d, 120, lat);
+    const v0 = d.state.speed;
+    let peak = 0;
+    for (let i = 0; i < HZ; i++) {
+      const before = d.state.speed;
+      autopilotInput(d.state, input, 120, lat);
+      input.throttle = 0;
+      input.brake = 0;
+      d.step(DT, input);
+      peak = Math.max(peak, (before - d.state.speed) / DT);
+    }
+    return { mean: (v0 - d.state.speed) / DT / HZ, peak };
+  };
+
+  it('(a) 直线 |lat|=0：100-0 制动距离与 V75.1 基线逐位一致', () => {
+    // 机制保证：shoulderDragDecel 在 |lat|≤8.4 **逐位** 为 0
+    for (const v of [0, 20, 40, 80, 120, 200, 240]) expect(shoulderDragDecel(0, v)).toBe(0);
+    expect(shoulderDragDecel(8.4, 200)).toBe(0);
+    expect(shoulderDragDecel(8.0, 200)).toBe(0);
+    // 冻结基线（V75.1 · Node 同源 120Hz 复算；改动前后逐位相同）
+    const BASELINE_100_0_M = 35.50052658151339;
+    const dist = stopDist(0);
+    expect(dist).toBe(BASELINE_100_0_M);
+    // 解析基线对照（v²/(2·1.1g)）
+    const analytic = (100 / MS_TO_KMH) ** 2 / (2 * 1.1 * 9.81);
+    expect(Math.abs(dist - analytic)).toBeLessThan(0.5);
+    console.log(`R: (a) 100-0 @lat0 = ${dist.toFixed(6)}m (baseline ${BASELINE_100_0_M}m, analytic ${analytic.toFixed(3)}m)`);
+  });
+
+  it('(b) |lat|=9.5 直线滑行：出现额外减速且总减速度 ≤1.1g', () => {
+    const onRoad = coastDecel(0);
+    const onShoulder = coastDecel(9.5);
+    const extra = onShoulder.mean - onRoad.mean;
+    // 纯函数口径：9.5m 满深度、120km/h 满速 ⇒ 1.6·(1.1/1.2) = 1.4667 m/s²
+    const modelDrag = shoulderDragDecel(9.5, 120);
+    expect(modelDrag).toBeCloseTo(SHOULDER.dragDecelMs2 * (1.1 / 1.2), 12);
+    // 整车实测额外减速 ≳ 模型值（模型之外还有既有砾石/路缘拖拽 0.2~0.3 m/s²）
+    expect(extra).toBeGreaterThan(modelDrag * 0.85);
+    expect(extra).toBeLessThan(SHOULDER.dragDecelMs2 + 0.6);
+    // 铁律：滑行总减速度 ≤1.1g（无重力/制动叠加）
+    expect(onShoulder.peak).toBeLessThanOrEqual(BRAKE.absMaxDecel);
+    // 深度/随速渐入单调
+    expect(shoulderDragDecel(9.0, 120)).toBeLessThan(shoulderDragDecel(9.5, 120));
+    expect(shoulderDragDecel(9.5, 20)).toBeLessThan(shoulderDragDecel(9.5, 40));
+    expect(shoulderDragDecel(9.5, 40)).toBeCloseTo(shoulderDragDecel(9.5, 200), 12); // ≥40km/h 饱和
+    console.log(
+      `R: (b) coast mean road=${onRoad.mean.toFixed(4)} shoulder=${onShoulder.mean.toFixed(4)} extra=${extra.toFixed(4)} m/s² (model ${modelDrag.toFixed(4)}) peak=${onShoulder.peak.toFixed(3)} ≤1.1g=${BRAKE.absMaxDecel.toFixed(3)}`
+    );
+  });
+
+  it('(c) 单侧(+9.5) 与双侧(±9.5) drag 差异符合预期：镜像恒 0（中心线标量模型）', () => {
+    // 纯函数：左右镜像逐位相等（drag 只依赖 |lat|，不区分左右）
+    for (const v of [30, 60, 100, 150, 200]) {
+      expect(shoulderDragDecel(9.5, v)).toBe(shoulderDragDecel(-9.5, v));
+      expect(shoulderDragDecel(9.5, v)).toBeGreaterThan(0);
+    }
+    // 整车：单侧压肩（+9.5）与镜像（−9.5）滑行减速度一致（<1e-3，残差来自横向漂移）
+    const right = coastDecel(9.5);
+    const left = coastDecel(-9.5);
+    expect(Math.abs(right.mean - left.mean)).toBeLessThan(1e-3);
+    // 「双侧同时压肩」在中心线标量模型下与单侧同值 ⇒ 差异 = 0（设计如此）：
+    // 真实左右不对称体现在 `kerbAsymYaw` 横摆项（B 项），不在滚动阻力。
+    expect(right.mean - left.mean).toBeCloseTo(0, 3);
+    console.log(
+      `R: (c) drag(+9.5)=${shoulderDragDecel(9.5, 100).toFixed(4)} drag(−9.5)=${shoulderDragDecel(-9.5, 100).toFixed(4)} | coast +9.5=${right.mean.toFixed(4)} −9.5=${left.mean.toFixed(4)} diff=${(right.mean - left.mean).toExponential(1)}`
+    );
   });
 });
 

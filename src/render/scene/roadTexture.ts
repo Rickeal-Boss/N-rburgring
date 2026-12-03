@@ -384,3 +384,128 @@ export function karussellConcreteTexture(anisotropy: number): THREE.CanvasTextur
   tex.anisotropy = anisotropy;
   return tex;
 }
+
+/* ═══════════════════════════════════════════════════════════════════════
+ * V76 · 程序化法线贴图（任务 D · P1 画面观感）
+ *
+ * 现状：road / kerb / shoulder / armco 四张贴图**只有 albedo**，近景（chase 2.2m、
+ * side 1.5m、压路肩）缺少微观起伏，读作「平贴纸」。
+ *
+ * 高度源（铁律「albedo / normal / roughness 同源」）：直接取各 albedo **画布自身的
+ * 灰度**（Rec.601 亮度）作高度场 —— 不另造一套高度噪声，保证三者逐像素同源。
+ * 代价：法线只在 albedo 已有的明暗处起伏（骨料/裂缝/压筋/板缝），这正是想要的
+ * 「微观起伏」；不会凭空长出与 albedo 无关的凹凸。
+ *
+ * ⚠ 性能红线：每像素 +1 次 normalMap 采样；不改 flatShading；不新增贴图尺寸档位
+ *   （4 张均沿用原 albedo 尺寸：road 1024×880 / kerb 256×256 / shoulder 512×512 /
+ *   armco 64×512）。
+ * ═══════════════════════════════════════════════════════════════════════ */
+
+/** 四张贴图的法线强度（= Track.ts 的 normalScale，两处必须一致） */
+export const NORMAL_STRENGTH = {
+  road: 0.4,
+  kerb: 0.55,
+  shoulder: 0.6,
+  armco: 0.45
+} as const;
+
+/**
+ * 高度画布 → 法线画布（Sobel 3×3；RGB = 切线空间法线，A=255）。
+ *
+ * 高度取源画布灰度（Rec.601：0.299R + 0.587G + 0.114B）/255。
+ * 采样**环绕**（x±w / y±h）⇒ 平铺接缝无缝（4 张贴图全部 RepeatWrapping）。
+ * 切线空间（+X 右 / +Y 上，OpenGL 约定）：
+ *   n = normalize(−∂h/∂u, −∂h/∂v, 1)，其中 v 与画布 y 反向（three flipY=true）
+ *   ⇒ n.y = +∂h/∂y_canvas。
+ * ⚠ colorSpace 由调用方设（法线必须是 `THREE.NoColorSpace` 线性数据，铁律）。
+ */
+export function heightToNormalCanvas(height: HTMLCanvasElement, strength: number): HTMLCanvasElement {
+  const w = height.width;
+  const h = height.height;
+  const src = height.getContext('2d')!.getImageData(0, 0, w, h).data;
+  // 灰度高度场（0..1）
+  const hf = new Float32Array(w * h);
+  for (let i = 0, p = 0; i < w * h; i++, p += 4) {
+    hf[i] = (src[p] * 0.299 + src[p + 1] * 0.587 + src[p + 2] * 0.114) / 255;
+  }
+  const at = (x: number, y: number): number => {
+    const xx = x < 0 ? x + w : x >= w ? x - w : x;
+    const yy = y < 0 ? y + h : y >= h ? y - h : y;
+    return hf[yy * w + xx];
+  };
+  const [canvas, ctx] = makeCanvas(w, h);
+  const out = ctx.createImageData(w, h);
+  const d = out.data;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      // Sobel 3×3 梯度（中心差分 ×2 权重）
+      const tl = at(x - 1, y - 1), tc = at(x, y - 1), tr = at(x + 1, y - 1);
+      const cl = at(x - 1, y), cr = at(x + 1, y);
+      const bl = at(x - 1, y + 1), bc = at(x, y + 1), br = at(x + 1, y + 1);
+      const dx = tr + 2 * cr + br - (tl + 2 * cl + bl);
+      const dy = bl + 2 * bc + br - (tl + 2 * tc + tr);
+      // n = normalize(−dx·s, +dy·s, 1)（+Y 上，见上注释）
+      const nx = -dx * strength;
+      const ny = dy * strength;
+      const inv = 1 / Math.sqrt(nx * nx + ny * ny + 1);
+      const p = (y * w + x) * 4;
+      d[p] = Math.round((nx * inv * 0.5 + 0.5) * 255);
+      d[p + 1] = Math.round((ny * inv * 0.5 + 0.5) * 255);
+      d[p + 2] = Math.round((inv * 0.5 + 0.5) * 255);
+      d[p + 3] = 255;
+    }
+  }
+  ctx.putImageData(out, 0, 0);
+  return canvas;
+}
+
+/**
+ * 高度画布 → 法线贴图（NoColorSpace + RepeatWrapping + anisotropy）。
+ * ⚠ 铁律：`colorSpace = THREE.NoColorSpace`（法线/粗糙度等线性数据不得走 sRGB 解码）。
+ */
+export function normalTextureFromCanvas(
+  height: HTMLCanvasElement,
+  anisotropy: number,
+  strength: number
+): THREE.CanvasTexture {
+  const tex = canvasTexture(heightToNormalCanvas(height, strength));
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = anisotropy;
+  return tex;
+}
+
+/** 取 albedo 生成器的画布（不保留贴图对象；画布内容由固定 LCG 种子决定 ⇒ 确定性） */
+function albedoCanvasOf(gen: (a: number) => THREE.CanvasTexture, anisotropy: number): HTMLCanvasElement {
+  const tex = gen(anisotropy);
+  const canvas = tex.image as HTMLCanvasElement;
+  tex.dispose(); // 从未上传 GPU，仅释放 JS 引用
+  return canvas;
+}
+
+/** 沥青路面法线贴图（高度源 = roadTexture 的 albedo 画布灰度） */
+export function roadNormalTexture(anisotropy: number): THREE.CanvasTexture {
+  return normalTextureFromCanvas(albedoCanvasOf(roadTexture, anisotropy), anisotropy, NORMAL_STRENGTH.road);
+}
+
+/**
+ * 路缘法线贴图（高度源 = `karussellConcreteTexture` 的混凝土骨料灰度）。
+ * ⚠ 结构说明（铁律「同源」的落地口径）：Track 的路缘 albedo 是 `Track.ts` 内的局部
+ *   `kerbTexture()`（红白交替，不在本模块）⇒ 实际材质由 Track 用
+ *   `normalTextureFromCanvas(kerbTex.image, …)` 取**同一张画布**保证逐像素同源；
+ *   本导出供独立调用/测试使用，高度源取同为硬质路缘的混凝土骨料灰度（近似，已写明）。
+ */
+export function kerbNormalTexture(anisotropy: number): THREE.CanvasTexture {
+  return normalTextureFromCanvas(albedoCanvasOf(karussellConcreteTexture, anisotropy), anisotropy, NORMAL_STRENGTH.kerb);
+}
+
+/** 土路肩法线贴图（高度源 = shoulderTexture 的 albedo 画布灰度） */
+export function shoulderNormalTexture(anisotropy: number): THREE.CanvasTexture {
+  return normalTextureFromCanvas(albedoCanvasOf(shoulderTexture, anisotropy), anisotropy, NORMAL_STRENGTH.shoulder);
+}
+
+/** 护栏 Armco 法线贴图（高度源 = armcoTexture 的 albedo 画布灰度） */
+export function armcoNormalTexture(anisotropy: number): THREE.CanvasTexture {
+  return normalTextureFromCanvas(albedoCanvasOf(armcoTexture, anisotropy), anisotropy, NORMAL_STRENGTH.armco);
+}
