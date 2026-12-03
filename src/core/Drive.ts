@@ -161,7 +161,7 @@ export const DRIVE_MODEL = {
   /** 路肩抓地衰减（|lateral| > 8.4） */
   shoulderGrip: 0.86,
   /**
-   * V21 砾石抓地下限（护栏前 |lateral|=10.1）：8.4→0.86 线性渐降至 10.1→0.72。
+   * V21 砾石抓地下限（护栏前 |lateral|=10.1）：8.4→0.86 线性渐降至 10.1→0.62。
    * V71 路肩路感增强：**0.72 → 0.62**（砾石带附着更弱，「跑出路面真正打滑」更拟真）。
    * ⚠ 只作用于横向可用抓地（μ 乘子），**不改纵向制动 1.1g 上限**（longAvail 用
    * brakeDecelMs2 独立于 gripLat）⇒ 摩擦圆/总减速 ≤1.1g 单调契约零破坏。
@@ -369,17 +369,20 @@ const SHOULDER_START_LAT = 8.4;
 /**
  * 路肩附加滚动阻力减速度（m/s²，纯函数 of |lat| / 车速）——V76 GT3 极端工况拟真。
  *
- * `SHOULDER.dragDecelMs2 · depthFactor · speedFactor`：
+ * `SHOULDER.dragDecelMs2 · depthFactor · speedGain`：
  *   depthFactor = clamp((latAbs−8.4)/(dragDepthK−8.4), 0, 1)（8.4→9.6 渐入）
- *   speedFactor = clamp(speedKmh/dragSpeedKmh, 0, 1)（0→40km/h 渐入）
+ *   speedGain   = 0.55·clamp(speedKmh/40,0,1) + 0.75·clamp(speedKmh/180,0,1.4)
+ *                 （V79 随速增益：0 速 0（防起步拖死）、180km/h≈1.30、252km/h≈1.60）
  * |lat| ≤ 8.4 ⇒ **恒 0（逐位）** ⇒ 100-0 制动 / 0-100 / 转弯半径基线不变。
  * 数值来源见 `config/physics.SHOULDER`（GT3 深砾石经验值，非厂家数据）。
  */
 export function shoulderDragDecel(latAbs: number, speedKmh: number): number {
   const ax = Math.abs(latAbs); // 左右镜像恒等（中心线标量模型）
   const depth = clamp((ax - SHOULDER_START_LAT) / (SHOULDER.dragDepthK - SHOULDER_START_LAT), 0, 1);
-  const speed = clamp(speedKmh / SHOULDER.dragSpeedKmh, 0, 1);
-  return SHOULDER.dragDecelMs2 * depth * speed;
+  // 随速增益：0 速 0（防起步拖死），180km/h≈1.30，252km/h≈1.60（建议书 §2.1 语义；
+  // 0.55 项也乘 clamp(speed/40) 使 0 速→0，仅 >40km/h 后与建议书曲线一致）。
+  const gain = 0.55 * clamp(speedKmh / 40, 0, 1) + 0.75 * clamp(speedKmh / 180, 0, 1.4);
+  return SHOULDER.dragDecelMs2 * depth * gain;
 }
 
 export const IDLE_INPUT: DriveInput = { throttle: 0, brake: 0, steer: 0, handbrake: false };

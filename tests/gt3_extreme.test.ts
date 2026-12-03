@@ -375,20 +375,45 @@ describe('F · 压路肩/砾石滚动阻力（V76 GT3 极端工况拟真）', ()
     const onRoad = coastDecel(0);
     const onShoulder = coastDecel(9.5);
     const extra = onShoulder.mean - onRoad.mean;
-    // 纯函数口径：9.5m 满深度、120km/h 满速 ⇒ 1.6·(1.1/1.2) = 1.4667 m/s²
+    // 纯函数口径：9.5m 满深度、120km/h ⇒ 2.0·(1.1/1.2)·(0.55+0.75·(120/180)) = 1.925 m/s²
     const modelDrag = shoulderDragDecel(9.5, 120);
-    expect(modelDrag).toBeCloseTo(SHOULDER.dragDecelMs2 * (1.1 / 1.2), 12);
-    // 整车实测额外减速 ≳ 模型值（模型之外还有既有砾石/路缘拖拽 0.2~0.3 m/s²）
-    expect(extra).toBeGreaterThan(modelDrag * 0.85);
+    expect(modelDrag).toBeCloseTo(
+      SHOULDER.dragDecelMs2 * (1.1 / 1.2) * (0.55 + 0.75 * (120 / 180)),
+      12
+    );
+    // 整车实测额外减速 ≈ 0.84·模型值：1s 滑行窗口内车速从 120 衰减、随速增益随之下降
+    // ⇒ 平均 < 瞬时峰值（old 饱和公式车速无关、比值≈0.9）。仍 ≳ 0.8·模型值（实测 1.609/1.925）。
+    expect(extra).toBeGreaterThan(modelDrag * 0.8);
     expect(extra).toBeLessThan(SHOULDER.dragDecelMs2 + 0.6);
     // 铁律：滑行总减速度 ≤1.1g（无重力/制动叠加）
     expect(onShoulder.peak).toBeLessThanOrEqual(BRAKE.absMaxDecel);
     // 深度/随速渐入单调
     expect(shoulderDragDecel(9.0, 120)).toBeLessThan(shoulderDragDecel(9.5, 120));
     expect(shoulderDragDecel(9.5, 20)).toBeLessThan(shoulderDragDecel(9.5, 40));
-    expect(shoulderDragDecel(9.5, 40)).toBeCloseTo(shoulderDragDecel(9.5, 200), 12); // ≥40km/h 饱和
+    // V79 随速增益（不再 40km/h 饱和）：40 < 200 恒增（高速冲上路肩代价更重）
+    expect(shoulderDragDecel(9.5, 40)).toBeLessThan(shoulderDragDecel(9.5, 200));
     console.log(
       `R: (b) coast mean road=${onRoad.mean.toFixed(4)} shoulder=${onShoulder.mean.toFixed(4)} extra=${extra.toFixed(4)} m/s² (model ${modelDrag.toFixed(4)}) peak=${onShoulder.peak.toFixed(3)} ≤1.1g=${BRAKE.absMaxDecel.toFixed(3)}`
+    );
+  });
+
+  it('(d) V79 随速增益：高速冲上路肩是大事故（180km/h 惩罚重、0 速不拖死、|lat|≤8.4 恒 0）', () => {
+    // 180km/h 满深度惩罚：2.0·(1.1/1.2)·(0.55+0.75·1.0) = 2.3833 m/s²（建议书 §2.1 语义）
+    const d180 = shoulderDragDecel(9.5, 180);
+    expect(d180).toBeGreaterThanOrEqual(2.0);
+    expect(d180).toBeLessThan(2.6);
+    // 高速相对代价更重：180km/h > 60km/h（死参数修复：原 dragSpeedKmh 40 饱和 ⇒ 恒同值）
+    expect(d180).toBeGreaterThan(shoulderDragDecel(9.5, 60));
+    // 252km/h 封顶 ≈1.60 倍（clamp(·,0,1.4)），随速单调增
+    expect(shoulderDragDecel(9.5, 220)).toBeGreaterThan(d180);
+    // |lat|≤8.4 恒 0（100-0 / 0-100 / 转弯半径基线不变）
+    expect(shoulderDragDecel(8.4, 180)).toBe(0);
+    expect(shoulderDragDecel(8.0, 180)).toBe(0);
+    expect(shoulderDragDecel(0, 240)).toBe(0);
+    // 0 速不拖死（physics.ts 注释「避免起步即被拖死」：0.55 项也乘 clamp(speed/40)）
+    expect(shoulderDragDecel(9.5, 0)).toBe(0);
+    console.log(
+      `R: (d) drag(9.5,60/180/220)=${shoulderDragDecel(9.5, 60).toFixed(4)}/${d180.toFixed(4)}/${shoulderDragDecel(9.5, 220).toFixed(4)} m/s²`
     );
   });
 
@@ -523,6 +548,50 @@ describe('G · 护栏碰撞 lastSurfaceY 同步（V77 P1 修复）', () => {
     expect(maxYDiff).toBeLessThan(0.5);
     console.log(
       `R: guardrail fix airFrames=${airFrames} maxVy=${maxVy.toFixed(3)} m/s maxYDiff=${maxYDiff.toFixed(3)} m finalLat=${d.state.lateral.toFixed(2)}`
+    );
+  });
+});
+
+describe('H · 路肩高速救车窗口（V79 · 随速增益强化后仍可救回）', () => {
+  /**
+   * 背景：V79 把路肩滚动阻力改为随速增益（180km/h≈1.30×、dragDecelMs2 1.6→2.0），
+   * 高速冲上路肩代价更重（建议书 §2.1）。本测试验证：180km/h 走宽至 lat=+9.5（右路肩）
+   * 后**反打 steer=−0.35**（右转回中线，0.35s）→ 回正 → 3.5s，仍能救回（|finalLat|<8）
+   * 且不撞护栏（|lateral|≤railLimitAt(s)）。救车仍可行 = 强化惩罚不破坏可玩性。
+   */
+  it('180km/h 走宽 lat=+9.5 → 反打 −0.35 → 回正：|finalLat|<8 且不撞护栏', () => {
+    const d = new Drive();
+    d.teleportTo(STRAIGHT_S);
+    const f = getTrack().at(STRAIGHT_S);
+    const lat = 9.5; // 右路肩（+ = 路右侧，与 track API 同号）
+    d.state.x = f.center.x + f.right.x * lat;
+    d.state.z = f.center.z + f.right.z * lat;
+    d.state.heading = Math.atan2(f.tangent.x, f.tangent.z);
+    d.state.lateral = lat;
+    d.state.speed = 180 / MS_TO_KMH;
+    const input = makeInput();
+    let maxLat = 0;
+    let hitRail = false;
+    const step = (n: number): void => {
+      for (let i = 0; i < n; i++) {
+        d.step(DT, input);
+        const rail = railLimitAt(d.state.s, DRIVE_MODEL.railLimit);
+        maxLat = Math.max(maxLat, Math.abs(d.state.lateral));
+        if (Math.abs(d.state.lateral) > rail) hitRail = true;
+      }
+    };
+    // 反打 steer=−0.35 hold=0.35s（右转回中线）
+    input.steer = -0.35;
+    step(Math.round(HZ * 0.35));
+    // 回正 steer=0 跑 3.5s
+    input.steer = 0;
+    step(Math.round(HZ * 3.5));
+    expect(Number.isFinite(d.state.lateral)).toBe(true);
+    expect(hitRail).toBe(false);
+    expect(Math.abs(d.state.lateral)).toBeLessThan(8);
+    expect(maxLat).toBeLessThanOrEqual(railLimitAt(d.state.s, DRIVE_MODEL.railLimit) + 1e-6);
+    console.log(
+      `R: rescue finalLat=${d.state.lateral.toFixed(3)} |finalLat|=${Math.abs(d.state.lateral).toFixed(3)} maxLat=${maxLat.toFixed(3)} hitRail=${hitRail} finalSpeedKmh=${(d.state.speed * MS_TO_KMH).toFixed(1)}`
     );
   });
 });

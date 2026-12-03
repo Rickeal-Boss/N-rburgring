@@ -46,7 +46,8 @@ const NOISE_AMP: readonly (readonly [number, number])[] = [
 
 const TAU = Math.PI * 2;
 
-/** 列间平滑插值（smoothstep；x≤表头/≥表尾钳制，列间曲率连续） */
+/** 列间平滑插值（smoothstep；x≤表头/≥表尾钳制，列间曲率连续）。
+ *  ⚠ V79 起**只在列断点**被调用（terrainHeight 经 gridInterp 取列值），列处返回值 = 表值。 */
 function tableAt(table: readonly (readonly [number, number])[], x: number): number {
   if (x <= table[0][0]) return table[0][1];
   const last = table[table.length - 1];
@@ -60,6 +61,50 @@ function tableAt(table: readonly (readonly [number, number])[], x: number): numb
     }
   }
   return last[1];
+}
+
+/** 列断点**线性**插值（钳制；列间线性 = 地形网格渲染口径）。
+ *  用于 V79 南环山体横向形状（断点恰为地形网格列，线性即「函数=网格」）。 */
+function tableLin(table: readonly (readonly [number, number])[], x: number): number {
+  if (x <= table[0][0]) return table[0][1];
+  const last = table[table.length - 1];
+  if (x >= last[0]) return last[1];
+  for (let i = 1; i < table.length; i++) {
+    const a = table[i - 1];
+    const b = table[i];
+    if (x <= b[0]) {
+      const t = (x - a[0]) / (b[0] - a[0]);
+      return a[1] + (b[1] - a[1]) * t;
+    }
+  }
+  return last[1];
+}
+
+/**
+ * 地形网格横向列（全列，含负半侧）—— 与 `render/Landscape.COLUMNS` **逐位一致**。
+ * Landscape 网格**始终**在相邻列间**线性**渲染（列顶点由 terrainHeight 给出、列间直连）。
+ * V79「函数-网格同源」：terrainHeight 的每个随 lat 变化分量都在这些列间分段线性，
+ * 使纯函数值 = 已渲染网格（物件贴地误差→0），且列值不变 ⇒ 渲染画面零变化。
+ */
+const GRID_COLS: readonly number[] = [
+  -1400, -800, -420, -220, -120, -60, -24, -8, 8, 24, 60, 120, 220, 420, 800, 1400
+];
+
+/** 列间分段线性插值（= 网格渲染口径）：在相邻 GRID_COLS 列取 fn 值后线性插值。
+ *  列处返回 fn(列)（逐位 = 原始公式在列的值 ⇒ 网格顶点不变）。 */
+function gridInterp(lateral: number, fn: (col: number) => number): number {
+  if (lateral <= GRID_COLS[0]) return fn(GRID_COLS[0]);
+  const last = GRID_COLS[GRID_COLS.length - 1];
+  if (lateral >= last) return fn(last);
+  for (let i = 1; i < GRID_COLS.length; i++) {
+    if (lateral <= GRID_COLS[i]) {
+      const a = GRID_COLS[i - 1];
+      const b = GRID_COLS[i];
+      const t = (lateral - a) / (b - a);
+      return fn(a) + (fn(b) - fn(a)) * t;
+    }
+  }
+  return fn(last);
 }
 
 /**
@@ -94,6 +139,21 @@ const SUED_MOUNTAIN_SECTIONS: ReadonlyArray<readonly [number, number, number]> =
   [5800, 750, 20]
 ];
 
+/**
+ * V79 南环山体横向抬升形状（|x| → 相对峰值比例，列断点分段线性）。
+ * 断点 [60,0]→[120,0.156]→[220,0.741]→[420,0]（保留建议书给出的 0.156/0.741 形状，
+ * 仅把旧 sstep(60,300) 的「≥300 满幅延伸到 1400」改为 lat=420 衰减到 0）：
+ *   · 峰在 lat=220 列 = 0.741·amp（如 s=5800 amp20 → +14.8m，仍明显高于路面）；
+ *   · lat≥420 完全回到基线（无翻顶远带 → 黑天修复数值判据）；
+ *   · 断点恰为地形网格列 ⇒ 与 terrainHeight 的列间线性同源。
+ */
+const MTN_PROFILE_SUED: readonly (readonly [number, number])[] = [
+  [60, 0],
+  [120, 0.156],
+  [220, 0.741],
+  [420, 0]
+];
+
 /** 平滑阶跃：x 在 [edge0,edge1] 内 0→1，边缘外钳制 */
 function sstep(edge0: number, edge1: number, x: number): number {
   const t = Math.min(1, Math.max(0, (x - edge0) / (edge1 - edge0)));
@@ -103,13 +163,19 @@ function sstep(edge0: number, edge1: number, x: number): number {
 /**
  * V72 山体抬升量（世界 y，m）：s 窗内路外侧 |x|>30m 的正高程（0 = 无山体）。
  * 纯函数（无 three / 无 DOM），Node 可复算。与 terrainHeight 同层叠加。
+ *
+ * V79：南环横向抬升改为列断点分段线性且 lat=420 衰减到 0（远带归基线 → 黑天修复、
+ * 函数-网格同源）；**北环保持 sstep(60,300) 满幅**（建议书明确：只调南环表无效，
+ * 北环测试 `terrainHeight(13400,300)>20` 须保持 —— 北环满幅在 lat=420 仍为 1.0，
+ * 若改为衰减到 0，北环 420 列塌回基线、300 列网格插值跌到 ~12m < 20）。
  */
-function mountainRise(s: number, lateral: number): number {
+export function mountainRise(s: number, lateral: number): number {
   const ax = Math.abs(lateral);
   const gate = sstep(30, 60, ax);
   if (gate <= 0) return 0;
   // V73：按赛道模式选山体表（北环 4 段 / 南环 3 段，s 帧各自独立不重叠）
-  const sections = getCurrentMode() === 'suedschleife' ? SUED_MOUNTAIN_SECTIONS : MOUNTAIN_SECTIONS;
+  const south = getCurrentMode() === 'suedschleife';
+  const sections = south ? SUED_MOUNTAIN_SECTIONS : MOUNTAIN_SECTIONS;
   let rise = 0;
   for (let i = 0; i < sections.length; i++) {
     const sc = sections[i][0];
@@ -119,7 +185,8 @@ function mountainRise(s: number, lateral: number): number {
     if (d < hw) {
       const w = Math.cos((Math.PI / 2) * (d / hw));
       const w2 = w * w;
-      const riseAmp = amp * sstep(60, 300, ax);
+      // V79：南环用衰减形状（峰 0.741@220、lat=420 归 0）；北环沿用满幅 sstep(60,300)
+      const riseAmp = amp * (south ? tableLin(MTN_PROFILE_SUED, ax) : sstep(60, 300, ax));
       if (w2 * riseAmp > rise) rise = w2 * riseAmp;
     }
   }
@@ -130,26 +197,34 @@ function mountainRise(s: number, lateral: number): number {
  * 地形高程（世界 y）：弧长 s + 横向 lateral → 地形表面高度。
  * 与地形网格顶点**同源**（横向位置用水平右向，高程 = 中心高程 + bank 近场跟随 + 剖面 + 起伏）。
  * 纯函数（无 three / 无 DOM），Node 可复算。
+ *
+ * V79「函数-网格同源」：所有随 lat 变化的分量（bank / PROFILE / NOISE_AMP·bumps / hf /
+ * mountainRise）都在 GRID_COLS 列间**分段线性**（gridInterp）。原理：Landscape 网格始终在
+ * 列间线性渲染，列值 = 原始公式 ⇒ 网格顶点逐位不变（**渲染画面零变化**），纯函数值 = 已
+ * 渲染网格 ⇒ 物件贴地误差 → 0（原山体项 maxErr 4.458m / 岩石平均错位 0.505m）。
+ * ⚠ s 方向不动（网格环距 8m，s 向 sin 波周期 ≥300m，8m 内变化可忽略），只做 lat 向线性化。
  */
 export function terrainHeight(s: number, lateral: number): number {
   const track = getTrack();
   const f = track.at(s);
   const L = track.length;
-  const ax = Math.abs(lateral);
-  const bankFade = ax <= 24 ? 1 : Math.max(0, 1 - (ax - 24) / 36);
-  const bankY = f.right.y * lateral * bankFade;
-  const amp = tableAt(NOISE_AMP, ax) * sstep(24, 60, ax);
-  const phase = lateral < 0 ? 2.1 : 0;
   const n1 = Math.sin((s / L) * TAU * 7 + 1.7);
   const n2 = Math.sin((s / L) * TAU * 23 + 0.4);
-  const bumps =
-    amp * (n1 * Math.cos(lateral * 0.004 + phase) * 0.6 + n2 * Math.sin(lateral * 0.006 + phase) * 0.4);
-  const hfAmp = 0.6 * sstep(40, 80, ax);
-  const hf =
-    hfAmp * (Math.sin(s * 0.18 + lateral * 0.09 + 1.2) * 0.7 + Math.sin(s * 0.12 + lateral * 0.15 + 4.4) * 0.3);
-  // V72 山体高于道路段（|x|>30m 正高程，|x|≤24 恒 0 —— 不顶穿路肩/路面）
-  const mtn = mountainRise(s, lateral);
-  return f.center.y + bankY + tableAt(PROFILE, ax) + bumps + hf + mtn;
+  return gridInterp(lateral, (col) => {
+    const ax = Math.abs(col);
+    const bankFade = ax <= 24 ? 1 : Math.max(0, 1 - (ax - 24) / 36);
+    const bankY = f.right.y * col * bankFade;
+    const amp = tableAt(NOISE_AMP, ax) * sstep(24, 60, ax);
+    const phase = col < 0 ? 2.1 : 0;
+    const bumps =
+      amp * (n1 * Math.cos(col * 0.004 + phase) * 0.6 + n2 * Math.sin(col * 0.006 + phase) * 0.4);
+    const hfAmp = 0.6 * sstep(40, 80, ax);
+    const hf =
+      hfAmp * (Math.sin(s * 0.18 + col * 0.09 + 1.2) * 0.7 + Math.sin(s * 0.12 + col * 0.15 + 4.4) * 0.3);
+    // V72 山体高于道路段（|x|>30m 正高程，|x|≤24 恒 0 —— 不顶穿路肩/路面）
+    const mtn = mountainRise(s, col);
+    return f.center.y + bankY + tableAt(PROFILE, ax) + bumps + hf + mtn;
+  });
 }
 
 /**

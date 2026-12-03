@@ -86,12 +86,28 @@ export function createGlbCarAdapter(url: string, opts?: { scale?: number }): Car
         disposeObject(placeholder);
         const m = gltf.scene;
         m.scale.setScalar(opts?.scale ?? GLB_SCALE);
+        // V79 · 车窗贴膜：真机审查「车窗内裸露座椅骨架观感粗糙」。只对可辨识玻璃
+        // 材质（name 匹配 /glass|window|glass-dark|rear-glass/i）克隆并加透明贴膜
+        // （transparent=true、opacity≥0.80，参考现有 glass-dark 0.80 做法）——**不改**
+        // 车漆/金属/其它材质。若 GLB 无匹配玻璃材质名则跳过（留待真机复核），不盲改所有材质。
+        // ⚠ 物理零影响（车只是视觉）；克隆共享贴图引用（不重复上传），dispose 统一释放。
+        const tintGlass = (mat: THREE.Material): THREE.Material => {
+          const nm = (mat as { name?: string }).name ?? '';
+          if (!/glass|window|glass-dark|rear-glass/i.test(nm)) return mat;
+          const c = mat.clone();
+          c.transparent = true;
+          c.opacity = Math.max(c.opacity, 0.8);
+          return c;
+        };
         m.traverse((o) => {
           const mesh = o as THREE.Mesh;
           if (mesh.isMesh) {
             mesh.castShadow = true;
             mesh.receiveShadow = true;
             mesh.frustumCulled = true;
+            // 贴膜：数组材质逐槽替换，单材质直接替换
+            if (Array.isArray(mesh.material)) mesh.material = mesh.material.map(tintGlass);
+            else mesh.material = tintGlass(mesh.material);
           }
         });
         body.add(m);

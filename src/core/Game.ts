@@ -201,8 +201,12 @@ export class Game {
   /** V53：`#car=v800w|r7` 选择用户重绘的 GLB 整车（更细腻纹理）；缺省 V800 程序化分件 */
   private readonly carHash = /[#&]car=([a-zA-Z0-9_-]+)/.exec(window.location.hash)?.[1];
   /** V71：当前车是否用 GLB 高精模型（V74 泛化到三车：v800w/r7/ding ⇒ GLB，v800 ⇒ 程序化）。
-   *  selectCar / toggleCarModel 同步；KeyM 与暂停「切换车辆模型」翻转（仅 `#car=v800w` 强制锁死）。 */
-  private useGlb = this.carHash === 'v800w';
+   *  selectCar / toggleCarModel 同步；KeyM 与暂停「切换车辆模型」翻转（仅 `#car=v800w` 强制锁死）。
+   *  V79 修复：原 `this.carHash === 'v800w'` 只对 `#car=v800w` 恒真，`#car=r7|ding` 走 GLB 但
+   *  用 Glb 标志未同步 ⇒ useGlb=false 但 buildCarAdapter 建了 GLB（状态标志 bug，真机审查实锤）。
+   *  改走 `Game.usesGlb(carId, carHash)`（与 buildCarAdapter 的 GLB 分支同源；carId(133)/carHash(202)
+   *  先于本字段(205)初始化，次序安全）。 */
+  private useGlb = Game.usesGlb(this.carId, this.carHash);
 
   private readonly onResize = (): void => this.resize();
   private readonly onOrientation = (): void => {
