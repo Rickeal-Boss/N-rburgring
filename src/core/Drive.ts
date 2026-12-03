@@ -978,6 +978,10 @@ export class Drive {
       st.x = f.center.x + f.right.x * lat;
       st.z = f.center.z + f.right.z * lat;
       st.y = surfaceHeight(s, lat);
+      // V77 P1 修复：护栏推回后同步表面基准（lastSurfaceY），否则下一帧 step7 的
+      // vGround=(surfaceY−lastSurfaceY)/dt 把横向位置跳变造成的 ~0.18m 表面高差放大成
+      // ~21.6m/s 虚假垂直速度 → 车被弹飞十余米（审查报告§四）。
+      this.lastSurfaceY = st.y;
       st.lateral = lat;
       st.slip *= 0.5;
       if (this.impactCooldown <= 0 && av > 1.2) {

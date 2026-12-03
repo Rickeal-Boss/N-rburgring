@@ -25,6 +25,7 @@ import {
 import { autopilotInput } from '../src/core/AutoPilot';
 import { railLimitAt } from '../src/track/guardrail';
 import { getTrack } from '../src/track/nordschleife';
+import { surfaceHeight } from '../src/track/surface';
 import { BRAKE, MS_TO_KMH, SHOULDER, TIRE } from '../src/config/physics';
 
 const HZ = 120;
@@ -478,5 +479,50 @@ describe('D · ABS 调制频率（V75.1 回归）', () => {
     const N = 10000;
     for (let i = 0; i < N; i++) if (absModulation(i / N, 0.82, 0.18) === 1) ones++;
     expect(ones / N).toBeCloseTo(0.82, 2);
+  });
+});
+
+describe('G · 护栏碰撞 lastSurfaceY 同步（V77 P1 修复）', () => {
+  /**
+   * 根因（V76 审查§四实锤）：护栏碰撞分支 `st.y = surfaceHeight(s, lat)`（重定位到
+   * railLimit 处表面）后**未同步** `this.lastSurfaceY`。下一帧 step7 表面逻辑
+   * `vGround = (surfaceY − lastSurfaceY) / dt` 把「横向位置跳变造成的 ~0.18m 表面高差」
+   * 除以 1/120s 放大成 ~21.6m/s 虚假垂直速度 → `vy = max(vy, vGround)` 注入 → 车被
+   * 弹飞十余米（airborne 190/240 帧）。
+   * V77 修复：该分支内 `this.lastSurfaceY = st.y;`（同步表面基准，杜绝 vGround 尖峰）。
+   *
+   * 回归断言：车以世界坐标瞬移到护栏外 lat=12.5m / 90km/h（s=17200），滑行 240 物理步，
+   * 撞护栏后 2s 内 |y − surfaceHeight(s, lat)| < 0.5m 且 airborne 帧数 = 0、峰值 |vy| < 1m/s。
+   */
+  it('护栏外 12.5m 撞击：2s 内贴地、airborne=0、峰值|vy|<1m/s', () => {
+    const d = new Drive();
+    d.teleportTo(STRAIGHT_S);
+    const f = getTrack().at(STRAIGHT_S);
+    // 世界坐标沿 track.right 真实偏移（审查§五口径：直接写 state.lateral 会被 closestS 复位）
+    d.state.x = f.center.x + f.right.x * 12.5;
+    d.state.z = f.center.z + f.right.z * 12.5;
+    d.state.heading = Math.atan2(f.tangent.x, f.tangent.z);
+    d.state.lateral = 12.5;
+    d.state.speed = 90 / MS_TO_KMH; // 90 km/h
+    const input = makeInput();
+    let airFrames = 0;
+    let maxVy = 0;
+    let maxYDiff = 0;
+    for (let i = 0; i < HZ * 2; i++) {
+      d.step(DT, input);
+      if (airOf(d)) airFrames++;
+      maxVy = Math.max(maxVy, Math.abs(vyOf(d)));
+      // 用当前实际 lateral 处的表面（审查口径：撞护栏后 2s 内贴地）
+      const surf = surfaceHeight(d.state.s, d.state.lateral);
+      maxYDiff = Math.max(maxYDiff, Math.abs(d.state.y - surf));
+      expect(Number.isFinite(d.state.y)).toBe(true);
+      expect(Number.isFinite(d.state.speed)).toBe(true);
+    }
+    expect(airFrames).toBe(0);
+    expect(maxVy).toBeLessThan(1);
+    expect(maxYDiff).toBeLessThan(0.5);
+    console.log(
+      `R: guardrail fix airFrames=${airFrames} maxVy=${maxVy.toFixed(3)} m/s maxYDiff=${maxYDiff.toFixed(3)} m finalLat=${d.state.lateral.toFixed(2)}`
+    );
   });
 });

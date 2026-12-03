@@ -131,6 +131,9 @@ export function roadTexture(anisotropy: number): THREE.CanvasTexture {
  *
  * 横向（u）语义：0 = 靠路面侧（干净细土）→ 0.35 中部粗砂砾 → 1 = 靠护栏侧（草土混生）。
  * 真实纽北路肩就是这种过渡；用多条横向色带 + 噪声叠加，禁止硬边。
+ * V78（用户指令「路肩三段色带/水冲沟」）：三段色带对比增强（密实土提亮、草地压暗偏绿）、
+ * 水冲沟条痕 9→12 且暗沟加深（alpha 上限 0.15→0.22）⇒ 三带与冲沟更可辨，法线同源梯度更大。
+ * 零几何改动 / 零 DC。
  */
 export function shoulderTexture(anisotropy: number): THREE.CanvasTexture {
   const W = 512;
@@ -139,27 +142,31 @@ export function shoulderTexture(anisotropy: number): THREE.CanvasTexture {
 
   // ── 横向三段色带（0=路面侧干净细土 → 1=护栏侧草土混生），平滑渐变无硬边 ──
   // 基色对齐既有材质色 0x8d7c64（141,124,100），全带在 ±12 内浮动，无明显偏色。
+  // V78 · 增强三段色带（密实土/松砂/草地过渡）：路面侧密实土再略提亮（干、低饱和）、
+  // 护栏侧草土再略压暗偏绿，段间对比增强 ⇒ 三带更可辨，法线同源梯度更大。
   const grad = ctx.createLinearGradient(0, 0, W, 0);
-  grad.addColorStop(0.0, 'rgb(156,143,119)'); // 靠路面：干净细土（略亮、低饱和）
-  grad.addColorStop(0.18, 'rgb(151,137,113)');
-  grad.addColorStop(0.34, 'rgb(141,124,100)'); // 中部：粗砂砾（= 0x8d7c64 基准）
-  grad.addColorStop(0.52, 'rgb(136,122,99)');
-  grad.addColorStop(0.68, 'rgb(127,121,93)');
-  grad.addColorStop(0.84, 'rgb(117,116,87)'); // 靠护栏：草土混生（偏黄绿）
-  grad.addColorStop(1.0, 'rgb(111,112,84)');
+  grad.addColorStop(0.0, 'rgb(160,147,121)'); // 靠路面：密实细土（略亮、低饱和）
+  grad.addColorStop(0.18, 'rgb(153,139,114)');
+  grad.addColorStop(0.34, 'rgb(140,123,99)'); // 中部：松砂砾（= 0x8d7c64 基准）
+  grad.addColorStop(0.52, 'rgb(133,119,95)');
+  grad.addColorStop(0.68, 'rgb(121,116,87)');
+  grad.addColorStop(0.84, 'rgb(109,109,81)'); // 靠护栏：草土混生（偏黄绿）
+  grad.addColorStop(1.0, 'rgb(101,104,76)');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, W, H);
 
   const rng = makeLcg(0x5b0d1e);
 
   // ── 纵向（v）低频条痕：2~4m 尺度的水冲沟 / 轮胎压痕（沿 v 细长暗纹）──
-  // 全高填充 + 横向 soft 渐变 ⇒ v 方向天然无缝（不依赖 y 卷绕）。
-  for (let i = 0; i < 9; i++) {
+  // V78 · 增强水冲沟凹痕：条痕数 9→12、暗沟 alpha 上限 0.15→0.22、略加宽 ⇒
+  // 法线同源 Sobel 在沟槽处梯度更大、读作更深的冲沟。全高填充 + 横向 soft 渐变
+  // ⇒ v 方向天然无缝（不依赖 y 卷绕）。
+  for (let i = 0; i < 12; i++) {
     const cx = 8 + rng() * (W - 16);
-    const halfW = 4 + rng() * 13;
+    const halfW = 5 + rng() * 15;
     const dark = i % 3 !== 0; // 约 1/3 为浅色干痕，其余为深色冲沟
-    const a = (dark ? 0.06 + rng() * 0.09 : 0.05 + rng() * 0.06).toFixed(3);
-    const col = dark ? `rgba(74,64,50,${a})` : `rgba(196,186,164,${a})`;
+    const a = (dark ? 0.10 + rng() * 0.12 : 0.06 + rng() * 0.07).toFixed(3);
+    const col = dark ? `rgba(66,56,44,${a})` : `rgba(200,190,168,${a})`;
     const g2 = ctx.createLinearGradient(cx - halfW, 0, cx + halfW, 0);
     g2.addColorStop(0, 'rgba(0,0,0,0)');
     g2.addColorStop(0.5, col);
@@ -168,12 +175,12 @@ export function shoulderTexture(anisotropy: number): THREE.CanvasTexture {
     ctx.fillRect(cx - halfW, 0, halfW * 2, H);
   }
   // 沿 v 的断续短沟（局部加深，读作水冲细节；长度 40~150px ≈ 0.3~1.2m）
-  for (let i = 0; i < 16; i++) {
+  for (let i = 0; i < 20; i++) {
     const x = 6 + rng() * (W - 12);
     const y = rng() * H;
     const len = 40 + rng() * 110;
-    const lw = 1 + rng() * 2.2;
-    ctx.strokeStyle = `rgba(70,60,46,${(0.05 + rng() * 0.07).toFixed(3)})`;
+    const lw = 1 + rng() * 2.4;
+    ctx.strokeStyle = `rgba(66,56,44,${(0.08 + rng() * 0.09).toFixed(3)})`;
     ctx.lineWidth = lw;
     ctx.beginPath();
     ctx.moveTo(x, y);
@@ -227,6 +234,9 @@ export function shoulderTexture(anisotropy: number): THREE.CanvasTexture {
  * 内容：① 竖向（横跨梁高）2~3 道平滑明暗 = 波纹板压筋（中间亮、上下暗）；
  *       ② 沿弧长低频斑驳 = 氧化/划痕/螺栓孔（4m 循环无缝）；
  *       ③ 下缘（u≈0）泥土/草汁污染带（真实护栏下缘总是脏的）。
+ * V78 · 增强压筋与螺栓孔凹凸细节（用户指令「栏杆细节化」继续细化）：压筋谷再压暗、
+ *       脊再提亮、螺栓孔芯压暗 + 孔缘高光提亮 ⇒ 法线（同源 Sobel）在这些特征处梯度更大，
+ *       读作更凸的波纹板与更深的螺栓孔。零新增 mesh / 材质 / DC。
  * 零新增 mesh / 材质 / DC（梁仍是 4 条 strip 合并的 1 个 mesh）。
  */
 export function armcoTexture(anisotropy: number): THREE.CanvasTexture {
@@ -235,14 +245,16 @@ export function armcoTexture(anisotropy: number): THREE.CanvasTexture {
   const [canvas, ctx] = makeCanvas(W, H);
 
   // ── ① 波纹板压筋：横向（u）平滑明暗，中间亮、上下暗（2 道亮带）──
+  // V78 · 增强压筋凹凸细节：谷（u≈0/1）再压暗一档、脊（u≈0.32/0.68）再提亮一档 ⇒
+  // 法线（Sobel 从本画布灰度取高度）在压筋棱线处梯度更大、读作更凸的波纹板。
   const g = ctx.createLinearGradient(0, 0, W, 0);
-  g.addColorStop(0.0, '#5c6168'); // 下缘最暗
+  g.addColorStop(0.0, '#54585e'); // 下缘最暗（压筋谷）
   g.addColorStop(0.14, '#7c828a');
-  g.addColorStop(0.32, '#9ba1a9'); // 第一道压筋亮脊
+  g.addColorStop(0.32, '#a7aeb7'); // 第一道压筋亮脊
   g.addColorStop(0.5, '#8a8f96'); // 基准 0x8a8f96
-  g.addColorStop(0.68, '#a3a9b1'); // 第二道压筋亮脊
+  g.addColorStop(0.68, '#b0b6be'); // 第二道压筋亮脊
   g.addColorStop(0.86, '#797f87');
-  g.addColorStop(1.0, '#5f646b'); // 上缘暗
+  g.addColorStop(1.0, '#565b62'); // 上缘最暗（压筋谷）
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, W, H);
 
@@ -275,15 +287,16 @@ export function armcoTexture(anisotropy: number): THREE.CanvasTexture {
     ctx.stroke();
   }
   // 螺栓孔：每 2m 一个（4m 循环 ⇒ v=0.25 / 0.75），梁高中央
+  // V78 · 增强螺栓孔凹凸细节：孔芯再压暗（法线凹点更深）、孔缘高光提亮（金属压印凸缘）
   for (const hy of [H * 0.25, H * 0.75]) {
-    ctx.fillStyle = 'rgba(48,50,54,0.62)';
+    ctx.fillStyle = 'rgba(38,40,44,0.74)';
     ctx.beginPath();
-    ctx.ellipse(W * 0.5, hy, 2.6, 3.4, 0, 0, Math.PI * 2);
+    ctx.ellipse(W * 0.5, hy, 2.8, 3.6, 0, 0, Math.PI * 2);
     ctx.fill();
-    ctx.strokeStyle = 'rgba(178,183,190,0.34)';
-    ctx.lineWidth = 0.9;
+    ctx.strokeStyle = 'rgba(196,202,210,0.5)';
+    ctx.lineWidth = 1.0;
     ctx.beginPath();
-    ctx.ellipse(W * 0.5, hy, 3.6, 4.5, 0, 0, Math.PI * 2);
+    ctx.ellipse(W * 0.5, hy, 3.9, 4.8, 0, 0, Math.PI * 2);
     ctx.stroke();
   }
 
@@ -404,9 +417,9 @@ export function karussellConcreteTexture(anisotropy: number): THREE.CanvasTextur
 /** 四张贴图的法线强度（= Track.ts 的 normalScale，两处必须一致） */
 export const NORMAL_STRENGTH = {
   road: 0.4,
-  kerb: 0.55,
-  shoulder: 0.6,
-  armco: 0.45
+  kerb: 0.65,
+  shoulder: 0.7,
+  armco: 0.6
 } as const;
 
 /**

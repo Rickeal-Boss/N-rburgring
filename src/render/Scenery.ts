@@ -411,6 +411,80 @@ function paintGeo(geo: THREE.BufferGeometry, r: number, g: number, b: number): T
   return geo;
 }
 
+/**
+ * V78 · 确定性 3D 位置哈希（[0,1)）。
+ * IcosahedronGeometry 是**非索引**（同一角点有 3 份重复顶点），位移必须以「位置」为
+ * 输入而非顶点序号 ⇒ 同一角点的 3 份重复顶点得到相同位移，**不裂开**。
+ */
+function hash3(x: number, y: number, z: number): number {
+  const s = Math.sin(x * 127.1 + y * 311.7 + z * 74.7) * 43758.5453;
+  return s - Math.floor(s);
+}
+
+/**
+ * V78 · 程序化「叶团」形变：把球状多面体顶点沿径向做确定性位移（位置哈希 + 双八度），
+ * 并把法线重置为归一化位置 ⇒ **光滑着色**。
+ *
+ * 动机（项 1 · 阔叶树冠平滑）：`IcosahedronGeometry(1.4,1)`（detail=1，80 face）虽是
+ * `normalizeNormals()` 的**光滑**二十面体，但其**轮廓**是完美的正多边形 —— 近距读作
+ * 「几何球」而非树叶。顶点位移破坏规则性（轮廓变不规则叶团），再叠侧瓣 ⇒ 读作叶簇。
+ *
+ * ⚠ 关键：`PolyhedronGeometry` detail=0 走 `computeVertexNormals()`（**平面**法线），
+ *   detail≥1 走 `normalizeNormals()`（**光滑**法线）。此处统一重写法线 = normalize(位移后
+ *   位置)，保证**所有瓣**都是光滑着色（否则 detail-0 侧瓣会读作硬棱多面体）。
+ *   位移幅 `amp` 是半径的百分比（0.2 = ±10%）。
+ */
+function clumpBlob(geo: THREE.BufferGeometry, amp: number, seed: number): THREE.BufferGeometry {
+  const pos = geo.getAttribute('position') as THREE.BufferAttribute;
+  const nor = geo.getAttribute('normal') as THREE.BufferAttribute;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    const len = Math.sqrt(x * x + y * y + z * z) || 1;
+    const nx = x / len;
+    const ny = y / len;
+    const nz = z / len;
+    // 双八度位置哈希（同位置重复顶点同值 ⇒ 无缝；确定性 ⇒ 逐帧可复现）
+    const h1 = hash3(nx * 1.7 + seed, ny * 1.7 + seed, nz * 1.7 + seed);
+    const h2 = hash3(nx * 4.3 - seed, ny * 4.3 - seed, nz * 4.3 - seed);
+    const d = (h1 - 0.5) * 0.7 + (h2 - 0.5) * 0.3; // 加权 [-0.5, 0.5]
+    const r2 = len * (1 + d * amp);
+    pos.setXYZ(i, nx * r2, ny * r2, nz * r2);
+    nor.setXYZ(i, nx, ny, nz); // 光滑（归一化位置方向）
+  }
+  pos.needsUpdate = true;
+  nor.needsUpdate = true;
+  return geo;
+}
+
+/**
+ * V78 · 阔叶树冠几何：主叶团（Icosa(1.3,1)）+ 2× 侧瓣（Icosa(0.5/0.55,0)），
+ * 全部顶点位移 + 光滑法线，mergeSafe 合并后压扁 y×0.75、抬到干顶之上。
+ *
+ * tri/冠 = 80（主团）+ 20×2（侧瓣）= **120**（原 Icosa(1.4,1) = 80 ⇒ +40/冠）。
+ * 930 棵阔叶 ⇒ +37,200 tri（V76 基线 671,052 → 708,252，≤ 711k 预算门）。
+ * 单 InstancedMesh 单材质 ⇒ DC 不增（55 维持）。合并前所有瓣都是 IcosahedronGeometry
+ * （position/normal/uv 齐全、全非索引）⇒ mergeSafe 属性集一致。
+ */
+function makeBroadleafCanopy(): THREE.BufferGeometry {
+  // 主叶团：略缩小半径（1.3）留出侧瓣空间，位移 ±13% ⇒ 轮廓不规则叶团
+  const base = new THREE.IcosahedronGeometry(1.3, 1);
+  clumpBlob(base, 0.26, 3.1);
+  // 侧瓣 1：+x 上侧探出，打破 +x 轮廓
+  const lobe1 = new THREE.IcosahedronGeometry(0.5, 0);
+  clumpBlob(lobe1, 0.18, 7.7);
+  lobe1.translate(1.0, 0.24, 0.34);
+  // 侧瓣 2：−x/−z 下侧探出，打破 −x/−z 轮廓
+  const lobe2 = new THREE.IcosahedronGeometry(0.55, 0);
+  clumpBlob(lobe2, 0.18, 11.3);
+  lobe2.translate(-0.68, -0.16, -0.85);
+  const g = mergeSafe([base, lobe1, lobe2]);
+  g.scale(1, 0.75, 1);
+  g.translate(0, 1.8 + 1.3 * 0.75, 0); // 干顶 1.8 + 冠半高 0.975
+  return g;
+}
+
 export class Scenery {
   private readonly group = new THREE.Group();
   private readonly geometries: THREE.BufferGeometry[] = [];
@@ -423,10 +497,11 @@ export class Scenery {
     const track = getTrack();
     const L = track.length;
 
-    /* ── 树：冷杉（两锥）+ 阔叶（压扁二十面体），62/38 混植 ──────────────
+    /* ── 树：冷杉（两锥）+ 阔叶（程序化叶团），62/38 混植 ──────────────
      * D2：每侧 **16m** 一棵（原先 24m）、左右交错 8m；确定性 LCG 抖动位置/缩放/朝向。
      * 总数 = floor(L/16)*2 ≈ 2600，按 ~62% 冷杉 / 38% 阔叶 随机分配（同种子可复现）。
-     * 冷杉单实例 12（干）+ 28（冠）= 40 tri；阔叶 12（短干）+ 80（Icosa(1.4,1)）= 92 tri。
+     * 冷杉单实例 12（干）+ 28（冠）= 40 tri；阔叶 12（短干）+ 120（叶团：主团80+2侧瓣40）
+     *   = 132 tri。
      * 4 个 InstancedMesh（干/冠 × 2 种，2 DC 新增），全部 castShadow=false。 */
     const rnd = makeLcg(80820832);
     const TREE_SPACING = 16;
@@ -451,12 +526,11 @@ export class Scenery {
     coneB.translate(0, 5.2, 0);
     const canopyGeo = mergeSafe([coneA, coneB]);
 
-    // 阔叶：短干 + 压扁树冠（y×0.75，冠底坐 1.8m 干顶）
+    // 阔叶：短干 + 程序化叶团树冠（主团 + 2 侧瓣，顶点位移 + 光滑法线 ⇒ 不规则叶簇，
+    // 消除正二十面体「几何球」棱面感；120 tri/冠，单 InstancedMesh 单材质，DC 不增）
     const blTrunkGeo = new THREE.CylinderGeometry(0.16, 0.22, 1.8, 6, 1, true);
     blTrunkGeo.translate(0, 0.9, 0);
-    const blCanopyGeo = new THREE.IcosahedronGeometry(1.4, 1);
-    blCanopyGeo.scale(1, 0.75, 1);
-    blCanopyGeo.translate(0, 1.8 + 1.4 * 0.75, 0); // 干顶 1.8 + 冠半高 1.05
+    const blCanopyGeo = makeBroadleafCanopy();
     this.geometries.push(trunkGeo, canopyGeo, blTrunkGeo, blCanopyGeo);
 
     const trunkMat = new THREE.MeshStandardMaterial({ color: 0x4a3a2c, roughness: 0.95 });

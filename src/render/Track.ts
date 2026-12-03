@@ -485,6 +485,8 @@ function bakeRoadMarkings(tex: THREE.CanvasTexture): void {
  * V75（用户指令「路缘石尺度与接缝」）：128² → **256²**（256px/2m = 128px/m，与护栏/路肩
  * 同 px/m 口径）；红白交界处与块边界（v=0/1 卷绕缝）画 1.5~2px 深灰缝（读作石缝）；
  * 另加**边角崩缺**（每块 2~4 处小缺口露灰石底），密度低于掉漆斑，不过花。
+ * V78（用户指令「路缘石 2m 分段缝」）：块边界（2m 一节）深灰缝 alpha 0.4→0.58、
+ * 半宽 1.5→2.4px ⇒ 2m 分段缝更清晰，法线同源 Sobel 读作更深的石缝。零几何改动。
  */
 function kerbTexture(): THREE.CanvasTexture {
   const size = 256;
@@ -501,12 +503,15 @@ function kerbTexture(): THREE.CanvasTexture {
   }
 
   // 石缝：红白交界（v=0.5）+ 块边界（v=0/1 卷绕缝，画在上下两缘各半宽）
-  ctx.fillStyle = 'rgba(38,30,26,0.4)';
+  // V78 · 增强 2m 分段缝（用户指令「路缘石 2m 分段缝」）：块边界（v=0/1，即每 2m 一节）
+  // 加深加宽（alpha 0.4→0.58、半宽 1.5→2.4px ⇒ 缝总宽 3→4.8px）⇒ 法线（同源 Sobel）
+  // 读作更深的石缝；红白交界同步略加深（1m 漆色分界，同源一致）。
+  ctx.fillStyle = 'rgba(38,30,26,0.58)';
   ctx.fillRect(0, size / 2 - 1.5, size, 3);
-  ctx.fillRect(0, 0, size, 1.5);
-  ctx.fillRect(0, size - 1.5, size, 1.5);
+  ctx.fillRect(0, 0, size, 2.4);
+  ctx.fillRect(0, size - 2.4, size, 2.4);
   // 缝旁浅色磨损高光（读作石缘磕碰露白）
-  ctx.fillStyle = 'rgba(226,220,210,0.20)';
+  ctx.fillStyle = 'rgba(226,220,210,0.24)';
   ctx.fillRect(0, size / 2 + 2, size, 1.2);
 
   // V3 红白交界掉漆斑：交界带（v≈0.5）颜料剥落露出灰石 —— 集中在交界，另少量随机散布。

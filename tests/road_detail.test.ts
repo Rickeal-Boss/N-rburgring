@@ -250,11 +250,11 @@ describe('V76 程序化法线贴图（任务 D · albedo 灰度 → Sobel → No
     expect(roadTexSrc).toMatch(/normalTextureFromCanvas[\s\S]{0,400}NoColorSpace/);
   });
 
-  it('NORMAL_STRENGTH 四档 = Track 的 normalScale（0.40/0.55/0.60/0.45）', () => {
+  it('NORMAL_STRENGTH 四档 = Track 的 normalScale（V78：0.40/0.65/0.70/0.60）', () => {
     expect(roadTexSrc).toMatch(/road: 0\.4,/);
-    expect(roadTexSrc).toMatch(/kerb: 0\.55,/);
-    expect(roadTexSrc).toMatch(/shoulder: 0\.6,/);
-    expect(roadTexSrc).toMatch(/armco: 0\.45/);
+    expect(roadTexSrc).toMatch(/kerb: 0\.65,/);
+    expect(roadTexSrc).toMatch(/shoulder: 0\.7,/);
+    expect(roadTexSrc).toMatch(/armco: 0\.6/);
   });
 
   it('高度源 = albedo 画布灰度（同源，不另造噪声）', () => {
