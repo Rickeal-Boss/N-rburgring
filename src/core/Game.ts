@@ -346,7 +346,11 @@ export class Game {
   }
 
   private buildCarAdapter(carId: VehicleId, carHash?: string): CarLike {
-    if (carHash === 'v800w') return createGlbCarAdapter(Game.glbAssetUrl('V800NEWbai_4k.glb'));
+    // P2-2 边界同源：与 usesGlb（343-345）逐位一致 —— `#car=v800w` 只对 v800 生效，
+    // 其它 carId 组合走各自分支（r7/ding 恒 GLB；v800 缺省程序化）。原 `carHash==='v800w'`
+    // 不带 carId 判据：`#car=v800w&...` 配非 v800 档位会错建 GLB 而 usesGlb 判 false。
+    if (carHash === 'v800w' && carId === 'v800')
+      return createGlbCarAdapter(Game.glbAssetUrl('V800NEWbai_4k.glb'));
     if (carId === 'r7') return createGlbCarAdapter(Game.glbAssetUrl('R7newpurple_4k.glb'));
     if (carId === 'ding') return createGlbCarAdapter(Game.glbAssetUrl('鼎new_4k.glb'));
     // v800：程序化分件（resolveAssemblyPaintId 只接受 v800/r7，此处 carId 已收窄为 'v800'）

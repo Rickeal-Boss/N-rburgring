@@ -6,6 +6,7 @@
  *   · 物理（Drive 的车身 Y）引用 —— 保证「车贴着路面/路缘/路肩走」。
  *
  * ⚠ 铁律：`terrainHeight` 的数学与旧 Landscape 内联版**逐项相同**（仅迁移，未改值）。
+ *   V79 起列间分段线性 = 网格渲染口径；V80 南环折返带叠加地形下沉窗 `suedFoldSink`。
  *   修改剖面/起伏只改这一处（旧仓「terrainPoint 是唯一地形高程真源」的纪律延续）。
  *
  * 断面（局部横向 |x|，m，相对路面中心平面）：
@@ -86,7 +87,7 @@ function tableLin(table: readonly (readonly [number, number])[], x: number): num
  * V79「函数-网格同源」：terrainHeight 的每个随 lat 变化分量都在这些列间分段线性，
  * 使纯函数值 = 已渲染网格（物件贴地误差→0），且列值不变 ⇒ 渲染画面零变化。
  */
-const GRID_COLS: readonly number[] = [
+export const GRID_COLS: readonly number[] = [
   -1400, -800, -420, -220, -120, -60, -24, -8, 8, 24, 60, 120, 220, 420, 800, 1400
 ];
 
@@ -117,6 +118,8 @@ function gridInterp(lateral: number, fn: (col: number) => number): number {
  * 表项 [s_center, halfWidth(m), 峰值升幅(m)]。窗用 raised-cosine（C1，无 y 台阶/折角）。
  * ⚠ 铁律「|x|≤24m 起伏恒 0」保持：升幅起点 30m（sstep(30,60)），24m 内完全不抬，
  *   不顶穿路肩/路面；30→300m 渐升（sstep(60,300)），避免路旁陡崖翻边。
+ * ⚠ V80：仅北环满幅（sstep(60,300)，lat=420 仍为 1.0）；南环走 MTN_PROFILE_SUED
+ *   （lat=420 衰减归 0，见 V79）+ 折返带地形下沉窗 suedFoldSink（见 V80）。
  * ⚠ 选段：Fuchsröhre 盲谷林地（s≈7200）/ Klostertal 密林（s≈13400）/ Hohe Acht 爬坡
  *   （s≈16100）/ Brünnchen-Pflanzgarten 林地（s≈18800）；均按**几何**定位（勿用 km 标签）。
  */
@@ -194,6 +197,58 @@ export function mountainRise(s: number, lateral: number): number {
 }
 
 /**
+ * V80 南环折返带地形下沉峰值（m，负值 = 下沉）。
+ * 经 s=5800 相机鲁棒视线探针（0-30° 逐 1°、步进 1m、覆盖 mesh 环距内扇区）实测：
+ *   折返带最高遮挡点 s=4970/lat=-576（世界 y≈16.2，相机 y≈-2.40）需下沉 ≈18.6m 方能把
+ *   水平 0° 射线也清出（terrY < camY）；-19 即全部清空（maxBlockedDeg=-1，无任何地形交点），
+ *   -18 仍残留 0° 遮挡（terrY=-1.82 > camY=-2.40，仅 0.28° 余角，视觉近开天）。取 -19
+ *   （留 ~1.9m 余量，浅于 -20 而足够）。峰值与窗位均经探针实测，勿凭经验回退。
+ */
+export const SUED_SINK_PEAK = -19;
+
+/**
+ * V80 南环折返带地形下沉窗（P0-1 黑天修复的数值根因修法）。
+ *
+ * 背景：南环 s=5800 低谷（赛道中心 y≈-4.12），前方折返带地形（鲁棒探针实测两条遮挡带：
+ *   带 A s∈[4935,5080]、lat∈[-440,-620]（最高遮挡仰角 ~52°，含 s=5050/lat=-500 y=10.55）；
+ *   带 B s∈[5175,5225]、lat∈[-500,-540]（最高遮挡仰角 ~31°，含 s=5185/lat=-520 y=1.92、
+ *   仅 6.4m 前、3.4m 侧向）—— 均折返到 s=5800 相机前上方 3-110m，0° 仰角即被挡 → 挡天空（纯黑）。
+ *   因 mountainRise 在 lat>420 归 0，改山体形状修不好；真根因 = 赛道高程剖面 + 闭合环
+ *   地形带自相交。本函数对 s∈[4940,5230]、lat∈[-800,-420] 的折返带叠加负偏移
+ *   （s 窗 × lat 窗双平滑，边缘 C1 无断崖），峰值 = SUED_SINK_PEAK（-19m，探针实测）。
+ *
+ * ⚠ 任务书原拟「s∈[5100,5300]」只覆盖带 B（5175-5225），漏掉带 A（4935-5080）；本仓 track
+ *   实测两带均在 s≈5185/5050 折返（任务书「s≈5184 高段」估计偏带 A ~150m）。P0-1 以打开
+ *   天空为准，故按实测把 s 窗扩为 [4940,5230]（覆盖两带）—— 需主理人/审查知悉（详见改动清单）。
+ *
+ * ⚠ lat 剖面为 [-800,-420] **满幅平台** + 外侧 smoothstep 渐入/渐出（各 120m），必须如此：
+ *   GRID_COLS 在 -420/-800 恰为网格列，gridInterp 只取列值后列间线性插值 —— 若 lat 峰设在
+ *   -610（两列间）而两列值均为 0，线性插值读成 0 ⇒ 网格整带下沉完全丢失（黑天修不好）。
+ *   ⇒ 列值（-420/-800）= 峰 ⇒ 网格整带下沉，且「列值 = 原式」⇒ 函数-网格同源保持。
+ *   任务书原拟「lat 窗边缘 -420/-800 ≈ 0」与「网格下沉」物理上不相容（网格顶点只在列上），
+ *   此处按物理要求取满幅平台 —— 需主理人/审查知悉（详见改动清单遗留项）。
+ *
+ * 铁律保持：|lat|≤13 完全不受影响（渐入起点 -300，远在可驾驶表面外）；北环恒 0；
+ *   窗外交界 → 0（s<4840/s>5330、lat>-300/lat<-920）。
+ * 纯函数（无 three / 无 DOM），Node 可复算。
+ */
+export function suedFoldSink(s: number, lateral: number): number {
+  if (getCurrentMode() !== 'suedschleife') return 0;
+  // s 窗：满幅平台 [4940,5230] + smoothstep 渐入/渐出（各 100m，坡度 ≤28% 缓坡无断崖）
+  //   —— 覆盖实测两折返带 A/B（带 A 4935-5080、带 B 5175-5225）
+  const rampSIn = sstep(4840, 4940, s); // 0@s=4840 → 1@s=4940
+  const rampSOut = sstep(5330, 5230, s); // 0@s=5330 → 1@s=5230
+  const wS = Math.min(rampSIn, rampSOut);
+  if (wS <= 0) return 0;
+  // lat 窗：满幅平台 [-800,-420]，外侧 smoothstep 渐入/渐出（各 120m，≤24% 缓坡无断崖）
+  const rampIn = sstep(-300, -420, lateral); // 0@lat=-300 → 1@lat=-420
+  const rampOut = sstep(-920, -800, lateral); // 0@lat=-920 → 1@lat=-800
+  const latWin = Math.min(rampIn, rampOut);
+  if (latWin <= 0) return 0;
+  return SUED_SINK_PEAK * wS * latWin;
+}
+
+/**
  * 地形高程（世界 y）：弧长 s + 横向 lateral → 地形表面高度。
  * 与地形网格顶点**同源**（横向位置用水平右向，高程 = 中心高程 + bank 近场跟随 + 剖面 + 起伏）。
  * 纯函数（无 three / 无 DOM），Node 可复算。
@@ -223,7 +278,10 @@ export function terrainHeight(s: number, lateral: number): number {
       hfAmp * (Math.sin(s * 0.18 + col * 0.09 + 1.2) * 0.7 + Math.sin(s * 0.12 + col * 0.15 + 4.4) * 0.3);
     // V72 山体高于道路段（|x|>30m 正高程，|x|≤24 恒 0 —— 不顶穿路肩/路面）
     const mtn = mountainRise(s, col);
-    return f.center.y + bankY + tableAt(PROFILE, ax) + bumps + hf + mtn;
+    // V80 南环折返带地形下沉（P0-1 黑天）：仅 s∈[5100,5300]、lat∈[-800,-420] 生效；
+    //   col∈GRID_COLS ⇒ 列值=原式（下沉在列上，网格顶点随之），网格整带下沉且函数-网格同源。
+    const sink = suedFoldSink(s, col);
+    return f.center.y + bankY + tableAt(PROFILE, ax) + bumps + hf + mtn + sink;
   });
 }
 

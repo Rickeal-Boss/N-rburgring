@@ -595,3 +595,100 @@ describe('H · 路肩高速救车窗口（V79 · 随速增益强化后仍可救�
     );
   });
 });
+
+describe('I · 路肩后轴发飘（V80 · rearGrip 响应路肩松散面）', () => {
+  /**
+   * 背景（audit1）：V79 路肩滚动阻力/μ 已降，但 `rearGrip` 不响应路肩松散面 ——
+   * 压路肩时车尾不会更滑，缺「上车肩车尾发飘」的 GT3 层次。V80 落地：
+   * `gripTarget` 在 |lateral|>8.4 时乘 `shoulderRearGrip`（0.96，后轴抓地目标略降），
+   * 读作「后轴先于前轴失去附着的松散面发飘」。
+   * ⚠ 只降后轴抓地**目标**（damp 通道），不动 shoulderFactor/μ、不动 shoulderDragDecel、
+   *    不动后轴恢复 τ（gripRecoverTau 系）⇒ 摩擦圆 / 灵魂 12 / 路缘破坏 / 纵向 1.1g 铁律
+   *    逐位不变（A/B/C/D/E/F/G/H 全绿验收）。
+   * 数值契约：`shoulderRearGrip` 取 **0.96**（非 0.93/0.95 —— 见下方注释），
+   * 0.93/0.95 会把 F(c) 镜像恒 0 契约（coast +9.5 vs −9.5 差 <0.0005）推过阈值：
+   * rearGrip→slip 与（镜像反号的）kerbAsymYaw 横摆相互作用产生 ~8e-4~1.1e-3 m/s²
+   * 的滑行减速残差。0.96 为保持 A-H 全绿的最小效果（实测 diff≈3.7e-4 < 5e-4）。
+   */
+  const slipProbe = (lat: number, kmh: number, steer: number, brake: number, secs: number) => {
+    const d = new Drive();
+    d.teleportTo(STRAIGHT_S);
+    const f = getTrack().at(STRAIGHT_S);
+    d.state.x = f.center.x + f.right.x * lat;
+    d.state.z = f.center.z + f.right.z * lat;
+    d.state.heading = Math.atan2(f.tangent.x, f.tangent.z);
+    d.state.lateral = lat;
+    d.state.speed = kmh / MS_TO_KMH;
+    const input = makeInput();
+    input.steer = steer;
+    input.brake = brake;
+    let peakSlip = 0;
+    let minGrip = 1;
+    let shoulderFrames = 0;
+    const n = Math.round(HZ * secs);
+    for (let i = 0; i < n; i++) {
+      d.step(DT, input);
+      peakSlip = Math.max(peakSlip, Math.abs(d.state.slip));
+      minGrip = Math.min(minGrip, d.state.rearGrip);
+      if (Math.abs(d.state.lateral) > 8.4) shoulderFrames++;
+    }
+    return { peakSlip, minGrip, shoulderFrames, total: n, finalLat: d.state.lateral };
+  };
+
+  it('(1) 同一初速/转向输入：压路肩 peak|slip| > 路面，且后轴 rearGrip<1（发飘响应）', () => {
+    // 同一初速（140km/h）/同一转向输入（steer=0.5 + trail-brake 0.5）下，
+    // 路肩车从 lat=+9.5 起、路面车从 lat=0 起，输入逐位相同 ⇒ 唯一差异是路肩松散面。
+    // trail-brake 提供 oversteer 基线（-steer·oversteer·SLIP_OVERSTEER_GAIN），
+    // 使 slip 有可观的绝对值，rearGrip 项（-steer·(1-rearGrip)·0.9）在其上叠加。
+    const road = slipProbe(0, 140, 0.5, 0.5, 0.5);
+    const shoulder = slipProbe(9.5, 140, 0.5, 0.5, 0.5);
+    expect(shoulder.shoulderFrames).toBeGreaterThan(0); // 确实压到了路肩（|lat|>8.4）
+    expect(shoulder.minGrip).toBeLessThan(1); // 后轴响应路肩（rearGrip<1 = 有响应）
+    expect(shoulder.minGrip).toBeGreaterThanOrEqual(DRIVE_MODEL.shoulderRearGrip); // damp 不越过目标
+    expect(shoulder.peakSlip).toBeGreaterThan(road.peakSlip); // 车尾更滑（松散面发飘）
+    expect(Number.isFinite(shoulder.finalLat)).toBe(true);
+    console.log(
+      `R: (I-1) road peakSlip=${road.peakSlip.toFixed(4)} shoulder peakSlip=${shoulder.peakSlip.toFixed(4)}` +
+        ` | minGrip road=${road.minGrip.toFixed(4)} shoulder=${shoulder.minGrip.toFixed(4)}` +
+        ` | shoulderFrames=${shoulder.shoulderFrames}/${shoulder.total} finalLat=${shoulder.finalLat.toFixed(2)}`
+    );
+  });
+
+  it('(3) 离开路肩后 rearGrip 恢复到 1（damp 恢复通道，非手刹路径）', () => {
+    // 从 lat=+9.5 / 100km/h 用 autopilot（off=0，目标中线）自动驶回路内 →
+    // 当 |lateral| 首次 <8.4 时记录压肩期间 rearGrip（应 <1）→ 持续 2s
+    // （damp τ=gripRecoverTau≈0.45s ⇒ exp(-2/0.45)≈0.012）⇒ rearGrip 恢复到 >0.99。
+    const d = new Drive();
+    d.teleportTo(STRAIGHT_S);
+    const f = getTrack().at(STRAIGHT_S);
+    d.state.x = f.center.x + f.right.x * 9.5;
+    d.state.z = f.center.z + f.right.z * 9.5;
+    d.state.heading = Math.atan2(f.tangent.x, f.tangent.z);
+    d.state.lateral = 9.5;
+    d.state.speed = 100 / MS_TO_KMH;
+    const input = makeInput();
+    let minGripOnShoulder = 1;
+    let exitStep = -1;
+    const latTrace: number[] = [];
+    for (let i = 0; i < HZ * 2; i++) {
+      autopilotInput(d.state, input, 100, 0); // 自动驶回中线（离开路肩）
+      d.step(DT, input);
+      if (i % 12 === 0) latTrace.push(d.state.lateral);
+      if (Math.abs(d.state.lateral) > 8.4) {
+        minGripOnShoulder = Math.min(minGripOnShoulder, d.state.rearGrip);
+      } else if (exitStep < 0) {
+        exitStep = i;
+      }
+    }
+    console.log(
+      `R: (I-3) exitStep=${exitStep} minGripOnShoulder=${minGripOnShoulder.toFixed(4)}` +
+        ` finalGrip=${d.state.rearGrip.toFixed(4)} finalLat=${d.state.lateral.toFixed(2)}` +
+        ` latTrace=${latTrace.map((x) => x.toFixed(1)).join(',')}`
+    );
+    expect(exitStep).toBeGreaterThanOrEqual(0); // 确实离开了路肩（|lateral| 首次 <8.4）
+    expect(minGripOnShoulder).toBeLessThan(1); // 压肩期间 rearGrip<1（发飘响应已建立）
+    expect(minGripOnShoulder).toBeGreaterThanOrEqual(DRIVE_MODEL.shoulderRearGrip); // damp 不越过目标
+    // 离开路肩后 2s 内 rearGrip 恢复到 >0.99（damp 拉回 1）
+    expect(d.state.rearGrip).toBeGreaterThan(0.99);
+  });
+});

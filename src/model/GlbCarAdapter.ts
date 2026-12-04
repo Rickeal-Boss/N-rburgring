@@ -24,6 +24,29 @@ import type { CarLike } from './V800Adapter';
 const GLB_SCALE = 4.75;
 
 /**
+ * P1-1 车窗贴膜：可辨识玻璃材质名的**白名单**（导出供测试静态推演）。
+ * ⚠ 精确匹配（而非 `/glass|window/i` 黑名单）：旧正则会把 `window-frame`/
+ * `windshield-wiper` 等不透明件误伤成半透明。当前三 GLB 材质未命名故 no-op，
+ * 待 GLB 重导出生效；不误伤窗框/雨刮。
+ */
+export const GLASS_RE = /^(glass|glass-dark|rear-glass|windshield)$/i;
+
+/**
+ * P1-1 车窗贴膜：命中白名单则克隆并加透明贴膜（transparent=true、depthWrite=false、
+ * opacity≥0.80，参考现有 glass-dark 0.80 做法）；未命中返回原材质（不克隆不透明化）。
+ * ⚠ 不改车漆/金属/其它材质；物理零影响（车只是视觉）；克隆共享贴图引用（不重复上传）。
+ */
+export function applyGlassTint(mat: THREE.Material): THREE.Material {
+  const nm = (mat as { name?: string }).name ?? '';
+  if (!GLASS_RE.test(nm)) return mat;
+  const c = mat.clone();
+  c.transparent = true;
+  c.depthWrite = false;
+  c.opacity = Math.max(c.opacity, 0.8);
+  return c;
+}
+
+/**
  * V74：低模占位（加载期间 + 最终失败后共用）。灰色车体 + 深色座舱，车底贴 root 原点。
  * 尺寸按车辆近似（米/世界单位，与 VEHICLE lengthM/widthM/heightM 同级）；挂 body
  * （继承 body.rotation.y=π，盒体对称无方向性）。
@@ -86,19 +109,10 @@ export function createGlbCarAdapter(url: string, opts?: { scale?: number }): Car
         disposeObject(placeholder);
         const m = gltf.scene;
         m.scale.setScalar(opts?.scale ?? GLB_SCALE);
-        // V79 · 车窗贴膜：真机审查「车窗内裸露座椅骨架观感粗糙」。只对可辨识玻璃
-        // 材质（name 匹配 /glass|window|glass-dark|rear-glass/i）克隆并加透明贴膜
-        // （transparent=true、opacity≥0.80，参考现有 glass-dark 0.80 做法）——**不改**
-        // 车漆/金属/其它材质。若 GLB 无匹配玻璃材质名则跳过（留待真机复核），不盲改所有材质。
-        // ⚠ 物理零影响（车只是视觉）；克隆共享贴图引用（不重复上传），dispose 统一释放。
-        const tintGlass = (mat: THREE.Material): THREE.Material => {
-          const nm = (mat as { name?: string }).name ?? '';
-          if (!/glass|window|glass-dark|rear-glass/i.test(nm)) return mat;
-          const c = mat.clone();
-          c.transparent = true;
-          c.opacity = Math.max(c.opacity, 0.8);
-          return c;
-        };
+        // P1-1 车窗贴膜（V79 修正）：只对**可辨识玻璃**材质（白名单 GLASS_RE，模块级
+        // 导出供测试）克隆并加透明贴膜。逻辑收敛在 applyGlassTint（见文件头注释），
+        // 此处仅委托；数组材质逐槽替换、单材质直接替换。
+        const tintGlass = (mat: THREE.Material): THREE.Material => applyGlassTint(mat);
         m.traverse((o) => {
           const mesh = o as THREE.Mesh;
           if (mesh.isMesh) {

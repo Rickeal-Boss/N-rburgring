@@ -236,7 +236,7 @@ export function freeFovForSpeed(speed: number): number {
  * V76 · 相机避穿地保险钳位的最小离地余量（m）。
  *
  * 唯一穿地通道 = orbit / free 的**用户纵向拖拽**：`sph.phi = clamp(phi + userPitch, 0.2, π−0.2)`
- * ⇒ phi>π/2 时相机落到锚点下方最多 r·cos(0.2)≈7.65m（orbit r=7.8）⇒ 地下。
+ * ⇒ phi>π/2 时相机落到锚点下方最多 r·cos(0.2)≈11.76m（orbit r=12）⇒ 地下。
  * 0.4m 余量：远小于默认姿态最低离地 0.780m（free 2,268 组合实测）⇒ 钳位恒不触发、
  * 构图零变化，只在用户把相机拖到地下时兜底。
  */
@@ -259,7 +259,9 @@ const MODES: Record<CameraMode, (speed: number, portrait: boolean, time: number)
     // 相位 3π/4：t=0 机位落在右前 45°（游戏里车头朝 -Z，无相位时 t=0 正对车尾，
     // 菜单首印象是屁股——2026-10-17 第四轮审查 S5④）
     const phase = Math.PI * 0.75;
-    const radius = portrait ? 9.5 : 7.8;
+    // P1-1 相机轨道半径：audit1 §3.3 石墙贴脸。orbit 绕车 7.8m 太近，放宽到 12m
+    // （portrait 保持同比例 14.5）。纯机位、零物理影响；只改半径，不改俯仰/焦点。
+    const radius = portrait ? 14.5 : 12;
     POSE.offset.set(Math.sin(time * 0.16 + phase) * radius, portrait ? 2.4 : 1.5, Math.cos(time * 0.16 + phase) * radius);
     POSE.look.set(0, portrait ? -1.6 : 0.85, 0);
     POSE.fov = portrait ? 58 : 42;

@@ -26,7 +26,20 @@ import { mergeSafe } from '../util/geo';
 import { makeLcg } from '../util/math';
 import { canvasTexture, makeCanvas } from '../util/canvasTex';
 import { terrainPoint } from './Landscape';
+import { LodSplitter } from './Track';
 import { createAshlarTexture } from './scene/ashlarTexture';
+
+/* ── 设计埋根/抬升常量（P0-2）：与「错位」区分，均为有意的落地偏移 ───────────
+ * ROCK_LIFT / GRAVEL_LIFT：散石/碎石抬升量（防 z-fight、大半埋土露小半观感）；
+ * TREE_SINK：树干下沉量（斜坡上不悬空）；
+ * BOULDER_LIFT / BOULDER_JITTER：巨石簇抬升 + 竖直抖动幅（P0-2 起逐块按各自
+ *   落点地形高程贴地，不再共用簇中心 baseY —— |lat|∈[20,120] 横向梯度 8~17.6%
+ *   时 ±4m 横向扰动即 ~0.7m 高差，曾致最大 ~1.7m 埋/浮）。 */
+const ROCK_LIFT = 0.15;
+const GRAVEL_LIFT = 0.02;
+const TREE_SINK = 0.12;
+const BOULDER_LIFT = 0.2;
+const BOULDER_JITTER = 0.8;
 
 /** 起点建筑/废墟石材（ashlar 错缝砖贴图，色相/明度由 color 给） */
 function stoneMaterial(ashlar: THREE.Texture): THREE.MeshStandardMaterial {
@@ -485,6 +498,18 @@ function makeBroadleafCanopy(): THREE.BufferGeometry {
   return g;
 }
 
+/**
+ * P1-3 · 阔叶树冠远距低模：单 20-tri 叶团（vs 近距 120 tri），包络对齐近距主团
+ * （半径 1.4、y×0.75、抬 1.8+1.05=2.85）。交换发生在「屏幕 <4px」距离（750m）
+ * ⇒ 20-tri 与 120-tri 的轮廓差 <1px，无可见 pop。单 InstancedMesh 单材质。
+ */
+function makeFarBroadleafCanopy(): THREE.BufferGeometry {
+  const g = new THREE.IcosahedronGeometry(1.4, 0);
+  g.scale(1, 0.75, 1);
+  g.translate(0, 1.8 + 1.4 * 0.75, 0); // 干顶 1.8 + 冠半高 1.05
+  return g;
+}
+
 export class Scenery {
   private readonly group = new THREE.Group();
   private readonly geometries: THREE.BufferGeometry[] = [];
@@ -566,7 +591,7 @@ export class Scenery {
         const lateral = side * (16 + rnd() * 39);
         const scale = 0.6 + rnd() * 0.9;
         terrainPoint(s, lateral, p);
-        p.y -= 0.12; // 埋一点根，斜坡上不悬空
+        p.y -= TREE_SINK; // 埋一点根，斜坡上不悬空（设计偏移，与错位区分）
         e.set(0, rnd() * Math.PI * 2, 0);
         q.setFromEuler(e);
         sc.set(scale, scale * (0.85 + rnd() * 0.35), scale);
@@ -596,6 +621,16 @@ export class Scenery {
       im.computeBoundingSphere();
     }
     group.add(trunks, canopies, blTrunks, blCanopies);
+
+    /* P1-3 阔叶树冠远距 LOD：近距用 120-tri 程序化叶团（hi），>750m 换 20-tri 低模叶团
+     * （lo，makeFarBroadleafCanopy）。audit1：96.5% 树冠 tri 花在屏幕 <4px 实例上 ——
+     * 交换阈值取「屏幕 <4px」距离（750m，FOV55/1080p 约 3m 冠径），120↔20 tri 轮廓差
+     * <1px ⇒ 无可见 pop。instanceColor 同步迁移（lo 同材质同色）。+1 DC（新增 lo IM）。
+     * 冷杉树冠（14 tri/冠）本已低模，LOD 收益 <15k tri/DC 不值一档，如实留待后续。 */
+    const farBlCanopyGeo = makeFarBroadleafCanopy();
+    this.geometries.push(farBlCanopyGeo);
+    const blCanopyLod = new LodSplitter(blCanopies, farBlCanopyGeo, 750, 900);
+    group.add(blCanopyLod.lo);
 
     /* ── 岩石：dodecahedron ~300（|x| ∈ [20,120]）+ 巨石簇 ────────────────
      * 巨石簇（B2）：4 处 × 3~5 块（|x|∈[18,60]，块径 1.2~2.6m），并入现 rocks
@@ -628,7 +663,7 @@ export class Scenery {
       const side = rnd() < 0.5 ? -1 : 1;
       const lateral = side * (20 + rnd() * 100);
       terrainPoint(s, lateral, p);
-      p.y += 0.15;
+      p.y += ROCK_LIFT; // 抬一点露半（防 z-fight，设计偏移）
       e.set(rnd() * Math.PI, rnd() * Math.PI, rnd() * Math.PI);
       q.setFromEuler(e);
       const sx = 0.5 + rnd() * 1.9;
@@ -640,12 +675,14 @@ export class Scenery {
     for (let c = 0; c < clusterSizes.length; c++) {
       const cs = RND2() * L;
       const cl = (RND2() < 0.5 ? -1 : 1) * (18 + RND2() * 42);
-      const baseY = terrainPoint(cs, cl, p).y;
       for (let j = 0; j < clusterSizes[c]; j++) {
         const s2 = (((cs + (RND2() - 0.5) * 6) % L) + L) % L;
         const lateral2 = cl + (RND2() - 0.5) * 8;
         terrainPoint(s2, lateral2, p);
-        p.y = baseY + (RND2() - 0.5) * 0.8 + 0.2;
+        // P0-2：逐块按**各自落点**地形高程贴地（不再共用簇中心 baseY —— 横向
+        // 梯度 8~17.6% 时 ±4m 扰动即 ~0.7m 高差，曾致最大 ~1.7m 埋/浮）。
+        // RND2 调用次数与顺序不变 ⇒ 布局逐点不扰动，只改 y 源。
+        p.y = p.y + (RND2() - 0.5) * BOULDER_JITTER + BOULDER_LIFT;
         e.set(RND2() * Math.PI, RND2() * Math.PI, RND2() * Math.PI);
         q.setFromEuler(e);
         const sx = 0.6 + RND2() * 0.7; // 半径 0.6~1.3 ⇒ 直径 1.2~2.6m
@@ -661,7 +698,7 @@ export class Scenery {
       const side = RND4() < 0.5 ? -1 : 1;
       const lateral = side * (11.6 + RND4() * 4.4);
       terrainPoint(s, lateral, p);
-      p.y += 0.02; // 大半埋土，只露上半（碎石贴地、不浮空）
+      p.y += GRAVEL_LIFT; // 大半埋土，只露上半（碎石贴地、不浮空；设计偏移）
       e.set(RND4() * Math.PI, RND4() * Math.PI, RND4() * Math.PI);
       q.setFromEuler(e);
       const sx = 0.06 + RND4() * 0.2;

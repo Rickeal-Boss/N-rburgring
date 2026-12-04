@@ -161,6 +161,17 @@ export const DRIVE_MODEL = {
   /** 路肩抓地衰减（|lateral| > 8.4） */
   shoulderGrip: 0.86,
   /**
+   * V80 后轴路肩松散面抓地目标（GT3 极端工况拟真）：压土路肩（|lateral|>8.4）时
+   * 后轴抓地目标降到 **0.96** —— 读作「上车肩车尾发飘」：后轴先于前轴失去附着。
+   * ⚠ 0.96 为「保持既有 A-H 契约全绿」的最小值：保守初值 0.93 / 回调 0.95 会把
+   *    F(c) 镜像恒 0 契约（coast +9.5 vs −9.5 差 <0.0005）推过阈值（0.93→1.1e-3、
+   *    0.95→8.2e-4；root：rearGrip→slip 与镜像反号的 kerbAsymYaw 相互作用），
+   *    需放宽 F(c) 才可用 0.93。**不改** shoulderFactor/μ、shoulderDragDecel、
+   *    后轴恢复 τ（gripRecoverTau 系）⇒ 摩擦圆 / 灵魂 12 / 路缘破坏 / 纵向 1.1g
+   *    铁律逐位不变。离开路肩后由 damp 拉回 1（测试 I-3 契约）。
+   */
+  shoulderRearGrip: 0.96,
+  /**
    * V21 砾石抓地下限（护栏前 |lateral|=10.1）：8.4→0.86 线性渐降至 10.1→0.62。
    * V71 路肩路感增强：**0.72 → 0.62**（砾石带附着更弱，「跑出路面真正打滑」更拟真）。
    * ⚠ 只作用于横向可用抓地（μ 乘子），**不改纵向制动 1.1g 上限**（longAvail 用
@@ -664,8 +675,18 @@ export class Drive {
     const returning = Math.abs(steerTarget) < Math.abs(st.steer);
     st.steer = damp(st.steer, steerTarget, 1 / steerTauFor(speedKmh, returning, this.model), dt);
 
-    /* ── 2. 后轴抓地（手刹收紧 / 松开恢复）────────────────────────────── */
-    const gripTarget = input.handbrake ? D.driftGripFloor : 1;
+    /* ── 2. 后轴抓地（手刹收紧 / 路肩松散面降抓地 / 松开恢复）────────────── */
+    // V80：后轴抓地响应路肩松散面——压土路肩（|lateral|>8.4）时后轴目标抓地降到
+    // shoulderRearGrip（0.96，实测「保持 A-H 全绿」最小值，见 DRIVE_MODEL 注释），
+    // 读作「上车肩车尾发飘」：后轴先于前轴失去附着的 GT3 层次。
+    // ⚠ 只降后轴抓地**目标**，不动 shoulderFactor/μ、不动 shoulderDragDecel、不动恢复 τ；
+    //    既有摩擦圆 / 灵魂 12 / 路缘破坏 / 1.1g 纵向铁律逐位不变（测试 I 契约）。
+    //    lateral 为步进前横向偏移（本步 0 段已算好，位于 8.4 判定可用作用域内）。
+    const gripTarget = input.handbrake
+      ? D.driftGripFloor
+      : Math.abs(lateral) > SHOULDER_START_LAT
+        ? D.shoulderRearGrip
+        : 1;
     // V73 漂移细化：甩尾（slip 高）时后轴抓地恢复变慢（τ 随 slip 增大至
     // gripRecoverTau·(1+slipRecoverSlowK)）——车保持甩尾姿态稍久、渐进回稳，不瞬间咬合。
     const slipAbs = Math.abs(st.slip);

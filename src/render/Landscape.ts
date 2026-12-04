@@ -22,6 +22,8 @@
  *
  * `terrainPoint()` 是**唯一地形高程真源**：树/岩石/看台等地物都用它落地，
  * 与地形网格顶点逐点同源（改剖面只改这一处）。
+ *   V79 起列间分段线性 = 网格渲染口径；V80 南环折返带叠加地形下沉窗
+ *   （track/surface.suedFoldSink，s∈[4940,5230]、lat∈[-800,-420]，峰值 -19m）。
  */
 import * as THREE from 'three';
 import { getTrack } from '../track/nordschleife';

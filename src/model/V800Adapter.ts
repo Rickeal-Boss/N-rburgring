@@ -445,6 +445,29 @@ const GLASS_OPACITY_FALLBACK: Record<string, number> = {
 };
 const DEFAULT_GLASS_OPACITY = 0.5;
 
+/**
+ * P1-1 车窗贴膜：侧窗 greenhouse（glass-dark）隐私玻璃不透明度。
+ * 参照 rear-glass-upper 0.80（~4086-4094）；压暗到 0.82（∈[0.78,0.86]）使侧向视角
+ * 读作深色隐私玻璃、不可透座椅骨架。导出供测试断言；仅作用到 glass-dark 材质。
+ */
+export const GLASS_DARK_PRIVACY_OPACITY = 0.82;
+
+/**
+ * 玻璃材质目标不透明度（P1-1 抽取纯函数，Node 可复算；行为与内联逻辑逐位一致）。
+ * · glass-dark（侧窗 greenhouse）→ GLASS_DARK_PRIVACY_OPACITY（0.82 贴膜压暗）；
+ * · glass-clear（前挡/风挡）→ 钳 [0.66,0.72]（保持可透，能看路，**不**压到 0.8）；
+ * · 其它玻璃/crystal → 按档位降级（fallback×0.94 与 opacityFor×0.9 取大）。
+ * ⚠ 只算不透明度；金属度/粗糙度/envMap 等仍留在内联分支（非本函数职责）。
+ */
+export function resolveGlassOpacity(tier: QualityTier, id: string): number {
+  const opacityFor = tier === 'high' ? 0.7 : tier === 'medium' ? 0.66 : 0.62;
+  const fallback = GLASS_OPACITY_FALLBACK[id] ?? DEFAULT_GLASS_OPACITY;
+  const base = Math.min(1, Math.max(fallback * 0.94, opacityFor * 0.9));
+  if (id === 'glass-dark') return GLASS_DARK_PRIVACY_OPACITY;
+  if (id === 'glass-clear') return Math.min(Math.max(base, 0.66), 0.72);
+  return base;
+}
+
 /** 材质 dispose 时需要级联释放的贴图槽 */
 const TEXTURE_SLOTS = [
   'map',
@@ -2235,20 +2258,24 @@ export function createV800CarAdapter(tier: QualityTier = 'high', paintId: string
   // Fresnel 补偿（F0≈0.22）后：侧视反射层次保留、座舱轮廓仍可见，每帧少一整趟
   // 场景绘制。质量档只差透明度（high 更透，low 更暗）。
   {
-    const opacityFor = tier === 'high' ? 0.7 : tier === 'medium' ? 0.66 : 0.62;
     for (const [id, mat] of matById) {
       if (!(mat.transmission > 0)) continue;
       mat.transmission = 0;
       mat.transparent = true;
       mat.depthWrite = false;
       mat.userData.vorderGlass = true; // W2批4：标记为透明玻璃，供 applyGlassRenderOrder 命中
-      // 复用既有降级不透明度表（玻璃/crystal 语义），质量档只在 high 上再放开一档
-      const fallback = GLASS_OPACITY_FALLBACK[id] ?? DEFAULT_GLASS_OPACITY;
-      mat.opacity = Math.min(1, Math.max(fallback * 0.94, opacityFor * 0.9));
+      // P1-1：不透明度收敛到 resolveGlassOpacity 纯函数（glass-dark=0.82 贴膜压暗、
+      // glass-clear 钳 [0.66,0.72] 保持风挡可透、其它按档位降级）——只动 opacity。
+      mat.opacity = resolveGlassOpacity(tier, id);
       if (id === 'glass-dark') {
         mat.metalness = 0.22;
         mat.roughness = 0.07;
         mat.envMapIntensity = 1.55;
+        // P1-1 车窗贴膜：侧窗 greenhouse（glass-dark）压暗到 0.82 —— 参照 rear-glass-upper
+        // 0.80（~4086-4094）做法，侧向视角读作深色隐私玻璃、不可透座椅骨架。只动 opacity，
+        // 几何/其它材质不动。前挡走 glass-clear（下方分支，保持可透）⇒ 不误伤风挡；
+        // glass-dark 与 glass-clear 是独立材质实例，侧窗/座舱桶共用 glass-dark 但风挡是
+        // glass-clear，故压暗不波及风挡。（opacity 由 resolveGlassOpacity 统一给出。）
       }
       if (id === 'glass-clear') {
         // 前挡用低反射：软光箱下 1.6 会把整块玻璃读成白板（r12e 实证），
@@ -2259,7 +2286,6 @@ export function createV800CarAdapter(tier: QualityTier = 'high', paintId: string
         mat.metalness = 0.02;
         mat.roughness = 0.03;
         mat.envMapIntensity = 0.7;
-        mat.opacity = Math.min(Math.max(mat.opacity, 0.66), 0.72);
       }
       mat.needsUpdate = true;
     }

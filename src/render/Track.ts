@@ -764,6 +764,147 @@ function gantryTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+/* ── P1-3 · 远距 LOD 分割器（树冠 / 护栏立柱共用）──────────────────────
+ * 把一个 InstancedMesh 的静态实例按相机距离分成「近（高模）/远（低模）」
+ * 两个 InstancedMesh：近距实例留在原 `hi`（高模几何），远距实例迁入新建 `lo`
+ * （低模几何）。逐帧由 `onBeforeRender` 驱动（frustumCulled=false 保证必然渲染），
+ * 节流（时间 + 相机位移）＋滞回（enter/exit 双阈值带），交换发生在「屏幕 <4px」
+ * 距离（树冠 ~700m / 立柱 ~300m），无可见 pop、无实例丢失。
+ *
+ * 纯逻辑 `_partition`（距离分级 + 计数守恒 hi.count+lo.count===n）不依赖 renderer，
+ * 可 Node 单测（构造只需 THREE.InstancedMesh，无需 WebGL）。 */
+export class LodSplitter {
+  readonly hi: THREE.InstancedMesh;
+  readonly lo: THREE.InstancedMesh;
+  private readonly n: number;
+  private readonly positions: Float32Array; // 3 × n（世界 xyz）
+  private readonly master: Float32Array; // 16 × n（矩阵元素，源真）
+  private readonly colors: Float32Array | null; // 3 × n（instanceColor，可空）
+  private readonly enter2: number; // 远→近进入阈值²
+  private readonly exit2: number; // 近→远退出阈值²（滞回带，exit > enter）
+  private readonly isNear: Uint8Array;
+  private readonly lastCam = new THREE.Vector3(Infinity, Infinity, Infinity);
+  private lastUpdateMs = -Infinity;
+  private readonly tmp = new THREE.Vector3();
+  private readonly mat4 = new THREE.Matrix4();
+  private readonly col3 = new THREE.Color();
+  /** 节流：两次重分最小间隔（ms） */
+  private static readonly THROTTLE_MS = 100;
+  /** 节流：相机移动超过此距离（m）也强制重分 */
+  private static readonly MOVE_DIST = 4;
+
+  constructor(hi: THREE.InstancedMesh, loGeo: THREE.BufferGeometry, enterDist: number, exitDist: number) {
+    this.hi = hi;
+    this.n = hi.count;
+    this.enter2 = enterDist * enterDist;
+    this.exit2 = exitDist * exitDist;
+    const arr = hi.instanceMatrix.array as Float32Array;
+    this.master = new Float32Array(this.n * 16);
+    this.positions = new Float32Array(this.n * 3);
+    for (let i = 0; i < this.n; i++) {
+      for (let k = 0; k < 16; k++) this.master[i * 16 + k] = arr[i * 16 + k];
+      this.positions[i * 3] = arr[i * 16 + 12];
+      this.positions[i * 3 + 1] = arr[i * 16 + 13];
+      this.positions[i * 3 + 2] = arr[i * 16 + 14];
+    }
+    const icol = hi.instanceColor;
+    this.colors = icol ? (new Float32Array(icol.array) as Float32Array) : null;
+    // 初始全「近」：与网格初始状态（hi.count=n、lo.count=0，全部实例在 hi）一致 ⇒
+    // 首次重分把远距实例翻到 lo（changed=true → _apply），无「初始远却仍画在 hi」错位。
+    this.isNear = new Uint8Array(this.n).fill(1);
+    this.lo = new THREE.InstancedMesh(loGeo, hi.material, this.n);
+    this.lo.name = hi.name + '-far';
+    this.lo.castShadow = hi.castShadow;
+    this.lo.receiveShadow = hi.receiveShadow;
+    this.lo.frustumCulled = false;
+    this.lo.count = 0;
+    hi.frustumCulled = false;
+    // 双保险：hi / lo 任一渲染即驱动重分；同帧第二次调用被节流挡下（idempotent）。
+    const onFrame = (
+      _r: THREE.WebGLRenderer,
+      _s: THREE.Scene,
+      camera: THREE.Camera
+    ): void => {
+      this.update(camera);
+    };
+    hi.onBeforeRender = onFrame;
+    this.lo.onBeforeRender = onFrame;
+  }
+
+  /** 重分（相机距离分级 + 滞回）。返回本次是否有实例换档。可单测。 */
+  _partition(camX: number, camY: number, camZ: number): boolean {
+    let changed = false;
+    for (let i = 0; i < this.n; i++) {
+      const dx = this.positions[i * 3] - camX;
+      const dy = this.positions[i * 3 + 1] - camY;
+      const dz = this.positions[i * 3 + 2] - camZ;
+      const d2 = dx * dx + dy * dy + dz * dz;
+      const near = this.isNear[i] === 1 ? d2 < this.exit2 : d2 < this.enter2;
+      if ((near ? 1 : 0) !== this.isNear[i]) {
+        this.isNear[i] = near ? 1 : 0;
+        changed = true;
+      }
+    }
+    if (!changed) return false;
+    this._apply();
+    return true;
+  }
+
+  /** 计数守恒校验（供测试/防御）：hi.count + lo.count 恒等于 n。 */
+  _total(): number {
+    return this.hi.count + this.lo.count;
+  }
+
+  /** 把 isNear 结果写回 hi/lo 实例矩阵（计数守恒）。 */
+  private _apply(): void {
+    let hiN = 0;
+    let loN = 0;
+    for (let i = 0; i < this.n; i++) {
+      if (this.isNear[i] === 1) {
+        this.mat4.fromArray(this.master, i * 16);
+        this.hi.setMatrixAt(hiN, this.mat4);
+        if (this.colors) {
+          this.col3.fromArray(this.colors, i * 3);
+          this.hi.setColorAt(hiN, this.col3);
+        }
+        hiN++;
+      } else {
+        this.mat4.fromArray(this.master, i * 16);
+        this.lo.setMatrixAt(loN, this.mat4);
+        if (this.colors) {
+          this.col3.fromArray(this.colors, i * 3);
+          this.lo.setColorAt(loN, this.col3);
+        }
+        loN++;
+      }
+    }
+    this.hi.count = hiN;
+    this.lo.count = loN;
+    this.hi.instanceMatrix.needsUpdate = true;
+    this.lo.instanceMatrix.needsUpdate = true;
+    if (this.colors) {
+      if (this.hi.instanceColor) this.hi.instanceColor.needsUpdate = true;
+      if (this.lo.instanceColor) this.lo.instanceColor.needsUpdate = true;
+    }
+  }
+
+  /** 由 onBeforeRender 驱动：节流（时间 + 相机位移）后重分。 */
+  private update(camera: THREE.Camera): void {
+    camera.getWorldPosition(this.tmp);
+    const now = performance.now();
+    const moved2 = this.lastCam.distanceToSquared(this.tmp);
+    if (
+      now - this.lastUpdateMs < LodSplitter.THROTTLE_MS &&
+      moved2 < LodSplitter.MOVE_DIST * LodSplitter.MOVE_DIST
+    ) {
+      return;
+    }
+    this.lastUpdateMs = now;
+    this.lastCam.copy(this.tmp);
+    this._partition(this.tmp.x, this.tmp.y, this.tmp.z);
+  }
+}
+
 export class Track {
   /** 场景根（Game 只 add 这一个组，dispose 时统一释放） */
   readonly group = new THREE.Group();
@@ -1072,10 +1213,25 @@ export class Track {
     posts.computeBoundingSphere();
     this.group.add(posts);
 
+    /* P1-3 护栏立柱远距 LOD：近距用 12-tri 箱体（hi），>300m 换 4-tri 交叉双面片（lo）。
+     * 交叉双面片（2 垂直 quad × 2 tri）任意视角读作细立线，4 tri ≪ 12 tri；
+     * railMat 为 DoubleSide，背面可见。交换在「屏幕 <4px」距离（300m）⇒ 无可见 pop。
+     * 近距立柱细节（底座/螺栓）受 0.16m 立柱细度 + 11.106 车走廊红线限制 —— 任何可辨
+     * 的加宽都侵入红线，故近距保持标准箱体（12 tri），详见报告。 */
+    const farPostGeo = mergeSafe([
+      new THREE.PlaneGeometry(0.16, 1.32),
+      new THREE.PlaneGeometry(0.16, 1.32).rotateY(Math.PI / 2)
+    ]);
+    this.geometries.push(farPostGeo);
+    const postLod = new LodSplitter(posts, farPostGeo, 300, 360);
+    this.group.add(postLod.lo);
+
     // V12 护栏反光片（纽北标志性白色反光条）：贴上梁内侧（y=0.78、x=±11.10、法线朝路心），
     // 每 20m 一侧、s 偏移 +12（避开立柱 s=0,5,10.. 的 z-fighting）。白色微反光（emissive 暗暖），
     // 玩家贴墙/黄昏可见。BoxGeometry 厚 0.05 沿 right（±X 法线）、长 0.16 沿 tangent。+1 DC/+1 材质。
-    const reflGeo = new THREE.BoxGeometry(0.05, 0.1, 0.16);
+    // P1-3 反光片几何增显（audit1 贴图不可辨，须几何）：高 0.1→0.13、长 0.16→0.22（Y/Z 只增，
+    //   厚 0.05 沿 right 不变 ⇒ 内缘 11.115 车走廊红线不变，+0 tri 只增可见度）。
+    const reflGeo = new THREE.BoxGeometry(0.05, 0.13, 0.22);
     this.geometries.push(reflGeo);
     const reflMat = new THREE.MeshStandardMaterial({
       color: 0xf6f4ec,
