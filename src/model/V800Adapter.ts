@@ -5424,7 +5424,10 @@ const R48_LAMP_TONE: boolean =
           cabinHidable: ud?.cabinHidable === true,
           // N-rburgring：外部轮 GLB（wheel-l.glb）是**轮圈**单件（单材质金属、无贴图），
           // 橡胶胎必须由程序化胎承担 ⇒ tire 材质进 kept，否则壳就绪后轮拱里只剩金属盘。
-          kept: id != null && (id === 'tire' || R44_INTERIOR_MATERIAL_IDS.has(id)),
+          // audit1 P1-B：机盖细节材质（hood-seam/wiper）恒可见 —— 若不 kept，
+          //   W1 pass1 `mat.visible = kept || !exteriorShellReady` 在 shell ready 后
+          //   把它们关掉（R83 同坑），机盖分缝/进气口/雨刮消失。kept=true 放行。
+          kept: id != null && (id === 'tire' || R44_INTERIOR_MATERIAL_IDS.has(id) || id === 'hood-seam' || id === 'wiper'),
         });
       }
       // —— 网格级 tag ——

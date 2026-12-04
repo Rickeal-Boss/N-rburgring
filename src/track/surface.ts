@@ -142,6 +142,10 @@ const SUED_MOUNTAIN_SECTIONS: ReadonlyArray<readonly [number, number, number]> =
   [5800, 750, 20]
 ];
 
+/** 南环山体段（s 中心 / 半宽 / 峰值升幅 m）—— 导出供 Scenery 坡面林带复用（单一真源）。
+ *  仅渲染层消费；物理/地形经 mountainRise/terrainHeight，不改此表。 */
+export const SUED_MOUNTAIN = SUED_MOUNTAIN_SECTIONS;
+
 /**
  * V79 南环山体横向抬升形状（|x| → 相对峰值比例，列断点分段线性）。
  * 断点 [60,0]→[120,0.156]→[220,0.741]→[420,0]（保留建议书给出的 0.156/0.741 形状，
@@ -172,6 +176,20 @@ function sstep(edge0: number, edge1: number, x: number): number {
  * 北环测试 `terrainHeight(13400,300)>20` 须保持 —— 北环满幅在 lat=420 仍为 1.0，
  * 若改为衰减到 0，北环 420 列塌回基线、300 列网格插值跌到 ~12m < 20）。
  */
+/**
+ * V81 南环山体沿 s 低频起伏（打破均匀圆顶轮廓）。
+ * 真机视觉审查：南环山体（s=1500/3600/5800）是**光秃平滑绿色斜坡**，裸坡读作「人工坡」
+ * （无植被、无起伏、轮廓均匀圆顶）。本乘子给南环山体高度加 ±25% 的 ~600m 周期起伏：
+ *   · 峰区高度 0.75~1.25×（lat=220 净升幅 5.7~17m，仍明显高于路面 ——「山体高于路」保持）；
+ *   · 周期 600m >> 网格环距 8m ⇒ 环间线性残差可忽略（s 向同源保持，见 P2-B）；
+ *   · |x|≤24 gate 恒 0 ⇒ 驾驶表面（surfaceHeight）零影响；lat≥420 profile 归 0 ⇒
+ *     下沉窗/远带（黑天修复）不受影响（遮挡点均在 lat<-440，mountainRise=0 处）。
+ * 北环满幅 sstep(60,300) 不动（已有独立 MOUNTAIN_SECTIONS 且成熟，勿扰）。
+ */
+function southMountainMod(s: number): number {
+  return 1 + 0.25 * Math.sin(s * 0.0105 + 0.7);
+}
+
 export function mountainRise(s: number, lateral: number): number {
   const ax = Math.abs(lateral);
   const gate = sstep(30, 60, ax);
@@ -189,7 +207,8 @@ export function mountainRise(s: number, lateral: number): number {
       const w = Math.cos((Math.PI / 2) * (d / hw));
       const w2 = w * w;
       // V79：南环用衰减形状（峰 0.741@220、lat=420 归 0）；北环沿用满幅 sstep(60,300)
-      const riseAmp = amp * (south ? tableLin(MTN_PROFILE_SUED, ax) : sstep(60, 300, ax));
+      // V81：南环叠加沿 s 起伏乘子（裸坡读作人工坡 → 打轮廓）；北环不动。
+      const riseAmp = amp * (south ? tableLin(MTN_PROFILE_SUED, ax) * southMountainMod(s) : sstep(60, 300, ax));
       if (w2 * riseAmp > rise) rise = w2 * riseAmp;
     }
   }
@@ -229,15 +248,16 @@ export const SUED_SINK_PEAK = -19;
  *   此处按物理要求取满幅平台 —— 需主理人/审查知悉（详见改动清单遗留项）。
  *
  * 铁律保持：|lat|≤13 完全不受影响（渐入起点 -300，远在可驾驶表面外）；北环恒 0；
- *   窗外交界 → 0（s<4840/s>5330、lat>-300/lat<-920）。
+ *   窗外交界 → 0（s<4770/s>5400、lat>-300/lat<-920）。
  * 纯函数（无 three / 无 DOM），Node 可复算。
  */
 export function suedFoldSink(s: number, lateral: number): number {
   if (getCurrentMode() !== 'suedschleife') return 0;
-  // s 窗：满幅平台 [4940,5230] + smoothstep 渐入/渐出（各 100m，坡度 ≤28% 缓坡无断崖）
+  // s 窗：满幅平台 [4940,5230] + smoothstep 渐入/渐出（V81 加宽 100→170m，坡度 ~19% 更柔
+  //   —— audit2 P2-2 航拍折痕；满幅平台与峰值 -19 不动 ⇒ 遮挡带中心仍满幅、黑天保持）
   //   —— 覆盖实测两折返带 A/B（带 A 4935-5080、带 B 5175-5225）
-  const rampSIn = sstep(4840, 4940, s); // 0@s=4840 → 1@s=4940
-  const rampSOut = sstep(5330, 5230, s); // 0@s=5330 → 1@s=5230
+  const rampSIn = sstep(4770, 4940, s); // 0@s=4770 → 1@s=4940
+  const rampSOut = sstep(5400, 5230, s); // 0@s=5400 → 1@s=5230
   const wS = Math.min(rampSIn, rampSOut);
   if (wS <= 0) return 0;
   // lat 窗：满幅平台 [-800,-420]，外侧 smoothstep 渐入/渐出（各 120m，≤24% 缓坡无断崖）
@@ -258,6 +278,8 @@ export function suedFoldSink(s: number, lateral: number): number {
  * 列间线性渲染，列值 = 原始公式 ⇒ 网格顶点逐位不变（**渲染画面零变化**），纯函数值 = 已
  * 渲染网格 ⇒ 物件贴地误差 → 0（原山体项 maxErr 4.458m / 岩石平均错位 0.505m）。
  * ⚠ s 方向不动（网格环距 8m，s 向 sin 波周期 ≥300m，8m 内变化可忽略），只做 lat 向线性化。
+ * ⚠ V80 下沉窗（V81 加宽 170m ramp）/ V81 山体起伏后，s 向残留仍 ≤0.2m（实测 0.1834m，见 P2-B）——
+ *    对驾驶零影响（|lat|≤10.1，且下沉窗/山体在 lat<-300 或 lat>30），勿为此改结构。
  */
 export function terrainHeight(s: number, lateral: number): number {
   const track = getTrack();
@@ -278,8 +300,10 @@ export function terrainHeight(s: number, lateral: number): number {
       hfAmp * (Math.sin(s * 0.18 + col * 0.09 + 1.2) * 0.7 + Math.sin(s * 0.12 + col * 0.15 + 4.4) * 0.3);
     // V72 山体高于道路段（|x|>30m 正高程，|x|≤24 恒 0 —— 不顶穿路肩/路面）
     const mtn = mountainRise(s, col);
-    // V80 南环折返带地形下沉（P0-1 黑天）：仅 s∈[5100,5300]、lat∈[-800,-420] 生效；
-    //   col∈GRID_COLS ⇒ 列值=原式（下沉在列上，网格顶点随之），网格整带下沉且函数-网格同源。
+    // V80 南环折返带地形下沉（P0-1 黑天）：s∈[4940,5230] 满幅平台 + V81 加宽 170m 渐入/渐出
+    //   （覆盖实测两折返带 A/B；注释曾误写 [5100,5300]，已同步为实测窗，勿改回）、
+    //   lat∈[-800,-420]；col∈GRID_COLS ⇒ 列值=原式（下沉在列上，网格顶点随之），
+    //   网格整带下沉且函数-网格同源。
     const sink = suedFoldSink(s, col);
     return f.center.y + bankY + tableAt(PROFILE, ax) + bumps + hf + mtn + sink;
   });

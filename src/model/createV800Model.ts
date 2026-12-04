@@ -1125,6 +1125,19 @@ export function createZunjieV800LuxuryMPVModel(options: ProceduralModelOptions =
     {"id": "pillar-trim", "name": "B/C柱哑光深灰（提亮档）", "type": "standard", "shaderModel": "MeshStandardMaterial", "baseColor": "#1E1E24", "color": "#1E1E24", "albedo": {"base": "#1E1E24", "secondary": "#1E1E24", "note": "R24-A：自 matte-black(#121214) 提亮一档至 #1E1E24，深烟灰玻璃带内可辨柱体分层"}, "colorVariation": {"type": "subtle-panel-variation", "intensity": 0.08}, "textureResolution": null, "textureProjection": null, "surfaceFrequencyBands": null, "roughness": 0.75, "metalness": 0.1, "normal": null, "bump": null, "displacement": null, "ambientOcclusion": {"type": "baked-contact", "intensity": 0.5, "note": "contact AO at panel gaps/crevices"}, "wear": {"type": "none", "intensity": 0}, "dirt": {"type": "none", "intensity": 0}, "localOverrides": [], "shaderNotes": ["哑光深灰工程塑料（B/C 柱专用，与格栅/轮拱哑光黑分离）"], "notes": "R24-A：外部审查判据#5——B/C 柱在玻璃带内隐约可辨。仅 bpillar/cpillar ×4 引用，不影响其余 matte-black 件。", "textureless": {"declared": true, "evidence": ["哑光深灰均质表面，无纹理细节；R24-A 自 matte-black 分桶（batchmerge +1 桶，DC +1 已接受）"]}},
     options
   );
+  // —— 机盖细节专属材质（audit1 P1-B 机盖细节：接缝/进气格栅深黑、雨刮黑）——
+  // 独立 id 供适配层 kept 登记（shell ready 后恒可见）；不并入 paint-upper（整车车漆不可动）。
+  // 材质实例 +2（预算登记 83→85，无测试硬断言；见 V800Adapter V800_MATERIAL_INSTANCE_BUDGET）。
+  materialMap["hood-seam"] = createSculptMaterial(
+    "hood-seam",
+    {"id": "hood-seam", "name": "机盖接缝/进气格栅深黑", "type": "standard", "shaderModel": "MeshStandardMaterial", "baseColor": "#0A0A0C", "color": "#0A0A0C", "albedo": {"base": "#0A0A0C", "secondary": "#0A0A0C", "note": "audit1 P1-B 机盖分缝/进气口深色"}, "colorVariation": {"type": "subtle-panel-variation", "intensity": 0.08}, "textureResolution": null, "textureProjection": null, "surfaceFrequencyBands": null, "roughness": 0.55, "metalness": 0.15, "normal": null, "bump": null, "displacement": null, "ambientOcclusion": {"type": "baked-contact", "intensity": 0.5, "note": "contact AO at panel gaps/crevices"}, "wear": {"type": "none", "intensity": 0}, "dirt": {"type": "none", "intensity": 0}, "localOverrides": [], "shaderNotes": ["均质深黑工程塑料；audit1 P1-B 机盖分缝/进气格栅"], "notes": "", "textureless": {"declared": true, "evidence": ["机盖分缝/进气格栅为均质深黑，无表面细节。"]}, "referencePbr": null},
+    options
+  );
+  materialMap["wiper"] = createSculptMaterial(
+    "wiper",
+    {"id": "wiper", "name": "雨刮黑色", "type": "standard", "shaderModel": "MeshStandardMaterial", "baseColor": "#0E0E10", "color": "#0E0E10", "albedo": {"base": "#0E0E10", "secondary": "#0E0E10", "note": "audit1 P1-B 雨刮橡胶/骨架黑"}, "colorVariation": {"type": "subtle-panel-variation", "intensity": 0.08}, "textureResolution": null, "textureProjection": null, "surfaceFrequencyBands": null, "roughness": 0.5, "metalness": 0.3, "normal": null, "bump": null, "displacement": null, "ambientOcclusion": {"type": "baked-contact", "intensity": 0.5, "note": "contact AO at panel gaps/crevices"}, "wear": {"type": "none", "intensity": 0}, "dirt": {"type": "none", "intensity": 0}, "localOverrides": [], "shaderNotes": ["均质黑色；audit1 P1-B 雨刮"], "notes": "", "textureless": {"declared": true, "evidence": ["雨刮为均质黑色，无表面细节。"]}, "referencePbr": null},
+    options
+  );
 
   const nodes: Record<string, THREE.Object3D> = { root };
   const meshes: Record<string, THREE.Mesh> = {};
@@ -1248,6 +1261,41 @@ export function createZunjieV800LuxuryMPVModel(options: ProceduralModelOptions =
   colliders["hood-panel"] = {"type": "box", "offset": [0, 0, 0], "scale": [1, 1, 1], "isTrigger": false, "notes": ""};
   destructionGroups["root"] ??= [];
   destructionGroups["root"].push(node_hood_panel_2);
+
+  // —— 机盖细节（audit1 P1-B）：板分缝×2 / 机盖进气口（格栅板+2 横肋）/ 风挡雨刮×2 ——
+  // 机盖 pivot 局部系：X=车宽(±1.0)，Y=厚度(±0.0175，顶面 +0.0175)，Z=前后(±0.475，+Z 车头)。
+  // 所有细节面与机盖顶面保持 ≥0.005m 间隙（独立微凸体，避免 z-fighting / 共面伪影）；
+  // 均 castShadow=false（亚 0.1m 细节件，R38-E2 关 caster，免阴影 DC 上涨）。
+  {
+    const seamMat = materialMap["hood-seam"];
+    const wiperMat = materialMap["wiper"];
+    const addHoodDetail = (
+      id: string, name: string, w: number, h: number, d: number,
+      x: number, y: number, z: number, mat: THREE.Material, rotY = 0
+    ): THREE.Mesh => {
+      const geo = new THREE.BoxGeometry(w, h, d);
+      const m = new THREE.Mesh(geo, mat);
+      m.name = name;
+      m.position.set(x, y, z);
+      if (rotY !== 0) m.rotation.y = rotY;
+      m.castShadow = false;
+      m.receiveShadow = true;
+      m.userData.sculptComponent = {"id": id, "name": name, "level": "detail", "role": "detail", "importance": 0.4, "confidence": 0.9, "primitive": "box", "parent": "hood-panel", "dimensions": {"width": w, "height": h, "depth": d, "units": "meters"}, "transform": {"position": [x, y, z], "rotation": [0, rotY, 0], "scale": [1, 1, 1]}, "material": mat === seamMat ? "hood-seam" : "wiper"};
+      node_hood_panel_2.add(m);
+      meshes[id] = m;
+      return m;
+    };
+    // ① 机盖板分缝（左右各 1 条深色细线，微凸 0.005m，沿机盖前后向）
+    addHoodDetail("hood-seam-l", "机盖接缝左", 0.008, 0.004, 0.90, -0.80, 0.0205, 0.00, seamMat);
+    addHoodDetail("hood-seam-r", "机盖接缝右", 0.008, 0.004, 0.90, 0.80, 0.0205, 0.00, seamMat);
+    // ② 机盖进气口（机盖中前部中央格栅：深色板 + 2 条浮起横肋形成格栅脊线）
+    addHoodDetail("hood-intake", "机盖进气口格栅", 0.52, 0.006, 0.20, 0.00, 0.020, 0.00, seamMat);
+    addHoodDetail("hood-intake-rib1", "机盖进气口肋条1", 0.52, 0.004, 0.022, 0.00, 0.0255, -0.05, seamMat);
+    addHoodDetail("hood-intake-rib2", "机盖进气口肋条2", 0.52, 0.004, 0.022, 0.00, 0.0255, 0.05, seamMat);
+    // ③ 风挡雨刮×2（细长条，略抬离风挡玻璃下沿，黑色；微八字停驻位）
+    addHoodDetail("wiper-l", "雨刮左", 0.42, 0.006, 0.045, 0.28, 0.062, 0.38, wiperMat, -0.14);
+    addHoodDetail("wiper-r", "雨刮右", 0.34, 0.006, 0.045, -0.20, 0.066, 0.38, wiperMat, 0.20);
+  }
 
   const endpoint_greenhouse_glass_3 = makeAttachmentEndpoint(null);
   const node_greenhouse_glass_3 = new THREE.Group();

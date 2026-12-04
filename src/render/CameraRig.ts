@@ -12,6 +12,8 @@
 import * as THREE from 'three';
 import type { InteriorViews } from '../config/vehicles';
 import { clamp } from '../util/math';
+import { surfaceHeight } from '../track/surface';
+import { getTrack } from '../track/nordschleife';
 
 export type CameraMode =
   | 'orbit'
@@ -252,6 +254,25 @@ export function clampCameraAboveGround(
   clearance: number = CAM_MIN_CLEARANCE
 ): number {
   return Math.max(camY, anchorY + clearance);
+}
+
+/**
+ * V81 P1-A · 相机贴地钳位（以相机自身 (s,lat) 处的**可驾驶/地形表面**为参考）。
+ * 背景：V80 orbit 半径 7.8→12m 后，用户纵向拖拽到 `phi=π−0.2` 时相机落到锚点下方
+ * 最多 `r·cos(0.2)≈11.76m`。`clampCameraAboveGround` 以**锚点（车）**为参考，但 orbit
+ * 相机横向偏移可达 12m —— 相机所在处的地形可能远低于/高于锚点，锚点参考不够
+ * （audit1 实测相机 y=−9.421m vs 地形 0.64m ⇒ 地下 ~10m）。本函数改以相机自身
+ * (s,lat) 的 `surfaceHeight`（覆盖路面/路缘/路肩/地形全剖面）为参考，只钳 y、
+ * 零改 x/z/视线；默认机位（相机高于表面）恒不触发、构图零变化。
+ * 纯函数（Node 可复算），供 update() orbit/free 分支调用 + 单测。
+ */
+export function clampCameraToSurface(
+  camY: number,
+  s: number,
+  lateral: number,
+  clearance: number = CAM_MIN_CLEARANCE
+): number {
+  return Math.max(camY, surfaceHeight(s, lateral) + clearance);
 }
 
 const MODES: Record<CameraMode, (speed: number, portrait: boolean, time: number) => void> = {
@@ -703,6 +724,17 @@ export class CameraRig {
     //   不旋转视线；默认姿态最低离地 0.780m ⇒ 恒不触发、构图零变化。
     //   free-fly 早退分支（:592）不调用 —— 飞航态自由。
     cam.position.y = clampCameraAboveGround(cam.position.y, this.anchor.y);
+    // V81 P1-A · orbit/free 以相机自身表面为参考（audit1：orbit 12m 拖拽钻地 ~10m；
+    //   锚点参考不够，改按相机 (s,lat) 处 surfaceHeight 钳 y）。只影响 orbit/free 用户
+    //   拖拽到 phi 上限的通道，默认机位恒不触发、构图零变化。
+    if (this.mode === 'orbit' || this.mode === 'free') {
+      const cs = getTrack().closestS(cam.position.x, cam.position.z);
+      const cf = getTrack().at(cs);
+      const clat =
+        ((cam.position.x - cf.center.x) * cf.right.x + (cam.position.z - cf.center.z) * cf.right.z) /
+        (cf.right.x * cf.right.x + cf.right.z * cf.right.z || 1);
+      cam.position.y = clampCameraToSurface(cam.position.y, cs, clat);
+    }
     cam.lookAt(
       this.anchor.x + this.lookOffset.x + this.panOffset.x,
       this.anchor.y + this.lookOffset.y + this.panOffset.y,

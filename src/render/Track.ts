@@ -1180,6 +1180,13 @@ export class Track {
     const p = new THREE.Vector3();
     const step = track.length / (postCount / 2);
     let idx = 0;
+    /* P1-4 护栏立柱底座（audit1 P1-B：立柱无底座细节）：仅现代径流弯立柱收集底座矩阵。
+     * 底座 0.24×0.06×0.24 箱体，绕 Y 同立柱 heading，中心 = 立柱地面点 + up*0.02（底微埋
+     * 1cm、顶露 5cm，读作混凝土基座）。仅现代弯（al−0.12>11.115）收集 —— 急弯（11.2）
+     * 0.24 底座内缘 11.08 < 11.106 穿模红线，0.16 宽底座与立柱同宽又不可辨；现代弯（14.5）
+     * 内缘 14.38 > 13.006 车走廊 clip-free。独立 InstancedMesh（1 DC，共享 railMat）而非
+     * 并入 postGeo —— 并入会令全部 8332 立柱 hi 档 +12 tri（+10 万 tri）爆预算。 */
+    const baseMats: THREE.Matrix4[] = [];
     for (let i = 0; i < postCount / 2; i++) {
       const s = i * step;
       const f = track.at(s);
@@ -1207,6 +1214,16 @@ export class Track {
         );
         m.compose(p, q, one);
         posts.setMatrixAt(idx++, m);
+        // P1-4 底座：clip-safe（内缘=al−0.12>11.115，同反光片 9mm 余量）才加，
+        // 地面点 = 立柱表面 Y（surfY 已含 terrainHeight 现代弯分支），底座底微埋防浮。
+        if (al - 0.12 > 11.115) {
+          const bp = new THREE.Vector3(
+            f.center.x + f.right.x * lat,
+            surfY + 0.02,
+            f.center.z + f.right.z * lat
+          );
+          baseMats.push(new THREE.Matrix4().compose(bp, q, one));
+        }
       }
     }
     posts.instanceMatrix.needsUpdate = true;
@@ -1226,12 +1243,33 @@ export class Track {
     const postLod = new LodSplitter(posts, farPostGeo, 300, 360);
     this.group.add(postLod.lo);
 
+    /* P1-4 护栏立柱底座实例化（现代弯 clip-safe 立柱；见上方 baseMats 收集注释）。
+     * 独立 InstancedMesh（1 DC / 共享 railMat，+1 DC），远距不换 LOD（底座 0.24m 在
+     * >300m 屏占比 <1px 不可辨，frustumCulled 按包围球剔除）。成本：428 柱 × 12 tri
+     * = 5136 tri（audit1 Track 331,730 + 5,136 = 336,866 < 34 万红线）。 */
+    if (baseMats.length > 0) {
+      const postBaseGeo = new THREE.BoxGeometry(0.24, 0.06, 0.24);
+      this.geometries.push(postBaseGeo);
+      const postBases = new THREE.InstancedMesh(postBaseGeo, railMat, baseMats.length);
+      postBases.name = 'guardrail-post-bases';
+      postBases.castShadow = false;
+      postBases.receiveShadow = true;
+      for (let i = 0; i < baseMats.length; i++) postBases.setMatrixAt(i, baseMats[i]);
+      postBases.instanceMatrix.needsUpdate = true;
+      postBases.computeBoundingSphere();
+      this.group.add(postBases);
+    }
+
     // V12 护栏反光片（纽北标志性白色反光条）：贴上梁内侧（y=0.78、x=±11.10、法线朝路心），
     // 每 20m 一侧、s 偏移 +12（避开立柱 s=0,5,10.. 的 z-fighting）。白色微反光（emissive 暗暖），
     // 玩家贴墙/黄昏可见。BoxGeometry 厚 0.05 沿 right（±X 法线）、长 0.16 沿 tangent。+1 DC/+1 材质。
     // P1-3 反光片几何增显（audit1 贴图不可辨，须几何）：高 0.1→0.13、长 0.16→0.22（Y/Z 只增，
     //   厚 0.05 沿 right 不变 ⇒ 内缘 11.115 车走廊红线不变，+0 tri 只增可见度）。
-    const reflGeo = new THREE.BoxGeometry(0.05, 0.13, 0.22);
+    // P1-4 反光片厚度增显（audit1 P1-B 贴图 A/B 不可辨，须几何厚度）：厚 0.05→0.07 沿 right，
+    //   但**只能向外加厚**（内缘 ≤11.115 穿 11.106 红线）⇒ reflLat 偏移 −0.06→−0.05，内缘
+    //   保持 11.15−0.035=11.115（9mm 余量不变）、外缘 11.185<11.2 不穿梁；+0 tri（已是 box
+    //   只改尺寸，V78 A/B 贴图调参已证不可辨，几何厚度才是唯一可辨途径）。
+    const reflGeo = new THREE.BoxGeometry(0.07, 0.13, 0.22);
     this.geometries.push(reflGeo);
     const reflMat = new THREE.MeshStandardMaterial({
       color: 0xf6f4ec,
@@ -1252,13 +1290,14 @@ export class Track {
       const f = track.at(s);
       const heading = Math.atan2(f.tangent.x, f.tangent.z);
       rq.setFromAxisAngle(up, heading);
-      // 反光片贴上梁内侧（guardrailLateral − 0.06），随护栏分段外移（现代弯 14.5）。
+      // 反光片贴上梁内侧（guardrailLateral − 0.05），随护栏分段外移（现代弯 14.5）。
       // R-BUG（可选）内缘侵入修复：原偏移 −0.1 ⇒ reflLat=11.1、Box 厚 0.05 ⇒ 内缘
       // 11.075 < 车走廊红线 11.106（railLimit 10.1 + 车半宽 1.006）→ 侵入 3.1cm。
-      // 现改 −0.06 ⇒ 内缘 = 11.14 − 0.025 = 11.115 > 11.106（余 9mm），现代弯
-      // reflLat=14.44、内缘 14.415 > 走廊 13.006（余 1.41m）；外缘 11.165 < 护栏 11.2
-      // 不穿梁。⚠ 主理人原建议 −0.075（内缘 11.10）仍差 6mm 未过红线，故取 −0.06。
-      const reflLat = guardrailLateral(s) - 0.06;
+      // P1-3 改 −0.06（厚 0.05）⇒ 内缘 11.14−0.025=11.115 > 11.106（余 9mm）。
+      // P1-4 反光片加厚 0.05→0.07 但**只能向外加厚**（内缘 ≤11.115 穿红线）⇒ 偏移再收
+      // 至 −0.05 ⇒ reflLat=11.15、内缘 11.15−0.035=11.115（9mm 余量不变）、外缘
+      // 11.185<11.2 不穿梁；现代弯 reflLat=14.45、内缘 14.415 > 走廊 13.006（余 1.41m）。
+      const reflLat = guardrailLateral(s) - 0.05;
       for (const side of [-1, 1]) {
         p.set(
           f.center.x + f.right.x * side * reflLat + f.up.x * 0.78,

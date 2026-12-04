@@ -12,7 +12,9 @@
  *   · 腾空（anchor 抬升）⇒ 随锚点抬升。
  */
 import { describe, expect, it } from 'vitest';
-import { CAM_MIN_CLEARANCE, clampCameraAboveGround } from '../src/render/CameraRig';
+import { CAM_MIN_CLEARANCE, clampCameraAboveGround, clampCameraToSurface } from '../src/render/CameraRig';
+import { setTrackMode } from '../src/track/nordschleife';
+import { surfaceHeight } from '../src/track/surface';
 
 describe('V76 相机避穿地钳位 clampCameraAboveGround', () => {
   it('默认机位不触发：clampCameraAboveGround(1.5, 0, 0.4) === 1.5', () => {
@@ -43,5 +45,36 @@ describe('V76 相机避穿地钳位 clampCameraAboveGround', () => {
       expect(v).toBeGreaterThanOrEqual(prev - 1e-12);
       prev = v;
     }
+  });
+});
+
+describe('V81 相机贴地钳位 clampCameraToSurface（以相机自身表面为参考）', () => {
+  it('默认机位（相机高于表面）不触发、构图零变化', () => {
+    setTrackMode('suedschleife');
+    const s = 3600;
+    const lat = 0;
+    const surf = surfaceHeight(s, lat);
+    expect(clampCameraToSurface(surf + 2, s, lat)).toBe(surf + 2);
+  });
+
+  it('拖到地下钳到表面 + 余量（非锚点参考）', () => {
+    setTrackMode('suedschleife');
+    const s = 3600;
+    const lat = 0;
+    const surf = surfaceHeight(s, lat);
+    expect(clampCameraToSurface(surf - 10, s, lat)).toBeCloseTo(surf + CAM_MIN_CLEARANCE, 6);
+  });
+
+  it('orbit 12m 拖拽到 phi 上限不钻地（audit1 场景：r=12、phi=π−0.2）', () => {
+    setTrackMode('suedschleife');
+    const s = 3600;
+    const carY = surfaceHeight(s, 0);
+    // 拖拽到 phi=π−0.2 ⇒ 相机 y = carY+1.2 + r·cos(φ)（cos(π−0.2)=−0.980）
+    const camY = carY + 1.2 + 12 * Math.cos(Math.PI - 0.2);
+    const lat = 12; // 相机横向偏移（约 r·sin(φ)，取最大横向 12m）
+    const clamped = clampCameraToSurface(camY, s, lat);
+    expect(clamped).toBeGreaterThanOrEqual(surfaceHeight(s, lat) + CAM_MIN_CLEARANCE);
+    // 且钳位后相机确实高于其所在处表面（钻地解除）
+    expect(clamped).toBeGreaterThan(surfaceHeight(s, lat));
   });
 });

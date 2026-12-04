@@ -32,6 +32,7 @@ import {
   SUED_SINK_PEAK
 } from '../src/track/surface';
 import { getTrack, setTrackMode } from '../src/track/nordschleife';
+import { COLUMNS } from '../src/render/Landscape';
 
 /** 南环山体段（SUED_MOUNTAIN_SECTIONS = [1500,700,18]/[3600,800,22]/[5800,750,20]） */
 const SECTIONS: ReadonlyArray<readonly [number, number, number]> = [
@@ -40,10 +41,9 @@ const SECTIONS: ReadonlyArray<readonly [number, number, number]> = [
   [5800, 750, 20]
 ];
 
-/** Landscape.COLUMNS（render/Landscape.ts 第 33-35 行）—— 与 surface.GRID_COLS 逐位一致的静态真源 */
-const LANDSCAPE_COLUMNS: readonly number[] = [
-  -1400, -800, -420, -220, -120, -60, -24, -8, 8, 24, 60, 120, 220, 420, 800, 1400
-];
+/** Landscape.COLUMNS（render/Landscape.ts 导出）—— 与 surface.GRID_COLS 逐位一致的静态真源。
+ *  V81 起从真实渲染模块导入（替代硬编码副本，P1-C），断言逐位相等锁「渲染列=函数列」同源。 */
+const LANDSCAPE_COLUMNS: readonly number[] = COLUMNS;
 
 /** 真实网格口径：列间线性插值（= 已渲染网格在 lat 处的高程；用导出 GRID_COLS 全列） */
 function gridLinearInterp(s: number, lat: number): number {
@@ -116,6 +116,42 @@ describe('南环山体（V74 回归 · V79 远带衰减 + 函数-网格同源 ·
     expect(maxErr).toBeLessThan(0.5);
   });
 
+  it('V81 山体沿 s 起伏（打破均匀圆顶）且峰仍高于路面（「山体高于路」保持）', () => {
+    setTrackMode('suedschleife');
+    // 起伏：同一段窗内 mountainRise@220 随 s 变化（非均匀圆顶；裸坡读作人工坡的修法）
+    const r1 = mountainRise(3600, 220);
+    const r2 = mountainRise(3450, 220);
+    const r3 = mountainRise(3750, 220);
+    expect(Math.max(r1, r2, r3) - Math.min(r1, r2, r3)).toBeGreaterThan(1);
+    // 峰仍高于路面：各段中心及 ±120m 处 lat=220 均在**该处**路面上方（起伏不把峰压到路下；
+    // ⚠ 用同 s 路面比较 —— 路面沿 s 有坡度，段中心 vs ±120m 的 roadY 不同，跨 s 比较会误判）
+    for (const [sc] of SECTIONS) {
+      const roadY = surfaceHeight(sc, 0);
+      expect(terrainHeight(sc, 220)).toBeGreaterThan(roadY);
+      for (const ds of [-120, 120]) {
+        const s = sc + ds;
+        expect(terrainHeight(s, 220)).toBeGreaterThan(surfaceHeight(s, 0));
+      }
+    }
+    // 驾驶表面零影响：|x|≤24 起伏 gate 恒 0（山体不顶穿路肩/路面）
+    for (const [sc] of SECTIONS) {
+      for (const lat of [-24, -8, 0, 8, 24]) {
+        expect(mountainRise(sc, lat)).toBe(0);
+      }
+    }
+  });
+
+  it('V81 铁律保持：远带 lat≥420 抬升恒 0、北环满幅不受南环起伏影响', () => {
+    setTrackMode('suedschleife');
+    for (const [sc] of SECTIONS) {
+      expect(mountainRise(sc, 420)).toBe(0);
+      expect(mountainRise(sc + 120, 420)).toBe(0);
+    }
+    setTrackMode('nordschleife');
+    expect(terrainHeight(13400, 300)).toBeGreaterThan(20);
+    setTrackMode('suedschleife');
+  });
+
   it('路肩/路面 |x|≤24 不抬升（铁律 gate sstep(30,60) 保持）', () => {
     setTrackMode('suedschleife');
     for (const [sc] of SECTIONS) {
@@ -141,9 +177,9 @@ describe('南环山体（V74 回归 · V79 远带衰减 + 函数-网格同源 ·
     //   （任务书原拟「lat 边界 ≈0」与「网格下沉」不相容，详见改动清单遗留项）
     expect(suedFoldSink(5200, -420)).toBeCloseTo(SUED_SINK_PEAK, 6);
     expect(suedFoldSink(5200, -800)).toBeCloseTo(SUED_SINK_PEAK, 6);
-    // s 窗外交界 → 0（ramp 端点 4840/5330）
-    expect(suedFoldSink(4840, -610)).toBe(0);
-    expect(suedFoldSink(5330, -610)).toBe(0);
+    // s 窗外交界 → 0（V81 加宽后 ramp 端点 4770/5400；满幅平台 [4940,5230] 不动）
+    expect(suedFoldSink(4770, -610)).toBe(0);
+    expect(suedFoldSink(5400, -610)).toBe(0);
     // 北环恒 0
     setTrackMode('nordschleife');
     expect(suedFoldSink(5200, -610)).toBe(0);
