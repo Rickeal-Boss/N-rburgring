@@ -46,8 +46,10 @@ export function roadTexture(anisotropy: number): THREE.CanvasTexture {
    * 尺度：1024px=14m 横向（pxPerM≈73.1）、880px=12m 纵向（73.3）——2.4m 条石 ≈ 176px。 */
   const crackRng = makeLcg(0xa5c30d); // 独立种子，避免扰动既有条石明暗抖动序列
   // 裂缝：细黑裂纹，低频分布（每 12m 贴图周期约 3 条），带分叉，边缘留 margin 保证平铺无缝
+  // V85 · B5 裂缝密度 3→5（用户指令「路面裂缝/修补密度」）：种子不动（保确定性）、
+  //   只增条数 ⇒ 每 12m tile 多 2 条裂缝，读作更旧化的沥青。+0 tri/+0 DC（贴图烘焙）。
   ctx.lineCap = 'round';
-  const crackCount = 3;
+  const crackCount = 5;
   for (let c = 0; c < crackCount; c++) {
     let x = 70 + crackRng() * (size - 140);
     let y = 70 + crackRng() * (height - 140);
@@ -88,8 +90,10 @@ export function roadTexture(anisotropy: number): THREE.CanvasTexture {
   }
 
   // 修补补丁：深色矩形沥青块（不同明度），带边界缝与内部噪点 —— 低频（每周期约 2-3 块）
+  // V85 · B5 修补密度 3→5（用户指令「路面裂缝/修补密度」）：种子不动（保确定性）、
+  //   只增块数 ⇒ 每 12m tile 多 2 块修补，读作更多补丁的旧沥青。+0 tri/+0 DC（贴图烘焙）。
   const patchRng = makeLcg(0x9b7de1);
-  const patchCount = 3;
+  const patchCount = 5;
   for (let p = 0; p < patchCount; p++) {
     const pw = (1.3 + patchRng() * 1.2) * pxPerM; // 1.3~2.5m 宽
     const ph = (1.5 + patchRng() * 1.9) * pxPerM; // 1.5~3.4m 长
@@ -161,7 +165,9 @@ export function shoulderTexture(anisotropy: number): THREE.CanvasTexture {
   // V78 · 增强水冲沟凹痕：条痕数 9→12、暗沟 alpha 上限 0.15→0.22、略加宽 ⇒
   // 法线同源 Sobel 在沟槽处梯度更大、读作更深的冲沟。全高填充 + 横向 soft 渐变
   // ⇒ v 方向天然无缝（不依赖 y 卷绕）。
-  for (let i = 0; i < 12; i++) {
+  // V85 · B6 路肩水冲沟增强（用户指令「路肩水冲沟增强」）：沟 12→16（读作更密的水流冲痕）。
+  // 种子不动（保确定性）、只增条数 ⇒ 每 4m tile 多 4 条沟。+0 tri/+0 DC（贴图烘焙）。
+  for (let i = 0; i < 16; i++) {
     const cx = 8 + rng() * (W - 16);
     const halfW = 5 + rng() * 15;
     const dark = i % 3 !== 0; // 约 1/3 为浅色干痕，其余为深色冲沟
@@ -175,7 +181,9 @@ export function shoulderTexture(anisotropy: number): THREE.CanvasTexture {
     ctx.fillRect(cx - halfW, 0, halfW * 2, H);
   }
   // 沿 v 的断续短沟（局部加深，读作水冲细节；长度 40~150px ≈ 0.3~1.2m）
-  for (let i = 0; i < 20; i++) {
+  // V85 · B6 断续短沟 20→26（用户指令「路肩水冲沟增强」）：种子不动（保确定性）、
+  //   只增条数 ⇒ 每 4m tile 多 6 条短沟。+0 tri/+0 DC（贴图烘焙）。
+  for (let i = 0; i < 26; i++) {
     const x = 6 + rng() * (W - 12);
     const y = rng() * H;
     const len = 40 + rng() * 110;

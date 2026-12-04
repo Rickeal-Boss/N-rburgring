@@ -38,9 +38,9 @@ import { getTrack } from '../track/nordschleife';
 const HILL_COLOR_NEAR = 0x9a9a86;
 /** 角度分段（三角带 2 面/段 ⇒ 480 面/圈，低模剪影足够平滑） */
 const SEGMENTS = 240;
-/** 近环山脊高度区间 m（spec A3：60→80 / 140→200） */
-const NEAR_H_MIN = 80;
-const NEAR_H_MAX = 200;
+/** 近环山脊高度区间 m（spec A3：60→80 / 140→200；V85 剪影稍高读连绵远山） */
+const NEAR_H_MIN = 95;
+const NEAR_H_MAX = 230;
 /** V2 山脊顶点色：基部略暗（沉入雾霭）、脊线 1.0（勾出天光高光/背光层次）。
  *  V49 地平线雾霭软化：0.85 → **0.50**（近）/0.48（外）/0.45（第三）——
  *  远山**脚部**加深到≈地形暗色（87,81,59），与地形软融合（消 Δ44 硬边），

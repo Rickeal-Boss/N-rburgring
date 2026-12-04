@@ -798,10 +798,16 @@ describe('J · GT3 极端工况代码计算分析（V82 · 压路缘/压路肩�
         ` | road maxYaw=${road.maxYaw.toFixed(4)} shoulder maxYaw=${shoulder.maxYaw.toFixed(4)}`
     );
     // ⚠ 只断言 slip：路肩车尾更滑（松散面发飘，与 I 块同口径）。**不断言 maxYaw 更大** ——
-    //   实测路肩 maxYaw 反而**更低**（0.18 < 0.25）：松砾石后轴失附 → 车对转向的 yaw 响应
+    //   实测路肩 maxYaw 反而**更低**（0.1787 < 0.2496）：松砾石后轴失附 → 车对转向的 yaw 响应
     //   减弱（外推下推头），同时轮胎打滑更狠（slip 更大）——这正是「压路肩打滑、救不回」的
     //   GT3 物理（滑移 ↑ 但横摆响应 ↓，车尾甩不出去、只原地打滑）。
+    // ⚠ B-3 口径说明：本块「路肩 maxYaw 更低」**仅在 road(lat0) vs shoulder(lat9.5) 大 gap
+    //   （1.0 vs 0.96）成立**；K-2 的 plat(9.5)=0.1787 vs deep(10.1)=0.2077 是**小 gap
+    //   （0.96 vs 0.93）开环内不单调**（护栏交互主导横摆）——两口径**不矛盾**，
+    //   勿按本块标题误判 K-2「deep.maxYaw 反增」为异常。
     expect(shoulder.maxSlip).toBeGreaterThan(road.maxSlip); // 路肩车尾更滑（松散面发飘）
+    // B-3 锁大 gap 口径：路肩（9.5）横摆响应 < 路面（0）（0.1787 < 0.2496）。
+    expect(shoulder.maxYaw).toBeLessThan(road.maxYaw);
   });
 
   it('(4) ABS 联合工况脉动（D 块口径）：制动减速度出现可量化脉动', () => {

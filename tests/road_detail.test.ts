@@ -27,7 +27,8 @@ import {
   surfaceHeight,
   terrainHeight
 } from '../src/track/surface';
-import { getTrack } from '../src/track/nordschleife';
+import { getTrack, resetTrack, setTrackMode } from '../src/track/nordschleife';
+import { computeRailEndSpecs, buildRailEndTriangles, raceLineShade } from '../src/render/Track';
 
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -274,5 +275,63 @@ describe('V76 程序化法线贴图（任务 D · albedo 灰度 → Sobel → No
     expect(trackSrc).toMatch(/normalScale = new THREE\.Vector2\(NORMAL_STRENGTH\.armco/);
     // 性能红线：不改 flatShading
     expect(trackSrc).not.toMatch(/flatShading/);
+  });
+});
+
+describe('V85 赛道细节（P1/P2）· 数值断言', () => {
+  const roadTex = readFileSync(resolve(ROOT, 'src/render/scene/roadTexture.ts'), 'utf8');
+  const trackSrc = readFileSync(resolve(ROOT, 'src/render/Track.ts'), 'utf8');
+
+  it('路面裂缝 5 / 修补 5（每 12m tile，种子不动保确定性）', () => {
+    expect(roadTex).toMatch(/const crackCount = 5;/);
+    expect(roadTex).toMatch(/const patchCount = 5;/);
+    // 种子不变（保确定性，只增条数）
+    expect(roadTex).toMatch(/makeLcg\(0xa5c30d\)/); // crackRng
+    expect(roadTex).toMatch(/makeLcg\(0x9b7de1\)/); // patchRng
+  });
+
+  it('路肩水冲沟 16 / 断续短沟 26（每 4m tile）', () => {
+    expect(roadTex).toMatch(/for \(let i = 0; i < 16; i\+\+\)/);
+    expect(roadTex).toMatch(/for \(let i = 0; i < 26; i\+\+\)/);
+  });
+
+  it('护栏端头三角 count=8 且内缘>11.106（4 窗 × 2 端头）', () => {
+    resetTrack();
+    setTrackMode('nordschleife');
+    const specs = computeRailEndSpecs();
+    expect(specs.length).toBe(8);
+    for (const sp of specs) {
+      // 端头内缘 = lat（只下压外折、不内移）≫ 11.106 穿模红线
+      expect(sp.lat).toBeGreaterThan(11.106);
+      expect(sp.lat).toBeCloseTo(14.5, 1); // 满值窗口边缘
+    }
+    // 几何：8 端 × 3 三角 × 3 索引 = 72，位置全部有限
+    const geo = buildRailEndTriangles();
+    expect((geo.getIndex() as { count: number }).count).toBe(72);
+    const pos = geo.getAttribute('position') as { array: Float32Array };
+    for (let i = 0; i < pos.array.length; i++) {
+      expect(Number.isFinite(pos.array[i])).toBe(true);
+    }
+  });
+
+  it('弯心磨损带存在（racing-line 深磨：弯心色更暗）', () => {
+    // 直道 0.32 → 满切入 0.18 → 弯心最深 0.06（读作深色积碳线）
+    expect(raceLineShade(0)).toBeCloseTo(0.32, 9);
+    expect(raceLineShade(0.006)).toBeCloseTo(0.18, 9);
+    expect(raceLineShade(0.01)).toBeCloseTo(0.06, 9);
+    expect(raceLineShade(0.01)).toBeLessThan(raceLineShade(0.006)); // 弯心更深
+    // 源级守卫：深磨代码存在（防重构删除）+ 并入既有 racing-line IM（+0 DC）
+    expect(trackSrc).toMatch(/raceLineShade\(ac\)/);
+    expect(trackSrc).toMatch(/RACE_WEAR_DARKEN/);
+    expect(trackSrc).toMatch(/marks\.setColorAt\(idx, col\)/);
+  });
+
+  it('反光片微反光增强（B3 · emissive 0x2c2a24，黄昏/夜视更亮）', () => {
+    expect(trackSrc).toMatch(/emissive: 0x2c2a24/);
+  });
+
+  it('路缘石分段磨边（B4 · 红白交界 1px 深灰，读作磨边/污渍）', () => {
+    expect(trackSrc).toMatch(/rgba\(48,44,40,0\.72\)/);
+    expect(trackSrc).toMatch(/V85 · B4 红白交界边缘磨边/);
   });
 });

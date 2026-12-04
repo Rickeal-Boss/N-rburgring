@@ -17,9 +17,10 @@ const BUFFER = 900;
 const R_MIN = 2200;
 const BASE_DROP = 160;
 const RIDGE_BASE_TINT = 0.5;
-/** 三圈参数：radiusScale / [hMin,hMax] / phase */
+/** 三圈参数：radiusScale / [hMin,hMax] / phase（V85 近环 H 80~200 → 95~230，剪影稍高读连绵远山；
+ *  外环/第三圈仅探针保留历史口径，FarHills 实际只建近环） */
 const RINGS: ReadonlyArray<{ scale: number; h: readonly [number, number]; phase: number }> = [
-  { scale: 1, h: [80, 200], phase: 0 },
+  { scale: 1, h: [95, 230], phase: 0 },
   { scale: 1.4, h: [100, 150], phase: 1.3 },
   { scale: 1.9, h: [130, 200], phase: 2.6 }
 ];

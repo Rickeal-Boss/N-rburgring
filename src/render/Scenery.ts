@@ -57,14 +57,18 @@ export interface SlopeTreePlacement {
  *
  * 两段（均只在 `mode==='suedschleife'` 非空；`band` 区分归属）：
  *   · **坡面带** lat∈[60,300]、step 16 + 40% 伴生树（±3m s / ±4m lat，读作自然簇状林），
- *     独立 LCG **0x5eedf00d**，gate `mountainRise(s,lat)>2`（山体坡面才种）；
- *   · **近路带** lat∈[30,60]、step 30，独立 LCG **0xa11ce5**，gate `mountainRise(s,220)>2`
- *     （山体**窗生效**判据：峰值列 0.741·amp 处 >2 当且仅当 s 落在山体段窗内 —— V83 分析
+ *     独立 LCG **0x5eedf00d**，gate `mountainRise(s,lat)>8`（山体坡面才种）；
+ *   · **近路带** lat∈[30,60]、step 30，独立 LCG **0xa11ce5**，gate `mountainRise(s,220)>7`
+ *     （山体**窗生效**判据：峰值列 0.741·amp 处 >7 当且仅当 s 落在山体段窗内 —— V83 分析
  *     发现 `mountainRise(s,lat)` 在 |lat|≤60 恒 0；V84 起 profile [24,0]→[60,0.035] 使
  *     lat 30~60 own-lat rise>0（坡脚），但保留窗生效判据语义不变，勿改回）。
+ * V85（南环 3 段→9 段连续覆盖）：gate 阈值 2→8（坡面）/2→7（近路）—— 9 段窗重叠使
+ *   坡面带候选 ×3、近路带 gate 几乎全放行，若阈值不变树数 663→2567（+66k tri 超红线）；
+ *   提升阈值后 976（坡面 370 / 近路 606，+25.4k tri，红线内；树集中峰值、近路带读连绵
+ *   路旁林）。LCG 种子/序列/放置参数不变（仅 gate 过滤更严 —— 任务书允许微调 gate 阈值）。
  * 独立 LCG 保证互不扰动（坡面带序列与 V82/V83 逐点不变）；gate 失败不消费 rnd（与 V83 一致）。
  * 返回 `{s,lat,rotY,scale,scaleY,h,sat,l}[]`（纯数据）：Scenery 用它构建 InstancedMesh
- * （terrainPoint 落地 + compose），测试用它断言密度（分段 436/226 = 662）。
+ * （terrainPoint 落地 + compose），测试用它断言密度（V85 段 370/606 = 976）。
  * 纯函数（无 canvas / 无 DOM），Node 可复算。
  */
 export function generateSlopeForest(mode: string): SlopeTreePlacement[] {
@@ -83,10 +87,10 @@ export function generateSlopeForest(mode: string): SlopeTreePlacement[] {
       l: 0.14 + rnd() * 0.1
     });
   };
-  // 坡面带（lat 60~300，step 16，40% 伴生树，独立 LCG 0x5eedf00d）
+  // 坡面带（lat 60~300，step 16，40% 伴生树，独立 LCG 0x5eedf00d；V85 gate >8 控预算）
   const rndS = makeLcg(0x5eedf00d);
   const placeSlope = (s: number, lat: number): void => {
-    if (mountainRise(s, lat) < 2) return; // 不在山体坡面（窗缘/谷地不种），不消费 rndS
+    if (mountainRise(s, lat) < 8) return; // 不在山体坡面（窗缘/谷地不种），不消费 rndS
     place('slope', s, lat, rndS);
   };
   for (const [sc, hw] of SUED_MOUNTAIN) {
@@ -100,10 +104,10 @@ export function generateSlopeForest(mode: string): SlopeTreePlacement[] {
       }
     }
   }
-  // 近路带（lat 30~60，step 30，独立 LCG 0xa11ce5，gate mountainRise(s,220)>2）
+  // 近路带（lat 30~60，step 30，独立 LCG 0xa11ce5，gate mountainRise(s,220)>7；V85 控预算）
   const rndN = makeLcg(0xa11ce5);
   const placeNear = (s: number, lat: number): void => {
-    if (mountainRise(s, 220) < 2) return; // 此 s 无山体坡面（窗缘/谷地不种），不消费 rndN
+    if (mountainRise(s, 220) < 7) return; // 此 s 无山体坡面（窗缘/谷地不种），不消费 rndN
     place('near', s, lat, rndN);
   };
   for (const [sc, hw] of SUED_MOUNTAIN) {
@@ -694,8 +698,8 @@ export class Scenery {
         } else {
           blTrunks.setMatrixAt(bi, m);
           blCanopies.setMatrixAt(bi, m);
-          // 阔叶：暖绿 色相 0.20~0.30 / 明度 0.16~0.26 / 饱和 0.30~0.45
-          col.setHSL(0.20 + rnd() * 0.10, 0.30 + rnd() * 0.15, 0.16 + rnd() * 0.10);
+          // 阔叶：暖绿 色相 0.20~0.30 / 明度 0.18~0.28 / 饱和 0.30~0.45（V85 明度略升读受光林）
+          col.setHSL(0.20 + rnd() * 0.10, 0.30 + rnd() * 0.15, 0.18 + rnd() * 0.10);
           blCanopies.setColorAt(bi, col);
           bi++;
         }

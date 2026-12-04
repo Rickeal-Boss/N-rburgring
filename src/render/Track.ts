@@ -78,6 +78,30 @@ const RACE_SMOOTH_PASS = 3;
 /** 透明度（比刹车痕 0.55 轻，读作「走线橡胶」而非「重刹痕迹」） */
 const RACE_OPACITY = 0.32;
 
+/* ── V85 · B1 弯心深磨（corner apex deep carbon）参数 ──────────────────────
+ * 真实纽北走线在**弯心**橡胶堆积最深（积碳线），直道浅、弯道深。现有赛车线已
+ * 「越弯越浓」（V48：0.32→0.18），本轮对 |curv|>RACE_CURV_FULL 的段**再压深一档**，
+ * 读作「弯道深色积碳线」。
+ *
+ * 实现口径（+0 tri/+0 DC 硬约束）：并入 racing-line 既有 InstancedMesh（同材质、
+ * 同几何、不新增实例），只压深 `instanceColor`。⚠ MeshBasicMaterial 的 alpha 是
+ * 材质全局（无法逐实例设 opacity），故「不透明度 0.5」的效果用 instanceColor 压暗
+ * 到近黑等效表达（感知 α 随颜色压暗而加深）；带宽沿用既有 RACE_BAND_W（0.28m 基，
+ * 弯道被 V48 加宽到 1.5×）。 */
+/** 弯心深磨的曲率爬升带（m⁻¹）：|curv| 从 RACE_CURV_FULL 到 +此值渐至最深 */
+const RACE_WEAR_RANGE = 0.004;
+/** 最深额外压暗（灰度 0.18 → 0.06，读作近黑积碳） */
+const RACE_WEAR_DARKEN = 0.12;
+
+/** V85 · B1 赛车线着色（灰度 0..1）：直道 0.32、满切入 0.18、弯心最深 0.06。
+ * 纯函数（导出供测试数值断言，零 three/零 DOM）：|curv| 越大越深，
+ * |curv|>RACE_CURV_FULL 再叠弯心深磨。 */
+export function raceLineShade(ac: number): number {
+  const k = Math.min(1, ac / RACE_CURV_FULL);
+  const kWear = Math.min(1, Math.max(0, (ac - RACE_CURV_FULL) / RACE_WEAR_RANGE));
+  return 0.32 - 0.14 * k - RACE_WEAR_DARKEN * kWear;
+}
+
 /* ── V17 砾石缓冲带（gravel runoff）参数 ────────────────────────────────
  * 弯道**外侧**路肩上的砾石跑偏区（与 V16 刹车痕迹配套：刹车痕在入弯入口的
  * 路面、砾石带横跨出口外侧路肩）。全部并入 1 个合并 mesh（1 DC / 1 材质 /
@@ -357,6 +381,107 @@ function strip(x0: number, y0: number, x1: number, y1: number, u0 = 0, u1 = 1): 
   ];
 }
 
+/* ── V85 · B2 护栏端头（Armco 端头弯折）参数 ──────────────────────────────
+ * 真实纽北在径流弯护栏末端把 Armco 端头**下压弯折**（≤30°），读作防穿刺的
+ * 「turned-down end」。本波在 4 个现代径流弯窗口（4300/5875/9500/12310，与
+ * guardrail.ts MODERN_CENTERS 北环 4 弯同源，**剔除** Brünnchen 18250 谷地径流带——
+ * 其 |c|<0.002 近直、无几何弯、无可见端头）× 2 端头 = 8 处，各加一个小三角楔
+ * （并入 beam 合并 mesh，+24 tri / +0 DC）。端头三角下压角 ≤30°、内缘保持
+ * >11.106 穿模红线（端头放在满值窗口边缘 lat=14.5，内缘 14.5 ≫ 红线，勿内移）。 */
+/** 现代径流弯窗口中心（m，几何定位；与 guardrail.ts MODERN_CENTERS 北环 4 弯一致，
+ * 剔除 Brünnchen 18250——其无几何弯、非端头可辨） */
+const RAIL_END_CENTERS: ReadonlyArray<number> = [4300, 5875, 9500, 12310];
+/** 端头所在 = 窗口满值边缘（m）：与 guardrail.ts PLATEAU 一致（|s−center|≤50 满值） */
+const RAIL_END_PLATEAU = 50;
+/** 端头下压外移（m）：梁高 0.40m（0.43→0.83）× tan(30°) ≈ 0.231 ⇒ 下压角 ≈30° ≤30° */
+const RAIL_END_FOLD = 0.23;
+/** 端头沿 tangent 收尾（m）：下压楔的弧长展开 */
+const RAIL_END_RUNOUT = 0.23;
+
+/** 一个护栏端头位姿（s = 端头弧长、side = +1/−right、lat = 护栏横向、foldDir = 下压收尾方向） */
+export interface RailEndSpec {
+  s: number;
+  side: number;
+  lat: number;
+  foldDir: number;
+}
+
+/** V85 · B2 现代径流弯护栏端头表（4 窗 × 2 端头 = 8 处）。
+ * 纯函数（零 three/零 DOM，供测试数值断言）：端头在满值窗口边缘（center±PLATEAU）、
+ * 弯道外侧（curv>0 左弯 ⇒ +right 外侧、curv<0 右弯 ⇒ −right 外侧）、
+ * lat = guardrailLateral(s)（满值 14.5）。内缘 = lat − 0（端头只下压外折、不内移）
+ * ≫ 11.106 穿模红线。 */
+export function computeRailEndSpecs(): RailEndSpec[] {
+  const track = getTrack();
+  const L = track.length;
+  const specs: RailEndSpec[] = [];
+  for (const c of RAIL_END_CENTERS) {
+    const curv = track.at(c).curvature;
+    const side = curv > 0 ? 1 : -1; // 弯道外侧（左弯 curv>0 ⇒ +right 外侧）
+    for (const sEnd of [c - RAIL_END_PLATEAU, c + RAIL_END_PLATEAU]) {
+      const s = ((sEnd % L) + L) % L;
+      specs.push({ s, side, lat: guardrailLateral(s), foldDir: sEnd > c ? 1 : -1 });
+    }
+  }
+  return specs;
+}
+
+/** V85 · B2 护栏端头下压三角楔（并入 beam 合并 mesh）。
+ * 每个端头 3 个三角：端帽（A-B-C）+ 外侧斜压面（A-C-D）+ 内侧斜压面（A-B-D），
+ * 读作 Armco「turned-down end」。A=梁顶（y0.83）、B=梁底（y0.43）、C=端头下压外折点
+ * （lat+FOLD、底）、D=沿 tangent 收尾点（s+foldDir·RUNOUT、底）。
+ * ⚠ at() 返回复用对象：先拷出 f 的 center/right/up、推完 A/B/C 数值，再取 f2 求 D
+ * （防覆写）。uv = (梁高分数, s/4) 与 beam 的 vScale 4 同口径。 */
+export function buildRailEndTriangles(): THREE.BufferGeometry {
+  const track = getTrack();
+  const L = track.length;
+  const pos: number[] = [];
+  const uv: number[] = [];
+  const idx: number[] = [];
+  let vi = 0;
+  for (const sp of computeRailEndSpecs()) {
+    const f = track.at(sp.s);
+    const fc = f.center;
+    const fr = f.right;
+    const fu = f.up;
+    const lat = sp.side * sp.lat;
+    const latOut = sp.side * (sp.lat + RAIL_END_FOLD);
+    const P = (
+      c: { x: number; y: number; z: number },
+      r: { x: number; y: number; z: number },
+      u: { x: number; y: number; z: number },
+      lx: number,
+      ly: number
+    ): void => {
+      pos.push(c.x + r.x * lx + u.x * ly, c.y + r.y * lx + u.y * ly, c.z + r.z * lx + u.z * ly);
+    };
+    // A 梁顶、B 梁底、C 端头下压外折点（先推完再取 f2，防 at() 覆写）
+    P(fc, fr, fu, lat, 0.83);
+    P(fc, fr, fu, lat, 0.43);
+    P(fc, fr, fu, latOut, 0.43);
+    // D 沿 tangent 收尾点
+    const sD = ((sp.s + sp.foldDir * RAIL_END_RUNOUT) % L + L) % L;
+    const f2 = track.at(sD);
+    P(f2.center, f2.right, f2.up, latOut, 0.43);
+    // uv：u = 梁高分数（0 底 / 1 顶）、v = s/4（与 beam vScale 4 同口径）
+    uv.push(1, sp.s / 4); // A 顶
+    uv.push(0, sp.s / 4); // B 底
+    uv.push(0, sp.s / 4); // C 底
+    uv.push(0, sD / 4);   // D 底
+    // 3 三角：端帽 A-B-C、外侧斜压 A-C-D、内侧斜压 A-B-D
+    idx.push(vi, vi + 1, vi + 2, vi, vi + 2, vi + 3, vi, vi + 1, vi + 3);
+    vi += 4;
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pos), 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(uv), 2));
+  geo.setIndex(idx);
+  geo.computeVertexNormals();
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+
 /**
  * 弧长区间 ribbon（V43，Karussell 混凝土带用）：只沿 s∈[s0,s1] 放样，非闭合。
  * 与 buildRibbon 同口径（`f.center + f.right·x + f.up·y` 沿 bank 面），v 从 s0 起算
@@ -510,6 +635,12 @@ function kerbTexture(): THREE.CanvasTexture {
   ctx.fillRect(0, size / 2 - 1.5, size, 3);
   ctx.fillRect(0, 0, size, 2.4);
   ctx.fillRect(0, size - 2.4, size, 2.4);
+  // V85 · B4 红白交界边缘磨边（用户指令「路缘石分段磨边」）：在红漆与白漆交界的
+  // 红侧边缘叠 1px 深灰（读作石条磨边/污渍——红漆边缘被车轮/轮胎磨损露出灰石）。
+  // 与既有 3px 石缝叠压 ⇒ 红 → 1px 深灰 → 深色石缝 → 白，读得出漆面边缘磨损。
+  // 零几何改动 / 零 DC（贴图烘焙）。
+  ctx.fillStyle = 'rgba(48,44,40,0.72)';
+  ctx.fillRect(0, size / 2 - 2.5, size, 1);
   // 缝旁浅色磨损高光（读作石缘磕碰露白）
   ctx.fillStyle = 'rgba(226,220,210,0.24)';
   ctx.fillRect(0, size / 2 + 2, size, 1.2);
@@ -1158,7 +1289,9 @@ export class Track {
       buildRibbon(strip(-11.2, 0.43, -11.2, 0.53), 4, 4, true, undefined, railDynX),
       buildRibbon(strip(11.2, 0.43, 11.2, 0.53), 4, 4, true, undefined, railDynX),
       buildRibbon(strip(-11.2, 0.73, -11.2, 0.83), 4, 4, true, undefined, railDynX),
-      buildRibbon(strip(11.2, 0.73, 11.2, 0.83), 4, 4, true, undefined, railDynX)
+      buildRibbon(strip(11.2, 0.73, 11.2, 0.83), 4, 4, true, undefined, railDynX),
+      // V85 · B2 现代径流弯护栏端头下压三角（并入 beam 合并 mesh，8 端 × 3 tri = +24 tri / +0 DC）
+      buildRailEndTriangles()
     ]);
     this.geometries.push(beamGeo);
     const beam = new THREE.Mesh(beamGeo, beamMat);
@@ -1271,11 +1404,13 @@ export class Track {
     //   只改尺寸，V78 A/B 贴图调参已证不可辨，几何厚度才是唯一可辨途径）。
     const reflGeo = new THREE.BoxGeometry(0.07, 0.13, 0.22);
     this.geometries.push(reflGeo);
+    // V85 · B3 反光片微反光增强（用户指令「黄昏/夜视更亮」）：emissive 0x1c1a16 → 0x2c2a24，
+    // 反光片在低光/黄昏自发光更明显（读作高反光陶瓷片）。+0 tri/+0 DC（只改材质参数）。
     const reflMat = new THREE.MeshStandardMaterial({
       color: 0xf6f4ec,
       roughness: 0.32,
       metalness: 0.25,
-      emissive: 0x1c1a16
+      emissive: 0x2c2a24
     });
     this.materials.push(reflMat);
     const reflPerSide = Math.floor(track.length / 20);
@@ -1741,10 +1876,11 @@ export class Track {
       tv.set(f.tangent.x, f.tangent.y, f.tangent.z);
       basis.makeBasis(rv, uv, tv);
       q.setFromRotationMatrix(basis);
-      // 走线越弯越浓（直道 0.32、急弯 0.18），读作「走线橡胶」
+      // 走线越弯越浓（直道 0.32、急弯 0.18），读作「走线橡胶」；V85 弯心再压深
+      // （|curv|>0.006 段 → 最深 0.06），读作「弯道深色积碳线」。
       const ac = Math.abs(curv);
       const k = Math.min(1, ac / RACE_CURV_FULL);
-      const g = 0.32 - 0.14 * k;
+      const g = raceLineShade(ac);
       col.setRGB(g, g, g);
       // V48：弯道带宽 ×(1+0.5k)（满曲率 1.5×：0.28→0.42m，沉积更宽），直道 1×
       wide.set(1 + 0.5 * k, 1, 1);
