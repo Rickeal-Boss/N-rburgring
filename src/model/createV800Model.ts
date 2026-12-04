@@ -1289,9 +1289,9 @@ export function createZunjieV800LuxuryMPVModel(options: ProceduralModelOptions =
     addHoodDetail("hood-seam-l", "机盖接缝左", 0.008, 0.004, 0.90, -0.80, 0.0205, 0.00, seamMat);
     addHoodDetail("hood-seam-r", "机盖接缝右", 0.008, 0.004, 0.90, 0.80, 0.0205, 0.00, seamMat);
     // ② 机盖进气口（机盖中前部中央格栅：深色板 + 2 条浮起横肋形成格栅脊线）
-    addHoodDetail("hood-intake", "机盖进气口格栅", 0.52, 0.006, 0.20, 0.00, 0.020, 0.00, seamMat);
-    addHoodDetail("hood-intake-rib1", "机盖进气口肋条1", 0.52, 0.004, 0.022, 0.00, 0.0255, -0.05, seamMat);
-    addHoodDetail("hood-intake-rib2", "机盖进气口肋条2", 0.52, 0.004, 0.022, 0.00, 0.0255, 0.05, seamMat);
+    addHoodDetail("hood-intake", "机盖进气口格栅", 0.60, 0.006, 0.20, 0.00, 0.020, 0.00, seamMat);
+    addHoodDetail("hood-intake-rib1", "机盖进气口肋条1", 0.60, 0.004, 0.022, 0.00, 0.0255, -0.05, seamMat);
+    addHoodDetail("hood-intake-rib2", "机盖进气口肋条2", 0.60, 0.004, 0.022, 0.00, 0.0255, 0.05, seamMat);
     // ③ 风挡雨刮×2（细长条，略抬离风挡玻璃下沿，黑色；微八字停驻位）
     addHoodDetail("wiper-l", "雨刮左", 0.42, 0.006, 0.045, 0.28, 0.062, 0.38, wiperMat, -0.14);
     addHoodDetail("wiper-r", "雨刮右", 0.34, 0.006, 0.045, -0.20, 0.066, 0.38, wiperMat, 0.20);

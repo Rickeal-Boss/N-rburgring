@@ -30,6 +30,9 @@ import { mountainRise, SUED_MOUNTAIN } from '../track/surface';
 import { LodSplitter } from './Track';
 import { createAshlarTexture } from './scene/ashlarTexture';
 
+/** V82 南环坡面林带存活棵数（构造后回填；供测试锚定密度，零渲染影响）。 */
+export let slopeForestCount = 0;
+
 /* ── 设计埋根/抬升常量（P0-2）：与「错位」区分，均为有意的落地偏移 ───────────
  * ROCK_LIFT / GRAVEL_LIFT：散石/碎石抬升量（防 z-fight、大半埋土露小半观感）；
  * TREE_SINK：树干下沉量（斜坡上不悬空）；
@@ -628,7 +631,10 @@ export class Scenery {
      * 「人工坡」——只加起伏（surface.southMountainMod）不足以自然，需植被。
      * 只在南环 mode 生效：mountainRise(s,lat)>2m 的坡面散布冷杉（复用 trunkGeo/canopyGeo +
      * trunkMat/canopyMat，零新增几何/材质），独立 LCG —— 不扰动主 rnd 序列，原 ~2600 树逐点不变。
-     * 预算：~200 棵 × 40 tri ≈ 8000 tri；+2 DC（trunk/canopy 各一 IM）。 */
+     * V82 · 林带加密（审查建议① · 用户「南环7.7km山体高于路面处理」）：步长 26→16m（密度
+     * ×1.63）+ 40% 概率伴生树（±3m s / ±4m lat 抖动，读作自然簇状林）⇒ 存活 ~380-420 棵。
+     * 预算 ~+1.6 万 tri（40 tri/棵），仍在红线内；保持独立 LCG、mountainRise≥2 门槛、
+     * lat∈[60,300] 带、TREE_SINK、scale/HSL 域 —— 逐项不变。+2 DC（trunk/canopy 各一 IM）。 */
     if (getCurrentMode() === 'suedschleife') {
       const rndS = makeLcg(0x5eedf00d);
       const sMats: THREE.Matrix4[] = [];
@@ -638,24 +644,32 @@ export class Scenery {
       const se = new THREE.Euler();
       const ssc = new THREE.Vector3();
       const scol = new THREE.Color();
+      const placeSlopeTree = (s: number, lat: number): void => {
+        if (mountainRise(s, lat) < 2) return; // 不在山体坡面（窗缘/谷地不种）
+        terrainPoint(s, lat, sp);
+        sp.y -= TREE_SINK;
+        se.set(0, rndS() * Math.PI * 2, 0);
+        sq.setFromEuler(se);
+        const scale = 0.6 + rndS() * 0.8;
+        ssc.set(scale, scale * (0.85 + rndS() * 0.3), scale);
+        sMats.push(new THREE.Matrix4().compose(sp, sq, ssc));
+        scol.setHSL(0.24 + rndS() * 0.08, 0.25 + rndS() * 0.15, 0.14 + rndS() * 0.10);
+        sCols.push(scol.clone());
+      };
       for (const [sc, hw] of SUED_MOUNTAIN) {
-        for (let s = sc - hw; s <= sc + hw; s += 26) {
+        for (let s = sc - hw; s <= sc + hw; s += 16) {
           for (const side of [-1, 1]) {
             // 坡面横向带 [60,300]（>55m 主树线之外，不与主树重叠；<< 山体峰 220 覆盖）
             const lat = side * (60 + rndS() * 240);
-            if (mountainRise(s, lat) < 2) continue; // 不在山体坡面（窗缘/谷地不种）
-            terrainPoint(s, lat, sp);
-            sp.y -= TREE_SINK;
-            se.set(0, rndS() * Math.PI * 2, 0);
-            sq.setFromEuler(se);
-            const scale = 0.6 + rndS() * 0.8;
-            ssc.set(scale, scale * (0.85 + rndS() * 0.3), scale);
-            sMats.push(new THREE.Matrix4().compose(sp, sq, ssc));
-            scol.setHSL(0.24 + rndS() * 0.08, 0.25 + rndS() * 0.15, 0.14 + rndS() * 0.10);
-            sCols.push(scol.clone());
+            placeSlopeTree(s, lat);
+            // V82 伴生树：40% 概率在 ±3m s / ±4m lat 抖动放第二棵（簇状，读作自然林）
+            if (rndS() < 0.4) {
+              placeSlopeTree(s + (rndS() * 6 - 3), lat + (rndS() * 8 - 4));
+            }
           }
         }
       }
+      slopeForestCount = sMats.length;
       if (sMats.length > 0) {
         const sTrunks = new THREE.InstancedMesh(trunkGeo, trunkMat, sMats.length);
         const sCanopies = new THREE.InstancedMesh(canopyGeo, canopyMat, sMats.length);

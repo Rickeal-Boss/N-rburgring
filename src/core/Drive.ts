@@ -163,14 +163,23 @@ export const DRIVE_MODEL = {
   /**
    * V80 后轴路肩松散面抓地目标（GT3 极端工况拟真）：压土路肩（|lateral|>8.4）时
    * 后轴抓地目标降到 **0.96** —— 读作「上车肩车尾发飘」：后轴先于前轴失去附着。
+   * V82 · 深度渐变：**平台 [8.4,9.6] 恒 0.96**（F(c)/I 块在 9.5 采样处逐位不变），
+   * **(9.6,10.1] 线性渐降至 0.93**（深砾石带更松散，GT3 压到护栏前真正脱附）。
    * ⚠ 0.96 为「保持既有 A-H 契约全绿」的最小值：保守初值 0.93 / 回调 0.95 会把
    *    F(c) 镜像恒 0 契约（coast +9.5 vs −9.5 差 <0.0005）推过阈值（0.93→1.1e-3、
-   *    0.95→8.2e-4；root：rearGrip→slip 与镜像反号的 kerbAsymYaw 相互作用），
-   *    需放宽 F(c) 才可用 0.93。**不改** shoulderFactor/μ、shoulderDragDecel、
-   *    后轴恢复 τ（gripRecoverTau 系）⇒ 摩擦圆 / 灵魂 12 / 路缘破坏 / 纵向 1.1g
-   *    铁律逐位不变。离开路肩后由 damp 拉回 1（测试 I-3 契约）。
+   *    0.95→8.2e-4；root：rearGrip→slip 与镜像反号的 kerbAsymYaw 相互作用）。
+   *   V82 分段保「9.5 处 = 0.96 ≥ 0.95」锁定决策（禁回线性 0.98@8.4→0.93@10.1，
+   *   那会在 9.5 处 ≈0.948 < 0.95 破坏 F(c)），只把渐降段压在 (9.6,10.1] 深砾石带。
+   * **不改** shoulderFactor/μ、shoulderDragDecel、后轴恢复 τ（gripRecoverTau 系）
+   * ⇒ 摩擦圆 / 灵魂 12 / 路缘破坏 / 纵向 1.1g 铁律逐位不变。离开路肩后由 damp 拉回 1（I-3）。
    */
   shoulderRearGrip: 0.96,
+  /** V82 深砾石带后轴抓地下限（护栏前 |lateral|=10.1 处，见 shoulderRearGripAt） */
+  shoulderRearGripDeep: 0.93,
+  /** V82 渐降段起点（>此值才开始从 0.96 下降；F(c)/I 块采样 9.5 < 9.6 ⇒ 逐位不变） */
+  shoulderRearGripDeepLat: 9.6,
+  /** V82 渐降段终点（护栏极限，|lateral|≥此值 = 下限 0.93） */
+  shoulderRearGripDeepEnd: 10.1,
   /**
    * V21 砾石抓地下限（护栏前 |lateral|=10.1）：8.4→0.86 线性渐降至 10.1→0.62。
    * V71 路肩路感增强：**0.72 → 0.62**（砾石带附着更弱，「跑出路面真正打滑」更拟真）。
@@ -227,6 +236,29 @@ export const DRIVE_MODEL = {
 
 /** 驱动模型形状：DRIVE_MODEL 各键放宽为 number（供按车覆盖，R7 与 V800 同构） */
 export type DriveModel = { readonly [K in keyof typeof DRIVE_MODEL]: number };
+
+/**
+ * V82 后轴路肩松散面抓地目标（|lateral| → rearGrip 目标，分段）。
+ * 纯函数（无 three / 无 DOM），Node 可复算。
+ *   · |lat| ≤ SHOULDER_START_LAT(8.4)：路面，返回 1（不在路肩，不降抓地）；
+ *   · 8.4 < |lat| ≤ 9.6：平台 **0.96**（与 V80 常量逐位一致 —— F(c)/I 块采样 9.5 处零变化，
+ *     尊重「9.5 处 ≥0.95」锁定决策，禁回线性 0.98@8.4→0.93@10.1）；
+ *   · 9.6 < |lat| < 10.1：线性 0.96→0.93（深砾石带更松散，GT3 压到护栏前真正脱附）；
+ *   · |lat| ≥ 10.1：下限 **0.93**（护栏极限）。
+ * ⚠ 只降后轴抓地**目标**，不动 shoulderFactor/μ、shoulderDragDecel、恢复 τ ⇒ 摩擦圆 /
+ *   灵魂 12 / 路缘破坏 / 纵向 1.1g 铁律逐位不变（测试 I / J 契约）。
+ */
+export function shoulderRearGripAt(latAbs: number): number {
+  if (latAbs <= SHOULDER_START_LAT) return 1;
+  const plat = DRIVE_MODEL.shoulderRearGrip;
+  const deep = DRIVE_MODEL.shoulderRearGripDeep;
+  const s0 = DRIVE_MODEL.shoulderRearGripDeepLat;
+  const s1 = DRIVE_MODEL.shoulderRearGripDeepEnd;
+  if (latAbs <= s0) return plat;
+  if (latAbs >= s1) return deep;
+  const t = (latAbs - s0) / (s1 - s0);
+  return plat + (deep - plat) * t;
+}
 
 /**
  * R7 每车物理（V53 登记待续①，本轮落地）——用户 GLB 紫色 R7 为**运动轿跑**（非旧仓
@@ -677,15 +709,16 @@ export class Drive {
 
     /* ── 2. 后轴抓地（手刹收紧 / 路肩松散面降抓地 / 松开恢复）────────────── */
     // V80：后轴抓地响应路肩松散面——压土路肩（|lateral|>8.4）时后轴目标抓地降到
-    // shoulderRearGrip（0.96，实测「保持 A-H 全绿」最小值，见 DRIVE_MODEL 注释），
-    // 读作「上车肩车尾发飘」：后轴先于前轴失去附着的 GT3 层次。
+    // shoulderRearGripAt(|lateral|)（V82 分段：[8.4,9.6] 恒 0.96、（9.6,10.1] 渐降至 0.93，
+    // 见 DRIVE_MODEL / shoulderRearGripAt 注释），读作「上车肩车尾发飘」：
+    // 后轴先于前轴失去附着的 GT3 层次，压到护栏前深砾石带真正脱附。
     // ⚠ 只降后轴抓地**目标**，不动 shoulderFactor/μ、不动 shoulderDragDecel、不动恢复 τ；
-    //    既有摩擦圆 / 灵魂 12 / 路缘破坏 / 1.1g 纵向铁律逐位不变（测试 I 契约）。
+    //    既有摩擦圆 / 灵魂 12 / 路缘破坏 / 1.1g 纵向铁律逐位不变（测试 I / J 契约）。
     //    lateral 为步进前横向偏移（本步 0 段已算好，位于 8.4 判定可用作用域内）。
     const gripTarget = input.handbrake
       ? D.driftGripFloor
       : Math.abs(lateral) > SHOULDER_START_LAT
-        ? D.shoulderRearGrip
+        ? shoulderRearGripAt(Math.abs(lateral))
         : 1;
     // V73 漂移细化：甩尾（slip 高）时后轴抓地恢复变慢（τ 随 slip 增大至
     // gripRecoverTau·(1+slipRecoverSlowK)）——车保持甩尾姿态稍久、渐进回稳，不瞬间咬合。

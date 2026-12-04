@@ -456,6 +456,8 @@ export const GLASS_DARK_PRIVACY_OPACITY = 0.82;
  * 玻璃材质目标不透明度（P1-1 抽取纯函数，Node 可复算；行为与内联逻辑逐位一致）。
  * · glass-dark（侧窗 greenhouse）→ GLASS_DARK_PRIVACY_OPACITY（0.82 贴膜压暗）；
  * · glass-clear（前挡/风挡）→ 钳 [0.66,0.72]（保持可透，能看路，**不**压到 0.8）；
+ *   ⚠ 实测 high 档 base=0.7 落在窗内（返回 0.7）、low/medium base≤0.66 恒取下限 0.66 ——
+ *   区间实际只用到 [0.66,0.7]；opacityFor 上限若想让 [0.7,0.72] 也生效需提 base，勿误读注释。
  * · 其它玻璃/crystal → 按档位降级（fallback×0.94 与 opacityFor×0.9 取大）。
  * ⚠ 只算不透明度；金属度/粗糙度/envMap 等仍留在内联分支（非本函数职责）。
  */

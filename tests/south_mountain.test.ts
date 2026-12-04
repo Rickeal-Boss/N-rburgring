@@ -33,6 +33,7 @@ import {
 } from '../src/track/surface';
 import { getTrack, setTrackMode } from '../src/track/nordschleife';
 import { COLUMNS } from '../src/render/Landscape';
+import { makeLcg } from '../src/util/math';
 
 /** 南环山体段（SUED_MOUNTAIN_SECTIONS = [1500,700,18]/[3600,800,22]/[5800,750,20]） */
 const SECTIONS: ReadonlyArray<readonly [number, number, number]> = [
@@ -59,6 +60,23 @@ function gridLinearInterp(s: number, lat: number): number {
     }
   }
   return terrainHeight(s, last);
+}
+
+/**
+ * 网格环间线性（s 向）—— Landscape 每 ~8m 一 ring、环间线性渲染 ⇒ 已渲染网格在 s 处
+ * （非 ring 中心）的高程期望。⚠ 与 `gridLinearInterp`（lat 向）正交：本函数只做 s 向。
+ * 注意 surface.ts 的 terrainHeight(s,col) 用**连续 s**（hf 的 sin 周期 ~35m、sink ramp 170m），
+ * 而网格按 ring 采样后环间线性 ⇒ 两者在 s 向有残差（V82 P2-B 口径 ≤0.25m，对驾驶零影响）。
+ */
+function ringLinearInterp(s: number, col: number): number {
+  const track = getTrack();
+  const spacing = 8;
+  const n = Math.max(8, Math.round(track.length / spacing));
+  const step = track.length / n;
+  const s0 = Math.floor(s / step) * step;
+  const s1 = s0 + step;
+  const t = (s - s0) / step;
+  return terrainHeight(s0, col) + (terrainHeight(s1, col) - terrainHeight(s0, col)) * t;
 }
 
 describe('南环山体（V74 回归 · V79 远带衰减 + 函数-网格同源 · V80 折返带下沉窗）', () => {
@@ -210,5 +228,65 @@ describe('南环山体（V74 回归 · V79 远带衰减 + 函数-网格同源 ·
       // surfaceHeight(s,0) 在 |lat|≤7 不走 terrainHeight ⇒ 逐位等于路面解析式（无 sink 泄漏）
       expect(Math.abs(surfaceHeight(s, 0) - roadOnly)).toBeLessThan(1e-9);
     }
+  });
+
+  it('V82 s 向同源：|terrainHeight(s,col) − 网格环间线性| < 0.25（P2-B 口径，对驾驶零影响）', () => {
+    // V80 下沉窗 100→170m ramp / V81 山体起伏后，terrainHeight 用连续 s，Landscape 网格按
+    // ring 采样环间线性 ⇒ 两帧 s 向残差（实测 V80 全域 0.1669m / 下沉窗区 0.1834m）。
+    // 断言 < 0.25m（P2-B）；|lat|≤10.1 可驾驶表面不走 terrainHeight（surfaceHeight 解析式），
+    // 且下沉窗在 lat<-300、山体在 lat>30 ⇒ 本残差对驾驶/贴地零影响（勿改结构，只锁口径）。
+    setTrackMode('suedschleife');
+    const track = getTrack();
+    let maxErr = 0;
+    let maxAt = '';
+    // 下沉窗 ramp 区（s 向残差最大带）+ 山体段 + 全域抽样；列取负侧窗列 / 峰列 / 近带
+    const sampleCols = [-800, -610, -420, -220, -120, 0, 120, 220, 420, 800];
+    const sampleS: number[] = [];
+    for (let s = 4700; s <= 5480; s += 4) sampleS.push(s); // 下沉窗 ramp + 平台
+    for (let s = 1400; s <= 6000; s += 40) sampleS.push(s); // 山体段全域
+    for (const s of sampleS) {
+      for (const col of sampleCols) {
+        const err = Math.abs(terrainHeight(s, col) - ringLinearInterp(s, col));
+        if (err > maxErr) {
+          maxErr = err;
+          maxAt = `s=${s.toFixed(0)} col=${col}`;
+        }
+      }
+    }
+    console.log(`[south] s 向同源 maxErr = ${maxErr.toFixed(4)} @ ${maxAt}（P2-B 须 <0.25）`);
+    expect(maxErr).toBeLessThan(0.25);
+    // 闭合环：s 越过环尾不越界（s+step 在 0..length 内，getTrack().at 需合法 s）
+    expect(sampleS[sampleS.length - 1]).toBeLessThan(track.length - 8);
+  });
+
+  it('V82 坡面林带密度：存活数 ∈ [340,520]（步长16 + 40%伴生树，mountainRise≥2 门槛）', () => {
+    // 复刻 Scenery.ts 坡面林带循环（V82：步长16 + 40%伴生树 + 独立 LCG 0x5eedf00d），
+    // 只依赖纯函数 mountainRise（无 DOM）⇒ Node 可复算。V81 基线 26m 无伴生 ≈181 棵；
+    // V82 目标 ~400 棵（审查建议①「步长16~18m 或每点小簇」）；预算 436×40tri≈1.74 万 tri。
+    // ⚠ 若 Scenery 改 LCG 消费顺序/步长/概率，本断言会红 —— 正是要锁「密度契约」。
+    setTrackMode('suedschleife');
+    const rndS = makeLcg(0x5eedf00d);
+    let survived = 0;
+    const place = (s: number, lat: number): void => {
+      if (mountainRise(s, lat) < 2) return; // gate out，不消费 rndS（与 Scenery 一致）
+      survived++;
+      rndS(); rndS(); rndS(); rndS(); rndS(); rndS(); // rotY/scale/scaleY/HSL×3
+    };
+    for (const [sc, hw] of SECTIONS) {
+      for (let s = sc - hw; s <= sc + hw; s += 16) {
+        for (const side of [-1, 1]) {
+          const lat = side * (60 + rndS() * 240);
+          place(s, lat);
+          if (rndS() < 0.4) {
+            const ds = rndS() * 6 - 3;
+            const dlat = rndS() * 8 - 4;
+            place(s + ds, lat + dlat);
+          }
+        }
+      }
+    }
+    console.log(`[south] slope forest survived = ${survived}（V82 目标 ~400，预算红线内）`);
+    expect(survived).toBeGreaterThanOrEqual(340);
+    expect(survived).toBeLessThanOrEqual(520);
   });
 });
