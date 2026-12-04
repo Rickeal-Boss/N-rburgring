@@ -28,17 +28,15 @@
 import * as THREE from 'three';
 import { getTrack } from '../track/nordschleife';
 import { terrainHeight } from '../track/surface';
+import { COLUMNS } from '../track/columns';
+export { COLUMNS }; // V83 单一真源 re-export（测试仍从本文件导入，指向同一常量）
 import { canvasTexture, makeCanvas } from '../util/canvasTex';
 import { makeLcg } from '../util/math';
 
-/** 横向列（对称，从最左到最右） */
-/** 地形网格横向列（全列，含负半侧）—— 与 `track/surface.GRID_COLS` **逐位一致**。
+/** 地形网格横向列（全列，含负半侧）—— V83 起为 `track/columns.COLUMNS` 唯一真源（单一常量）。
  *  V81 起导出（P1-C）：测试从本文件导入真实列，替代测试内硬编码副本，锁「渲染列 =
- *  函数列」同源（改渲染列忘改测试副本的坑）。⚠ surface.ts 的 GRID_COLS 是**函数真源**，
- *  本列是**渲染列**，二者被测试断言逐位相等。 */
-export const COLUMNS: readonly number[] = [
-  -1400, -800, -420, -220, -120, -60, -24, -8, 8, 24, 60, 120, 220, 420, 800, 1400
-];
+ *  函数列」同源（改渲染列忘改测试副本的坑）。⚠ surface.ts 的 GRID_COLS 现指向同一常量
+ *  （track/columns.COLUMNS），本列与函数列**同一引用**（V83 单一真源，不再逐位相等）。 */
 
 /** 平滑阶跃：x 在 [edge0,edge1] 内 0→1，边缘外钳制（列间曲率连续） */
 function sstep(edge0: number, edge1: number, x: number): number {

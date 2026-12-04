@@ -289,4 +289,31 @@ describe('南环山体（V74 回归 · V79 远带衰减 + 函数-网格同源 ·
     expect(survived).toBeGreaterThanOrEqual(340);
     expect(survived).toBeLessThanOrEqual(520);
   });
+
+  it('V83 近路林带密度：新增 ∈ [180,260]（步长30 + 独立 LCG 0xa11ce5 + mountainRise(s,220)≥2 gate）', () => {
+    // 复刻 Scenery.ts V83 近路林带循环（lat∈[30,60]、步长 30、独立 LCG 0xa11ce5、gate
+    // mountainRise(s,220)≥2 —— 山体窗生效判据）。⚠ 坡面带（0x5eedf00d）序列不受影响。
+    // 预算：≤250 棵 × 26 tri/棵 ≈ 6.5k tri（单棵 trunk 12 + canopy 14 = 26 ≤32）。新增
+    // +0 DC（并入既有 sTrunks/sCanopies InstancedMesh）。
+    setTrackMode('suedschleife');
+    const rndN = makeLcg(0xa11ce5);
+    let nearSurvived = 0;
+    const place = (s: number, lat: number): void => {
+      if (mountainRise(s, 220) < 2) return; // 此 s 无山体坡面，不消费 rndN（与 Scenery 一致）
+      nearSurvived++;
+      rndN(); rndN(); rndN(); rndN(); rndN(); rndN(); // rotY/scale/scaleY/HSL×3
+    };
+    for (const [sc, hw] of SECTIONS) {
+      for (let s = sc - hw; s <= sc + hw; s += 30) {
+        for (const side of [-1, 1]) {
+          place(s, side * (30 + rndN() * 30));
+        }
+      }
+    }
+    console.log(`[south] near-road forest survived = ${nearSurvived}（V83 目标 ≤250，tri 增量 ≤6.5k）`);
+    expect(nearSurvived).toBeGreaterThanOrEqual(180);
+    expect(nearSurvived).toBeLessThanOrEqual(260);
+    // 总数（坡面 436 + 近路）供 slopeForestCount 口径
+    console.log(`[south] slopeForestCount 总数 ≈ 436 + ${nearSurvived} = ${436 + nearSurvived}`);
+  });
 });

@@ -263,7 +263,8 @@ export function clampCameraAboveGround(
  * 相机横向偏移可达 12m —— 相机所在处的地形可能远低于/高于锚点，锚点参考不够
  * （audit1 实测相机 y=−9.421m vs 地形 0.64m ⇒ 地下 ~10m）。本函数改以相机自身
  * (s,lat) 的 `surfaceHeight`（覆盖路面/路缘/路肩/地形全剖面）为参考，只钳 y、
- * 零改 x/z/视线；默认机位（相机高于表面）恒不触发、构图零变化。
+ * 不改 x/z 与注视点（钳位后 lookAt 会随位置变视线方向，属正确语义）；默认机位
+ * （相机高于表面）恒不触发、构图零变化。
  * 纯函数（Node 可复算），供 update() orbit/free 分支调用 + 单测。
  */
 export function clampCameraToSurface(
@@ -548,8 +549,10 @@ export class CameraRig {
       const cp = Math.cos(this.flyPitch);
       const step = deltaY > 0 ? -1.5 : 1.5; // 上滚(拉远)为正前进的逆：deltaY>0 = 后退
       this.flyPos.x += -Math.sin(this.flyYaw) * cp * step;
-      this.flyPos.y = Math.max(0.2, this.flyPos.y + Math.sin(this.flyPitch) * step);
+      // V83 P0 · 防钻地：去掉世界硬下限 Math.max(0.2,...)，改按 flyPos 自身表面钳 y。
+      this.flyPos.y += Math.sin(this.flyPitch) * step;
       this.flyPos.z += -Math.cos(this.flyYaw) * cp * step;
+      this.clampFlyToSurface(this.flyPos);
       return;
     }
     this.userZoom = clamp(this.userZoom * (deltaY > 0 ? 1.1 : 0.9), 0.55, 2.2);
@@ -576,7 +579,10 @@ export class CameraRig {
       // forward_h = (-sin yaw, -cos yaw)，right = forward_h × up = (cos yaw, -sin yaw)
       this.flyPos.x += (cy * strafe - sy * fwd) * step;
       this.flyPos.z += (-sy * strafe - cy * fwd) * step;
-      this.flyPos.y = Math.max(0.2, this.flyPos.y + up * step); // 防钻地
+      // V83 P0 · 防钻地：去掉世界硬下限 Math.max(0.2,...)（高于 0.2m 的路段向下拖即钻地），
+      // 改按 flyPos 自身 (s,lat) 表面钳 y（clampFlyToSurface）。
+      this.flyPos.y += up * step;
+      this.clampFlyToSurface(this.flyPos);
       return;
     }
     // 右向 = 视线 × 上，水平投影归一
@@ -608,6 +614,23 @@ export class CameraRig {
     this.flyActive = false;
   }
 
+  /**
+   * V83 P0 · free 飞航态穿地钳位：以 flyPos 自身 (s,lat) 处 surfaceHeight 为参考钳 y。
+   * 与 update() orbit/free 分支（clampCameraToSurface 调用点）同一 closestS/at/clat 公式，
+   * 只钳 y、不改 x/z 与注视点（钳位后 lookAt 会随位置变视线方向，属正确语义）。
+   * V81 深度审查实测：free 穿地 −7.4m、pan 高点地下 35m —— flyActive 早退分支此前绕过
+   * clampCameraToSurface，且 pan()/addZoom() 用世界硬下限 Math.max(0.2,...)（高于 0.2m 的
+   * 路段向下拖即钻地）。本钳位按相机自身 (s,lat) 表面钳 y，pan/addZoom 硬下限改走本钳位。
+   */
+  private clampFlyToSurface(pos: THREE.Vector3): void {
+    const cs = getTrack().closestS(pos.x, pos.z);
+    const cf = getTrack().at(cs);
+    const clat =
+      ((pos.x - cf.center.x) * cf.right.x + (pos.z - cf.center.z) * cf.right.z) /
+      (cf.right.x * cf.right.x + cf.right.z * cf.right.z || 1);
+    pos.y = clampCameraToSurface(pos.y, cs, clat);
+  }
+
   get isDragging(): boolean {
     return this.dragging;
   }
@@ -625,7 +648,11 @@ export class CameraRig {
     const pose = POSE;
 
     // R71 · 照片模式自由飞行早退分支：相机脱离车锚点，全世界游动。绕过 anchor+offset
-    // 绕车链路、绕过 free 世界钳位；near/fov 写回仍沿用当前机位 POSE。
+    // 绕车链路；near/fov 写回仍沿用当前机位 POSE。
+    // V83 P0 · 飞航态穿地钳位：此前本分支绕过下方 :730-737 的 clampCameraToSurface（该钳位
+    // 只在非 flyActive 的 orbit/free 分支执行）⇒ 高空路段向下拖会钻地。现先钳 flyPos 本身
+    // （状态连续、后续帧不残留地下），再 copy 到 cam.position；lookPt 由钳前 flyPos 算出 ⇒
+    // 钳位只升相机、视线随位置变化（正确语义），lookAt 保持在钳位后。
     if (this.flyActive) {
       const cp = Math.cos(this.flyPitch);
       const dir = this.tmpLook.set(
@@ -634,6 +661,7 @@ export class CameraRig {
         -Math.cos(this.flyYaw) * cp
       );
       const lookPt = this.tmpOffset.copy(this.flyPos).add(dir);
+      this.clampFlyToSurface(this.flyPos);
       cam.position.copy(this.flyPos);
       this.shake *= Math.exp(-dt / SHAKE_TAU);
       if (this.shake < 1e-4) this.shake = 0;
@@ -726,7 +754,8 @@ export class CameraRig {
     cam.position.y = clampCameraAboveGround(cam.position.y, this.anchor.y);
     // V81 P1-A · orbit/free 以相机自身表面为参考（audit1：orbit 12m 拖拽钻地 ~10m；
     //   锚点参考不够，改按相机 (s,lat) 处 surfaceHeight 钳 y）。只影响 orbit/free 用户
-    //   拖拽到 phi 上限的通道，默认机位恒不触发、构图零变化。
+    //   拖拽到 phi 上限的通道 + V83 P0 起 free 飞航态也纳入（flyActive 分支钳 flyPos），
+    //   默认机位恒不触发、构图零变化。
     if (this.mode === 'orbit' || this.mode === 'free') {
       const cs = getTrack().closestS(cam.position.x, cam.position.z);
       const cf = getTrack().at(cs);

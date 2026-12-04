@@ -12,8 +12,14 @@
  *   · 腾空（anchor 抬升）⇒ 随锚点抬升。
  */
 import { describe, expect, it } from 'vitest';
-import { CAM_MIN_CLEARANCE, clampCameraAboveGround, clampCameraToSurface } from '../src/render/CameraRig';
-import { setTrackMode } from '../src/track/nordschleife';
+import * as THREE from 'three';
+import {
+  CAM_MIN_CLEARANCE,
+  clampCameraAboveGround,
+  clampCameraToSurface,
+  CameraRig
+} from '../src/render/CameraRig';
+import { setTrackMode, getTrack } from '../src/track/nordschleife';
 import { surfaceHeight } from '../src/track/surface';
 
 describe('V76 相机避穿地钳位 clampCameraAboveGround', () => {
@@ -76,5 +82,68 @@ describe('V81 相机贴地钳位 clampCameraToSurface（以相机自身表面为
     expect(clamped).toBeGreaterThanOrEqual(surfaceHeight(s, lat) + CAM_MIN_CLEARANCE);
     // 且钳位后相机确实高于其所在处表面（钻地解除）
     expect(clamped).toBeGreaterThan(surfaceHeight(s, lat));
+  });
+});
+
+/**
+ * V83 P0 · free 飞航态穿地钳位回归。
+ * 背景（V81 深度审查 §一.1 / §三 P0）：`update()` 的 flyActive 早退分支（:629-660）绕过
+ * :730-737 的 clampCameraToSurface，且 `pan()`/`addZoom()` 对 flyPos.y 用世界硬下限
+ * Math.max(0.2,...) ⇒ 高于 0.2m 的路段（实测北环 s=8450 中心 y=35.55m）向下拖会钻地
+ * （free 穿地 −7.4m、pan 高点地下 35m）。V83 新增 clampFlyToSurface：flyActive 分支钳
+ * flyPos 本身，pan/addZoom 硬下限改走该钳位。本块用真实 CameraRig（three 在 Node 纯数学）
+ * 走 beginFly 播种 + update/pan/addZoom 全链路，断言相机/ flyPos 不钻地。
+ */
+describe('V83 free 飞航态不钻地', () => {
+  /** 在 s 处 lat=0 播种相机并进入 free 飞航态，返回 rig（flyPos=camera.position 播种值） */
+  function seedFly(s: number, yOff: number): CameraRig {
+    setTrackMode('suedschleife');
+    const rig = new CameraRig(16 / 9);
+    rig.setMode('free');
+    const f = getTrack().at(s);
+    rig.camera.position.set(f.center.x, surfaceHeight(s, 0) + yOff, f.center.z);
+    rig.beginFly(); // flyPos = camera.position（V83 前 flyActive 分支不钳 y）
+    return rig;
+  }
+
+  /** 按源码同一公式复算相机自身 (s,lat) 表面（closestS + at + clat） */
+  function surfaceAt(pos: THREE.Vector3): { cs: number; clat: number; surf: number } {
+    const cs = getTrack().closestS(pos.x, pos.z);
+    const cf = getTrack().at(cs);
+    const clat =
+      ((pos.x - cf.center.x) * cf.right.x + (pos.z - cf.center.z) * cf.right.z) /
+      (cf.right.x * cf.right.x + cf.right.z * cf.right.z || 1);
+    return { cs, clat, surf: surfaceHeight(cs, clat) };
+  }
+
+  it('update() 飞航态把 flyPos 钳到表面 + 余量（不再绕过 clampCameraToSurface）', () => {
+    const s = 8450;
+    const rig = seedFly(s, -10); // 高空段（s=8450 中心 y≈35.55m）下方 10m
+    rig.update(1 / 60, new THREE.Vector3(), 0);
+    const { surf } = surfaceAt(rig.camera.position);
+    expect(rig.camera.position.y).toBeGreaterThanOrEqual(surf + CAM_MIN_CLEARANCE - 1e-9);
+    // 且确实高于表面（钻地解除）
+    expect(rig.camera.position.y).toBeGreaterThan(surf);
+  });
+
+  it('pan 向下 40 次不钻地（flyPos 被 clampFlyToSurface 钳住）', () => {
+    const s = 8450;
+    const rig = seedFly(s, 2); // 表面上方 2m
+    rig.update(1 / 60, new THREE.Vector3(), 0);
+    for (let i = 0; i < 40; i++) rig.pan(0, 0, -1, 1 / 60); // 每次降 0.1m ×40 = 4m
+    const flyPos = (rig as unknown as { flyPos: THREE.Vector3 }).flyPos;
+    const { surf } = surfaceAt(flyPos);
+    expect(flyPos.y).toBeGreaterThanOrEqual(surf + CAM_MIN_CLEARANCE - 1e-9);
+  });
+
+  it('addZoom 向下 40 次不钻地（低头前进，flyPos 被钳住）', () => {
+    const s = 8450;
+    const rig = seedFly(s, 2);
+    rig.addLook(0, 100); // 低头 flyPitch = −0.4（addZoom 前进时向下）
+    rig.update(1 / 60, new THREE.Vector3(), 0);
+    for (let i = 0; i < 40; i++) rig.addZoom(-1); // 前进（step=+1.5）
+    const flyPos = (rig as unknown as { flyPos: THREE.Vector3 }).flyPos;
+    const { surf } = surfaceAt(flyPos);
+    expect(flyPos.y).toBeGreaterThanOrEqual(surf + CAM_MIN_CLEARANCE - 1e-9);
   });
 });

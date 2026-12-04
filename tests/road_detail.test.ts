@@ -133,6 +133,8 @@ describe('V76 路肩剖面 · 渲染/物理同源（唯一真源 shoulderSurface
   });
 
   it('全程连续无 Y 台阶（8.0→13.2 @0.1mm 扫描，单步 <1e-3）', () => {
+    // ⚠ 0.1mm × 5.2m × 4 s 值 ≈ 20.8 万次 surfaceHeight（其中 ~30% 经 terrainHeight/gridInterp），
+    //   实测 ~5.3s 逼近 vitest 默认 5s 超时 ⇒ 显式放宽到 30s（不改断言/扫描，只防机器负载误杀）。
     for (const s of [0, 5000, 10000, 17200]) {
       let prev = surfaceHeight(s, 8.0);
       for (let lat = 8.0 + 1e-4; lat <= 13.2; lat += 1e-4) {
@@ -143,7 +145,7 @@ describe('V76 路肩剖面 · 渲染/物理同源（唯一真源 shoulderSurface
       // 13.0 之后 = 纯地形
       expect(Math.abs(surfaceHeight(s, 13.5) - terrainHeight(s, 13.5))).toBeLessThan(1e-12);
     }
-  });
+  }, 30000);
 
   it('路肩带内 surfaceHeight 单调外降（无台阶/翻边）', () => {
     const track = getTrack();

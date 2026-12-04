@@ -179,6 +179,14 @@ export class Game {
   private prevZ = 0;
   private prevHeading = 0;
   private cycleIndex = 0;
+  /**
+   * V83 · GLB 车型机位表：cabin 系机位对 GLB 回退（GLB 单 mesh 无内饰，cabin 机位玩家会
+   * 看到车体碎片/蓝色块 —— V82 复测建议 A 观察项）。GLB 下把 cabin 从 C 键循环/数字直选
+   * 表中滤除；程序化车型保持原四机位。
+   */
+  private get views(): readonly CameraMode[] {
+    return this.useGlb ? CYCLE_VIEWS.filter((v) => v !== 'cabin') : CYCLE_VIEWS;
+  }
   private readonly startedAt = performance.now();
   private loadGateDone = false;
   private onReadyCallback: (() => void) | null = null;
@@ -424,7 +432,7 @@ export class Game {
       this.lap.resetLap();
       this.cycleIndex = 0;
       this.fx.clear();
-      this.rig.setMode(this.viewHash && CYCLE_VIEWS.includes(this.viewHash) ? this.viewHash : 'chase');
+      this.rig.setMode(this.viewHash && this.views.includes(this.viewHash) ? this.viewHash : 'chase');
       this.snapPrevPose();
     }
     this.menu.hide();
@@ -584,7 +592,7 @@ export class Game {
     if (this.phase !== 'menu') {
       const digit =
         code === 'Digit1' ? 1 : code === 'Digit2' ? 2 : code === 'Digit3' ? 3 : code === 'Digit4' ? 4 : 0;
-      const idx = digit !== 0 ? viewIndexForDigit(digit, CYCLE_VIEWS.length) : -1;
+      const idx = digit !== 0 ? viewIndexForDigit(digit, this.views.length) : -1;
       if (idx >= 0) {
         this.selectViewByIndex(idx);
         e.preventDefault();
@@ -636,15 +644,15 @@ export class Game {
   }
 
   private cycleCamera(): void {
-    this.selectViewByIndex(nextViewFor(this.cycleIndex, CYCLE_VIEWS.length));
+    this.selectViewByIndex(nextViewFor(this.cycleIndex, this.views.length));
   }
 
   /** V71 · 直选/循环机位落点共用：同步 cycleIndex + setMode + 音效 + HUD toast */
   private selectViewByIndex(index: number): void {
     this.cycleIndex = index;
-    this.rig.setMode(CYCLE_VIEWS[index]);
+    this.rig.setMode(this.views[index]);
     this.sfx.uiClick();
-    this.hud.showToast(`机位 ${VIEW_LABELS[CYCLE_VIEWS[index]]}`, false, 1200);
+    this.hud.showToast(`机位 ${VIEW_LABELS[this.views[index]]}`, false, 1200);
   }
 
   /**
@@ -674,6 +682,13 @@ export class Game {
     // ② 重建目标适配器（视觉不变；Drive 物理零影响）。V74 泛化到三车：GLB 按车选资产，
     //    程序化用 createV800CarAdapter（r7 取其涂装，ding/v800 用默认）。
     this.useGlb = next;
+    // V83 · GLB cabin 回退：GLB 单 mesh 无内饰，若切到 GLB 时正处 cabin 系机位（用户此前
+    // 在程序化车上看内饰），立即回退 hood（避免看到车体碎片/蓝色块），并同步 cycleIndex。
+    if (next && isInteriorMode(this.rig.mode)) {
+      const hoodIdx = this.views.indexOf('hood');
+      this.rig.setMode('hood');
+      this.cycleIndex = hoodIdx >= 0 ? hoodIdx : 0;
+    }
     this.car = next
       ? createGlbCarAdapter(
           Game.glbAssetUrl(
@@ -919,9 +934,9 @@ export class Game {
       this.onReadyCallback?.();
       this.onReadyCallback = null;
       if (this.autoStart && !this.started) this.startRun();
-      if (this.viewHash && CYCLE_VIEWS.includes(this.viewHash)) {
+      if (this.viewHash && this.views.includes(this.viewHash)) {
         this.rig.setMode(this.viewHash);
-        this.cycleIndex = CYCLE_VIEWS.indexOf(this.viewHash);
+        this.cycleIndex = this.views.indexOf(this.viewHash);
       }
     });
   }

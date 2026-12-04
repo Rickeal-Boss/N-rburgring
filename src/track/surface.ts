@@ -22,6 +22,7 @@
  *   —— 压路缘有真实「顶一下」、跑出路面车随地形下沉，不再悬浮；深路肩不再「陷进土里」。
  */
 import { getTrack, getCurrentMode, ROAD, KARUSSELL_S } from './nordschleife';
+import { COLUMNS } from './columns';
 
 /** 基准剖面（|x| → 相对路面中心的高差，m） */
 const PROFILE: readonly (readonly [number, number])[] = [
@@ -82,25 +83,24 @@ function tableLin(table: readonly (readonly [number, number])[], x: number): num
 }
 
 /**
- * 地形网格横向列（全列，含负半侧）—— 与 `render/Landscape.COLUMNS` **逐位一致**。
+ * 地形网格横向列（全列，含负半侧）—— V83 起为 `track/columns.COLUMNS` 的**别名**（单一真源）。
  * Landscape 网格**始终**在相邻列间**线性**渲染（列顶点由 terrainHeight 给出、列间直连）。
  * V79「函数-网格同源」：terrainHeight 的每个随 lat 变化分量都在这些列间分段线性，
  * 使纯函数值 = 已渲染网格（物件贴地误差→0），且列值不变 ⇒ 渲染画面零变化。
+ * ⚠ 保留导出别名仅兼容既有 import（测试/旧模块）；新增引用一律用 `track/columns.COLUMNS`。
  */
-export const GRID_COLS: readonly number[] = [
-  -1400, -800, -420, -220, -120, -60, -24, -8, 8, 24, 60, 120, 220, 420, 800, 1400
-];
+export const GRID_COLS: readonly number[] = COLUMNS;
 
-/** 列间分段线性插值（= 网格渲染口径）：在相邻 GRID_COLS 列取 fn 值后线性插值。
+/** 列间分段线性插值（= 网格渲染口径）：在相邻 COLUMNS 列取 fn 值后线性插值。
  *  列处返回 fn(列)（逐位 = 原始公式在列的值 ⇒ 网格顶点不变）。 */
 function gridInterp(lateral: number, fn: (col: number) => number): number {
-  if (lateral <= GRID_COLS[0]) return fn(GRID_COLS[0]);
-  const last = GRID_COLS[GRID_COLS.length - 1];
+  if (lateral <= COLUMNS[0]) return fn(COLUMNS[0]);
+  const last = COLUMNS[COLUMNS.length - 1];
   if (lateral >= last) return fn(last);
-  for (let i = 1; i < GRID_COLS.length; i++) {
-    if (lateral <= GRID_COLS[i]) {
-      const a = GRID_COLS[i - 1];
-      const b = GRID_COLS[i];
+  for (let i = 1; i < COLUMNS.length; i++) {
+    if (lateral <= COLUMNS[i]) {
+      const a = COLUMNS[i - 1];
+      const b = COLUMNS[i];
       const t = (lateral - a) / (b - a);
       return fn(a) + (fn(b) - fn(a)) * t;
     }
@@ -278,8 +278,9 @@ export function suedFoldSink(s: number, lateral: number): number {
  * 列间线性渲染，列值 = 原始公式 ⇒ 网格顶点逐位不变（**渲染画面零变化**），纯函数值 = 已
  * 渲染网格 ⇒ 物件贴地误差 → 0（原山体项 maxErr 4.458m / 岩石平均错位 0.505m）。
  * ⚠ s 方向不动（网格环距 8m，s 向 sin 波周期 ≥300m，8m 内变化可忽略），只做 lat 向线性化。
- * ⚠ V80 下沉窗（V81 加宽 170m ramp）/ V81 山体起伏后，s 向残留仍 ≤0.2m（实测 0.1834m，见 P2-B）——
- *    对驾驶零影响（|lat|≤10.1，且下沉窗/山体在 lat<-300 或 lat>30），勿为此改结构。
+ * ⚠ V80 下沉窗（V81 加宽 170m ramp）/ V81 山体起伏后，s 向残留仍 ≤0.2m——V81 ramp 加宽后
+ *   实测：窗区 0.12581m / 全域 0.12938m（见 south_mountain 测试）——对驾驶零影响
+ *   （|lat|≤10.1，且下沉窗/山体在 lat<-300 或 lat>30），勿为此改结构。
  */
 export function terrainHeight(s: number, lateral: number): number {
   const track = getTrack();

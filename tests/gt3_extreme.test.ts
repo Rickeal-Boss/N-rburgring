@@ -860,3 +860,235 @@ describe('J · GT3 极端工况代码计算分析（V82 · 压路缘/压路肩�
     }
   });
 });
+
+/**
+ * V83 · GT3 极端工况**深度包络**（K 块 · 用户重点「模拟 GT3 车手压路肩等极端工况」）。
+ *
+ * 纯代码计算分析（Drive 纯状态 120Hz 步进，零渲染/零 DOM），与 J 块同口径但加深：
+ *   K-1 压路缘深度扫描：30/50/80 m/s × 压缘深度 0.2/0.4/0.6m（单侧右前轮上缘），
+ *       断言 maxYaw/slip 有界（无 NaN/Inf/发散），并**记录**是否出现「路缘顶起→脱附」
+ *       物理层次（slip 阶跃 + yaw 先升后衰）；
+ *   K-2 单侧后轮失附（GT3 车手 trail-brake 入弯偏磨）：rearGrip 目标 0.96→0.93 突变，
+ *       断言 yaw 响应减弱（滑移↑但横摆↓ —— 车尾甩不出去只原地打滑，正确 GT3 表达）；
+ *   K-3 ABS 联合工况（压路肩 + 满刹 + 转向）：断言 ABS 调制频率按**累计 dt**（恒 ~8Hz，
+ *       与车速无关；V75 踩坑是累加 |v|·dt ⇒ 频率 8·v Hz 被混叠），总减速契约 ≤1.1g、无 NaN；
+ *   K-4 全极端组合 200 帧有界：位置/速度/横摆率/yaw 全有界。
+ *
+ * ⚠ 铁律：禁改 `shoulderRearGripAt` 分段值（9.5 处 ≥0.95 锁定）、禁改物理契约常数
+ * （摩擦圆 / 1.1g / 灵魂12）。⚠ 若某工况发现真实缺陷（发散/违反契约），只报告不擅自改
+ * 物理常数 —— 发现写进本文件顶部注释块由主理人裁决。
+ *
+ * ⚠ 1.1g 语义（V82 J-4 已证）：`state.accel` 是**原始合成减速度**（含制动 + 肩部阻力 +
+ * 风阻 + 滚阻 + 路缘 + 坡道），可略超 1.1g（J-4 实测 −11.01 m/s²）；「总纵向减速 ≤1.1g」
+ * 契约（physics.ts :898）专指 **brakeDecel + shoulderDrag**（模型内部 `min(·, ABS_MAX_DECEL)`
+ * 钳制），风阻/滚阻/路缘/坡道在其上叠加。故 K-3 对原始 accel 只断「有界 <1.5g」、并单独
+ * 用纯函数确认 shoulderDrag ≤1.1g（契约本身），不把「原始 accel ≤1.1g」当断言（会误判）。
+ *
+ * ═══ V83 分析发现（只报告，未改物理常数；由主理人裁决）══════════════════════
+ * K-2 实测（open-loop 直道 140km/h steer0.5 brake0.5 0.6s）：
+ *   后轴 rearGrip 目标突变 0.96（lat=9.5）→ 0.93（lat=10.1）**未**产生「yaw 响应减弱」——
+ *   实测 maxYaw：lat9.5=0.1788 / lat10.0=0.2058 / lat10.1=0.2077（**随深度反增**）；
+ *   且 minGrip：lat9.5=0.9634 / lat10.0=0.9549 / lat10.1=0.9639（10.1 反高于 10.0）。
+ *   根因：①0.03 的 grip 目标差太小，被开环轨迹动力学淹没 —— lat9.5 车外漂到护栏（finalLat
+ *   ≈10.10）、lat10.0/10.1 车内收（finalLat≈9.91/9.93），护栏交互差异主导横摆；②V82 J-3 的
+ *   「路肩 maxYaw<路面」成立只在**大 gap**（1.0 vs 0.96，road lat0 vs shoulder lat9.5），
+ *   小 gap（0.96 vs 0.93）在开环内不单调。⚠ 这是**表征发现非缺陷**（后轴失附的「滑移↑
+ *   横摆↓」仍由 J-3 大 gap 层证），若需「深带 yaw 更弱」需闭环保持 lat 或增大 gap，建议主理人定案。
+ */
+describe('K · V83 极端工况深度包络（压路缘深度扫描 / 单侧后轮失附 / ABS 联合 / 有界性）', () => {
+  /**
+   * 压缘深度语义（与 Drive :771 的 `depth = clamp((|lat|−7.5)/2,0,1)` 同口径）：
+   * 单侧前轮上缘 = 右前轮（latR = 车心 lateral + HALF_TRACK_M）压缘、左前轮（latL =
+   * 车心 − 0.87）仍在路面（depthL=0）。目标深度 d ⇒ latR = 7.5 + 2d（0.2/0.4/0.6 → 7.9/8.3/8.7）。
+   */
+  const HALF_TRACK = 0.87;
+  const KERB_START = 7.5;
+
+  /** 单侧右前轮压缘深度 d 的摆位：返回车心 lateral（左轮 latL=7.5+2d−1.74 恒在路面） */
+  const singleWheelLat = (d: number): number => KERB_START + 2 * d - HALF_TRACK;
+
+  /** 摆位到直道指定车心 lateral（沿 track.right），朝 +s，seed 速度 m/s */
+  const placeDrive = (lat: number, vMs: number): Drive => {
+    const d = new Drive();
+    d.teleportTo(STRAIGHT_S);
+    const f = getTrack().at(STRAIGHT_S);
+    d.state.x = f.center.x + f.right.x * lat;
+    d.state.z = f.center.z + f.right.z * lat;
+    d.state.heading = Math.atan2(f.tangent.x, f.tangent.z);
+    d.state.lateral = lat;
+    d.state.speed = vMs;
+    return d;
+  };
+
+  it('(1) 压路缘深度扫描（单侧前轮上缘）：30/50/80 m/s × 0.2/0.4/0.6m 全有界，记录顶起→脱附层次', () => {
+    const speeds = [30, 50, 80];
+    const depths = [0.2, 0.4, 0.6];
+    const findings: string[] = [];
+    let anyLayer = false;
+    for (const v of speeds) {
+      for (const dpt of depths) {
+        const rig = placeDrive(singleWheelLat(dpt), v);
+        const input = makeInput();
+        input.steer = 0.5;
+        input.brake = 0.3;
+        let maxYaw = 0;
+        let maxSlip = 0;
+        let maxLat = 0;
+        let slipPrev = rig.state.slip;
+        let slipStep = false;
+        let yawRose = false;
+        let yawDecayed = false;
+        const n = Math.round(HZ * 0.6);
+        for (let i = 0; i < n; i++) {
+          rig.step(DT, input);
+          const st = rig.state;
+          expect(Number.isFinite(st.x) && Number.isFinite(st.z)).toBe(true);
+          expect(Number.isFinite(st.speed)).toBe(true);
+          expect(Number.isFinite(st.slip)).toBe(true);
+          expect(Number.isFinite(st.yawRate)).toBe(true);
+          expect(Number.isFinite(st.heading)).toBe(true);
+          expect(Number.isFinite(st.roll) && Number.isFinite(st.pitch)).toBe(true);
+          maxYaw = Math.max(maxYaw, Math.abs(st.yawRate));
+          maxSlip = Math.max(maxSlip, Math.abs(st.slip));
+          maxLat = Math.max(maxLat, Math.abs(st.lateral));
+          // 脱附层次：slip 阶跃（单步 |Δ| > 0.02）
+          if (i > 0 && Math.abs(st.slip - slipPrev) > 0.02) slipStep = true;
+          slipPrev = st.slip;
+          // yaw 先升后衰（先 >0.05 后回落到 <0.03）
+          if (Math.abs(st.yawRate) > 0.05) yawRose = true;
+          if (yawRose && Math.abs(st.yawRate) < 0.03) yawDecayed = true;
+        }
+        expect(maxYaw).toBeLessThan(1.0);
+        expect(maxSlip).toBeLessThan(0.6);
+        expect(maxLat).toBeLessThan(10.3);
+        const layer = slipStep && yawRose && yawDecayed;
+        if (layer) anyLayer = true;
+        findings.push(
+          `  v=${v}m/s d=${dpt}m  maxYaw=${maxYaw.toFixed(4)}  maxSlip=${maxSlip.toFixed(4)}  maxLat=${maxLat.toFixed(2)}  slipStep=${slipStep}  yawRiseDecay=${yawRose && yawDecayed}${layer ? '  [顶起→脱附]' : ''}`
+        );
+      }
+    }
+    console.log('[K-1] 压路缘深度扫描（单侧前轮上缘，右轮 latR=7.5+2d）:\n' + findings.join('\n'));
+    console.log(`[K-1] 出现「顶起→脱附」层次（slip 阶跃 + yaw 先升后衰）的工况数：${findings.filter((s) => s.includes('顶起→脱附')).length}/${speeds.length * depths.length}（anyLayer=${anyLayer}）`);
+  });
+
+  it('(2) 单侧后轮失附（trail-brake 入弯偏磨）：rearGrip 0.96→0.93 突变 —— 表征记录（V83 分析发现）', () => {
+    // 中心线标量模型下 rearGrip 按 |lateral| 取目标（双侧后轮同值），「单侧」以深带目标突变
+    // （lat 9.5→10.1：0.96→0.93）表征 —— GT3 压到护栏前真正脱附的层次。
+    // ⚠ 只断言「grip 目标突变真实 + 工况有界」，**不**断言「深带 yaw 响应更弱」：
+    //   V83 分析发现，开环直道深带（10.1）maxYaw 反而**更高**（护栏交互主导，见块注释），
+    //   该「yaw 更弱」仅在大 gap（1.0 vs 0.96，J-3）成立 —— 交由主理人裁决。
+    const run = (lat: number): { maxYaw: number; maxSlip: number; minGrip: number; finalLat: number } => {
+      const d = placeDrive(lat, 140 / MS_TO_KMH);
+      const input = makeInput();
+      input.steer = 0.5;
+      input.brake = 0.5;
+      let maxYaw = 0;
+      let maxSlip = 0;
+      let minGrip = 1;
+      for (let i = 0; i < Math.round(HZ * 0.6); i++) {
+        d.step(DT, input);
+        maxYaw = Math.max(maxYaw, Math.abs(d.state.yawRate));
+        maxSlip = Math.max(maxSlip, Math.abs(d.state.slip));
+        minGrip = Math.min(minGrip, d.state.rearGrip);
+      }
+      return { maxYaw, maxSlip, minGrip, finalLat: d.state.lateral };
+    };
+    // grip 目标突变真实（纯函数，9.5 平台 0.96 → 10.1 深带 0.93）
+    expect(shoulderRearGripAt(10.1)).toBeCloseTo(0.93, 6);
+    expect(shoulderRearGripAt(9.5)).toBeCloseTo(0.96, 6);
+    const plat = run(9.5);
+    const deep = run(10.1);
+    expect(plat.minGrip).toBeLessThan(1); // 确实响应路肩（压肩建立 rearGrip<1）
+    expect(deep.minGrip).toBeLessThan(1);
+    // 有界（无论 yaw 排序如何，物理量必须有界）
+    for (const r of [plat, deep]) {
+      expect(Number.isFinite(r.maxYaw)).toBe(true);
+      expect(Number.isFinite(r.maxSlip)).toBe(true);
+      expect(r.maxYaw).toBeLessThan(1.0);
+      expect(r.maxSlip).toBeLessThan(0.6);
+    }
+    console.log(
+      `[K-2] trail-brake 后轴单侧失附（表征）：plat(9.5,grip0.96) maxYaw=${plat.maxYaw.toFixed(4)} maxSlip=${plat.maxSlip.toFixed(4)} minGrip=${plat.minGrip.toFixed(4)} finalLat=${plat.finalLat.toFixed(2)}` +
+        ` | deep(10.1,grip0.93) maxYaw=${deep.maxYaw.toFixed(4)} maxSlip=${deep.maxSlip.toFixed(4)} minGrip=${deep.minGrip.toFixed(4)} finalLat=${deep.finalLat.toFixed(2)}`
+    );
+    console.log(
+      `[K-2] 分析发现：deep.maxYaw(${deep.maxYaw.toFixed(4)}) ${deep.maxYaw < plat.maxYaw ? '<' : '>'} plat.maxYaw(${plat.maxYaw.toFixed(4)}) —— 开环深带 yaw 响应未减弱（见块注释，主理人裁决）`
+    );
+  });
+
+  it('(3) ABS 联合工况（压路肩 + 满刹 + 转向）：dt 累计调制频率正确、总减速 ≤1.1g 契约、无 NaN', () => {
+    // 频率契约：absPhase 累加 **dt**（秒）⇒ 恒 ~8Hz（V75 踩坑是累加 |v|·dt ⇒ 8·v Hz、
+    // 高速混叠成完全不调制）。验证：同一墙钟窗（0.8s）内两初速（120/200km/h）的**减速度
+    // 绕均值零穿越**次数应**相近**（≈2×8Hz×0.8s≈12.8），而非随速度成比例（弧长口径则
+    // 200km/h 处 ≈1.67×）。⚠ 肩部工况减速度整体 < −9（−10~−13 m/s²，含风阻/滚阻），
+    // 用绕均值零穿越而非「穿 −9」判调制（穿 −9 在肩部恒 0，见 K 块注释）。
+    const runAbs = (kmh: number): { minRaw: number; zeroCross: number } => {
+      const d = placeDrive(9.0, kmh / MS_TO_KMH);
+      const input = makeInput();
+      input.steer = 0.6;
+      input.brake = 1;
+      const accels: number[] = [];
+      const n = Math.round(HZ * 0.8);
+      for (let i = 0; i < n; i++) {
+        d.step(DT, input);
+        accels.push(d.state.accel);
+        expect(Number.isFinite(d.state.accel)).toBe(true);
+      }
+      const mean = accels.reduce((a, b) => a + b, 0) / accels.length;
+      let zeroCross = 0;
+      for (let i = 1; i < accels.length; i++) {
+        if ((accels[i - 1] - mean) * (accels[i] - mean) < 0) zeroCross++;
+      }
+      return { minRaw: Math.abs(Math.min(...accels)), zeroCross };
+    };
+    const slow = runAbs(120);
+    const fast = runAbs(200);
+    // 1.1g 契约（physics.ts :898）：brakeDecel+shoulderDrag 被 min(·,ABS_MAX_DECEL) 钳制。
+    // 纯函数口径确认 shoulderDrag ≤1.1g（契约本身）；原始 accel 会因风阻/滚阻/路缘/坡道
+    // 略超 1.1g（J-4 实测 −11.01），故原始 accel 只断「有界 <1.5g」不误判为违反契约。
+    expect(shoulderDragDecel(9.0, 200)).toBeLessThan(BRAKE.absMaxDecel);
+    expect(slow.minRaw).toBeLessThan(1.5 * 9.81);
+    expect(fast.minRaw).toBeLessThan(1.5 * 9.81);
+    // 调制频率（dt 累计 ⇒ 与车速无关）：两初速零穿越次数相近且 ≈8Hz（非随速度成比例）
+    expect(slow.zeroCross).toBeGreaterThanOrEqual(8);
+    expect(slow.zeroCross).toBeLessThanOrEqual(16);
+    expect(fast.zeroCross).toBeGreaterThanOrEqual(8);
+    expect(fast.zeroCross).toBeLessThanOrEqual(16);
+    expect(Math.abs(fast.zeroCross - slow.zeroCross)).toBeLessThanOrEqual(5);
+    console.log(
+      `[K-3] ABS 联合 120km/h minRaw=${slow.minRaw.toFixed(3)} zeroCross=${slow.zeroCross}` +
+        ` | 200km/h minRaw=${fast.minRaw.toFixed(3)} zeroCross=${fast.zeroCross} (1.1g=${BRAKE.absMaxDecel.toFixed(3)}, 期望≈8Hz⇒12.8/0.8s)`
+    );
+  });
+
+  it('(4) 全极端组合 200 帧有界：位置/速度/横摆率/yaw 全有界（|yawRate|<1、|slip|<1）', () => {
+    const combos: ReadonlyArray<readonly [number, number]> = [
+      [30, 0.2],
+      [50, 0.4],
+      [80, 0.6],
+      [50, 0.6],
+      [80, 0.2],
+      [30, 0.6]
+    ];
+    for (const [v, dpt] of combos) {
+      const rig = placeDrive(singleWheelLat(dpt), v);
+      const input = makeInput();
+      input.steer = Math.sin(v) > 0 ? 0.8 : -0.8; // 交替方向（含 trail-brake）
+      input.brake = 0.7;
+      for (let i = 0; i < 200; i++) {
+        rig.step(DT, input);
+        const st = rig.state;
+        expect(Number.isFinite(st.x) && Number.isFinite(st.z)).toBe(true);
+        expect(Number.isFinite(st.speed)).toBe(true);
+        expect(Number.isFinite(st.yawRate)).toBe(true);
+        expect(Number.isFinite(st.heading)).toBe(true);
+        expect(Number.isFinite(st.slip)).toBe(true);
+        expect(Number.isFinite(st.y)).toBe(true);
+        expect(Math.abs(st.yawRate)).toBeLessThan(1.0);
+        expect(Math.abs(st.slip)).toBeLessThan(1.0);
+      }
+    }
+    console.log(`[K-4] 全极端组合 ${combos.length} 组 × 200 帧有界（位置/速度/横摆率/yaw 全 isFinite，|yawRate|<1、|slip|<1）`);
+  });
+});

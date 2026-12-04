@@ -15,6 +15,10 @@
  *
  * ⚠ 限制（单 mesh 的固有代价，已注明）：无轮子旋转动画/前轮转向/独立尾灯/仪表盘/
  *   内饰三机位（走内置 cabin 单机位）/簧下轮跳。物理（Drive）完全不受影响 —— 车只是视觉。
+ *
+ * ⚠ 已收口（V83）：三份 GLB（V800NEWbai_4k / R7newpurple_4k / 鼎new_4k）均**单 mesh 单材质、
+ *   材质名为空** ⇒ 玻璃白名单（GLASS_RE）永不命中，`applyGlassTint`/加载回调里的 tint 遍历
+ *   是死代码 + 每次加载无谓遍历。车窗深色系**贴图本身绘制**（非材质透明度），贴膜路径已移除。
  */
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
@@ -22,29 +26,6 @@ import type { CarLike } from './V800Adapter';
 
 /** 与 manifest.scale 一致（GLB bbox 与 body.glb 逐位相同，勿改） */
 const GLB_SCALE = 4.75;
-
-/**
- * P1-1 车窗贴膜：可辨识玻璃材质名的**白名单**（导出供测试静态推演）。
- * ⚠ 精确匹配（而非 `/glass|window/i` 黑名单）：旧正则会把 `window-frame`/
- * `windshield-wiper` 等不透明件误伤成半透明。当前三 GLB 材质未命名故 no-op，
- * 待 GLB 重导出生效；不误伤窗框/雨刮。
- */
-export const GLASS_RE = /^(glass|glass-dark|rear-glass|windshield)$/i;
-
-/**
- * P1-1 车窗贴膜：命中白名单则克隆并加透明贴膜（transparent=true、depthWrite=false、
- * opacity≥0.80，参考现有 glass-dark 0.80 做法）；未命中返回原材质（不克隆不透明化）。
- * ⚠ 不改车漆/金属/其它材质；物理零影响（车只是视觉）；克隆共享贴图引用（不重复上传）。
- */
-export function applyGlassTint(mat: THREE.Material): THREE.Material {
-  const nm = (mat as { name?: string }).name ?? '';
-  if (!GLASS_RE.test(nm)) return mat;
-  const c = mat.clone();
-  c.transparent = true;
-  c.depthWrite = false;
-  c.opacity = Math.max(c.opacity, 0.8);
-  return c;
-}
 
 /**
  * V74：低模占位（加载期间 + 最终失败后共用）。灰色车体 + 深色座舱，车底贴 root 原点。
@@ -109,19 +90,14 @@ export function createGlbCarAdapter(url: string, opts?: { scale?: number }): Car
         disposeObject(placeholder);
         const m = gltf.scene;
         m.scale.setScalar(opts?.scale ?? GLB_SCALE);
-        // P1-1 车窗贴膜（V79 修正）：只对**可辨识玻璃**材质（白名单 GLASS_RE，模块级
-        // 导出供测试）克隆并加透明贴膜。逻辑收敛在 applyGlassTint（见文件头注释），
-        // 此处仅委托；数组材质逐槽替换、单材质直接替换。
-        const tintGlass = (mat: THREE.Material): THREE.Material => applyGlassTint(mat);
+        // V83 收口 · 贴膜路径已移除（单 mesh 单材质、材质名为空 ⇒ 白名单永不命中，见文件头注释）。
+        // 仅保留阴影/裁剪设置。
         m.traverse((o) => {
           const mesh = o as THREE.Mesh;
           if (mesh.isMesh) {
             mesh.castShadow = true;
             mesh.receiveShadow = true;
             mesh.frustumCulled = true;
-            // 贴膜：数组材质逐槽替换，单材质直接替换
-            if (Array.isArray(mesh.material)) mesh.material = mesh.material.map(tintGlass);
-            else mesh.material = tintGlass(mesh.material);
           }
         });
         body.add(m);

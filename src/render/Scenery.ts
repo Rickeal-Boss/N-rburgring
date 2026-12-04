@@ -529,7 +529,7 @@ export class Scenery {
     /* ── 树：冷杉（两锥）+ 阔叶（程序化叶团），62/38 混植 ──────────────
      * D2：每侧 **16m** 一棵（原先 24m）、左右交错 8m；确定性 LCG 抖动位置/缩放/朝向。
      * 总数 = floor(L/16)*2 ≈ 2600，按 ~62% 冷杉 / 38% 阔叶 随机分配（同种子可复现）。
-     * 冷杉单实例 12（干）+ 28（冠）= 40 tri；阔叶 12（短干）+ 120（叶团：主团80+2侧瓣40）
+     * 冷杉单实例 12（干）+ 14（冠：两锥 7+7）= 26 tri；阔叶 12（短干）+ 120（叶团：主团80+2侧瓣40）
      *   = 132 tri。
      * 4 个 InstancedMesh（干/冠 × 2 种，2 DC 新增），全部 castShadow=false。 */
     const rnd = makeLcg(80820832);
@@ -633,7 +633,7 @@ export class Scenery {
      * trunkMat/canopyMat，零新增几何/材质），独立 LCG —— 不扰动主 rnd 序列，原 ~2600 树逐点不变。
      * V82 · 林带加密（审查建议① · 用户「南环7.7km山体高于路面处理」）：步长 26→16m（密度
      * ×1.63）+ 40% 概率伴生树（±3m s / ±4m lat 抖动，读作自然簇状林）⇒ 存活 ~380-420 棵。
-     * 预算 ~+1.6 万 tri（40 tri/棵），仍在红线内；保持独立 LCG、mountainRise≥2 门槛、
+     * 预算 ~+1.6 万 tri（26 tri/棵），仍在红线内；保持独立 LCG、mountainRise≥2 门槛、
      * lat∈[60,300] 带、TREE_SINK、scale/HSL 域 —— 逐项不变。+2 DC（trunk/canopy 各一 IM）。 */
     if (getCurrentMode() === 'suedschleife') {
       const rndS = makeLcg(0x5eedf00d);
@@ -666,6 +666,43 @@ export class Scenery {
             if (rndS() < 0.4) {
               placeSlopeTree(s + (rndS() * 6 - 3), lat + (rndS() * 8 - 4));
             }
+          }
+        }
+      }
+      /* V83 · 南环近路林带（打破裸坡的「树太远太小读不到」——V81 审查 §二.2，用户「南环7.7km
+       * 山体高于路面处理」）：在既有坡面带（lat 60~300）之外，加 lat∈[30,60] 的近路带（更靠近
+       * 山体脚/路肩外侧，chase 机位更近更大）。复用同一 trunkGeo/canopyGeo + trunkMat/canopyMat
+       * 与 **同一 sMats/sCols**（并入既有 sTrunks/sCanopies InstancedMesh，+0 DC）。
+       * 铁律：① 独立 LCG 0xa11ce5 —— 不扰动坡面带 0x5eedf00d 序列（原 436 棵逐点不变）；
+       *  ② 树贴地（terrainPoint(s,lat) 取高程，V82 已证 maxErr=0）；③ 只南环 suedschleife；
+       *  ④ |x|≤24 gate 与 lat≥420 归零语义不破坏（本带 lat≥30 > 24，且不触碰 420）；
+       *  ⑤ 不侵入可驾驶走廊：lat≥30，树冠半径按既有 canopy 尺度（≤~2m×scale 1.4≈2.8m），
+       *     内缘 ≥ 30−2.8 ≈ 27.2m ≫ 护栏 11.2m + 车半宽 ≈12.2m（无穿护栏/z-fight）。
+       * ⚠ gate 适配（V83 分析发现）：`mountainRise(s, lat)` 在 |lat|≤60 **恒 0**（MTN_PROFILE_SUED
+       *  形状自 lat=60 起、sstep(30,60) 乘子下 0.156·amp@120 才 >2）⇒ 本带 lat 30~60 处
+       *  `mountainRise(s, lat)` 永 <2，直接用「mountainRise>2」判据会**一棵不种**。故改用
+       *  `mountainRise(s, 220)>2`（山体**窗生效**判据：峰值列 0.741·amp 处 >2 当且仅当 s 落在
+       *  山体段窗内）—— 语义 =「此 s 处山体坡面真实存在，在其山脚 lat 30~60 补近路树」。
+       *  步长放宽 30m（实测 226 棵 ≤250 预算；22m 会到 306 超预算）。若需与 V82 坡面带
+       *  同 gate（lat 实际 >60 才有 rise），主理人可定案（见改动清单遗留项）。 */
+      const rndN = makeLcg(0xa11ce5);
+      const placeNearRoadTree = (s: number, lat: number): void => {
+        if (mountainRise(s, 220) < 2) return; // 此 s 无山体坡面（窗缘/谷地不种近路树）
+        terrainPoint(s, lat, sp);
+        sp.y -= TREE_SINK;
+        se.set(0, rndN() * Math.PI * 2, 0);
+        sq.setFromEuler(se);
+        const scale = 0.6 + rndN() * 0.8;
+        ssc.set(scale, scale * (0.85 + rndN() * 0.3), scale);
+        sMats.push(new THREE.Matrix4().compose(sp, sq, ssc));
+        scol.setHSL(0.24 + rndN() * 0.08, 0.25 + rndN() * 0.15, 0.14 + rndN() * 0.10);
+        sCols.push(scol.clone());
+      };
+      for (const [sc, hw] of SUED_MOUNTAIN) {
+        for (let s = sc - hw; s <= sc + hw; s += 30) {
+          for (const side of [-1, 1]) {
+            const lat = side * (30 + rndN() * 30); // 近路带 [30,60]
+            placeNearRoadTree(s, lat);
           }
         }
       }
