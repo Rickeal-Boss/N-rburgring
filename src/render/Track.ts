@@ -393,7 +393,11 @@ function strip(x0: number, y0: number, x1: number, y1: number, u0 = 0, u1 = 1): 
 const RAIL_END_CENTERS: ReadonlyArray<number> = [4300, 5875, 9500, 12310];
 /** 端头所在 = 窗口满值边缘（m）：与 guardrail.ts PLATEAU 一致（|s−center|≤50 满值） */
 const RAIL_END_PLATEAU = 50;
-/** 端头下压外移（m）：梁高 0.40m（0.43→0.83）× tan(30°) ≈ 0.231 ⇒ 下压角 ≈30° ≤30° */
+/** 端头下压外移（m）：梁高 0.40m（0.43→0.83）× tan(30°) ≈ 0.231 ⇒ 下压角 ≈30° ≤30°。
+ * ⚠ 下压角口径（V85 外审 C 澄清）：定义 = 端面相对**竖直平面**的倾角
+ *   = atan(RAIL_END_FOLD/梁高) = atan(0.23/0.40) = **29.90°** ≤ 30°；若按**水平面**口径
+ *   则 = 90° − 29.90° = **60.10°** 超 30° 上限。本实现采用**竖直平面**口径（标准 Armco
+ *   turned-down 读法，端头向下折而非向水平），30° 上限按竖直平面判 —— 勿改几何/常量。 */
 const RAIL_END_FOLD = 0.23;
 /** 端头沿 tangent 收尾（m）：下压楔的弧长展开 */
 const RAIL_END_RUNOUT = 0.23;

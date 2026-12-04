@@ -27,7 +27,8 @@
  *
  * V85（P2-D 建议 · 用户「南环7.7km山体高于路面」）：3 段扩为 **9 段连续覆盖**（读作连绵林坡）。
  *   段间窗重叠（中心距 900 < 半宽 750·2），山体升幅在段间不归零 —— 无 9m 深谷（预研
- *   gap 最低 −9.01/−9.43m）。林带 gate 阈值 2→8（坡面）/2→7（近路）控树数预算（985 棵）。
+ *   gap 最低 −9.01/−9.43m）。林带 gate 阈值 2→8（坡面）/2→7（近路）控树数预算（976 棵）。
+ * V85.1（外审自查 A①b 修复）：段5 amp 16→18 + 坡面 gate 8→9（F1 协调改）—— 树数 903 棵。
  *
  * ⚠ 断言阈值说明：建议书原判据「lat=300 > roadY+amp·0.5 / lat=220 > roadY+amp·0.5」按新
  *   峰值形状**不可达**（PROFILE@220=−3.6 + bumps/hf 基座 ~−3.4 ⇒ 净升幅 = 0.741·amp − ~7m，
@@ -49,13 +50,15 @@ import { COLUMNS, landscapeMeshY } from '../src/render/Landscape';
 import { generateSlopeForest } from '../src/render/Scenery';
 
 /** 南环山体段（V85 9 段连续覆盖 = [350,750,14]/[1200,750,16]/[2100,750,15]/[3000,800,20]/
- *  [3850,750,16]/[4800,750,15]/[5700,750,18]/[6600,750,16]/[7450,750,14]） */
+ *  [3850,750,18]/[4800,750,15]/[5700,750,18]/[6600,750,16]/[7450,750,14]）
+ *  V85.1（外审自查 A①b 修复）：段5 amp 16→18 —— s=3970 净高 0.05→1.09m、峰@3850 余量
+ *  0.25→1.13m（±2 预算内；同步林带坡面 gate 8→9 控树数，见 V85.1 注释）。 */
 const SECTIONS: ReadonlyArray<readonly [number, number, number]> = [
   [350, 750, 14],
   [1200, 750, 16],
   [2100, 750, 15],
   [3000, 800, 20],
-  [3850, 750, 16],
+  [3850, 750, 18],
   [4800, 750, 15],
   [5700, 750, 18],
   [6600, 750, 16],
@@ -157,7 +160,10 @@ describe('南环山体（V74 回归 · V79 远带衰减 + 函数-网格同源 ·
       expect(terrainHeight(sc, 220)).toBeGreaterThan(roadY);
       for (const ds of [-120, 120]) {
         const s = sc + ds;
-        expect(terrainHeight(s, 220)).toBeGreaterThan(surfaceHeight(s, 0));
+        // V85.1（外审自查 A①b）：±120 窗净高从「>0」抬到「>0.5」—— 原 s=3970 净高仅
+        //   0.05m（段5 中心+120m，raised-cosine 衰减 × southMountainMod 谷底）濒临断言边；
+        //   amp 16→18 后全 9 段 ±120 净高 ≥1.09m（最小值即 s=3970），>0.5 有 ~2× 余量锁回归。
+        expect(terrainHeight(s, 220)).toBeGreaterThan(surfaceHeight(s, 0) + 0.5);
       }
     }
     // 驾驶表面零影响：|x|≤24 起伏 gate 恒 0（山体不顶穿路肩/路面）
@@ -295,26 +301,31 @@ describe('南环山体（V74 回归 · V79 远带衰减 + 函数-网格同源 ·
     expect(sampleS[sampleS.length - 1]).toBeLessThan(track.length - 8);
   });
 
-  it('V85 林带密度：generateSlopeForest(suedschleife) 分段 370/606 = 976（渲染与测试共用纯函数）', () => {
+  it('V85.1 林带密度：generateSlopeForest(suedschleife) 分段 289/614 = 903（渲染与测试共用纯函数）', () => {
     // V84 · 抽成纯函数 `generateSlopeForest`（Scenery 与测试共用，删测试两份 LCG 复刻）。
-    // 两段：坡面带 0x5eedf00d lat60-300 step16+40%伴生（gate mountainRise(s,lat)>8）；
+    // 两段：坡面带 0x5eedf00d lat60-300 step16+40%伴生（gate mountainRise(s,lat)>9）；
     //      近路带 0xa11ce5 lat30-60 step30（gate mountainRise(s,220)>7，窗生效判据）。
     // V83 基线 436/226=662；V84 起坡 lat 60→24 使 lat∈(60,120) mountainRise 升高
     //   ≤0.035·amp·mod≈0.96m，坡面带 gate 多放行 1 棵 ⇒ 437（近路带 gate@220 不变 = 226）。
     // V85 3段→9段连续覆盖：若 gate 阈值 2/2 不变，树数 663→2567（+66k tri 超红线）；
     //   提升 gate 阈值 2→8（坡面）/2→7（近路）⇒ 370/606 = 976（25.4k tri，红线内；
     //   LCG 种子/序列/放置参数不变，仅 gate 过滤更严 —— 任务书允许微调 gate 阈值）。
-    // 预算：976×26tri≈25.4k tri（单棵 trunk12+canopy14=26），红线内；DC 无新增（并入既有 IM）。
+    // V85.1（外审自查 F1 同步 · 段5 amp 16→18）：amp 放大使 lat≈280 处 rise 7.72→8.68 推过
+    //   gate 8 ⇒ 坡面树数增（370→398、总 976→1012 超红线）；坡面 gate 阈值 8→9 ⇒ 289/614
+    //   = 903（23.5k tri，红线内且 ≥900 不暴跌；近路 gate 7 不动，近路树 606→614 系 amp 放大
+    //   使 rise@220>7 的 s 窗略宽 —— 实算确认）。
+    // 预算：903×26tri≈23.5k tri（单棵 trunk12+canopy14=26，cone openEnded 无底盖），红线内；
+    //   DC 无新增（并入既有 IM）。
     setTrackMode('suedschleife');
     const trees = generateSlopeForest('suedschleife');
     const slope = trees.filter((t) => t.band === 'slope').length;
     const near = trees.filter((t) => t.band === 'near').length;
     console.log(
-      `[south] slope forest = ${slope}（V83 436，V84 437，V85 gate>8 → 370）/ near-road = ${near}（V83 226，V85 gate>7 → 606）/ total = ${trees.length}`
+      `[south] slope forest = ${slope}（V85 370，V85.1 amp18+gate>9 → 289）/ near-road = ${near}（V85 606，V85.1 → 614）/ total = ${trees.length}`
     );
-    expect(slope).toBe(370);
-    expect(near).toBe(606);
-    expect(trees.length).toBe(976);
+    expect(slope).toBe(289);
+    expect(near).toBe(614);
+    expect(trees.length).toBe(903);
     // V84 近路树 own-lat mountainRise>0（起坡 lat 60→24：山脚 30~60 贴坡面长，不再全在平地）
     let risePos = 0;
     for (const t of trees) if (t.band === 'near' && mountainRise(t.s, t.lat) > 0) risePos++;

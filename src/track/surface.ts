@@ -145,6 +145,10 @@ const MOUNTAIN_SECTIONS: ReadonlyArray<readonly [number, number, number]> = [
  *   段 1 中心 300→350、段 5 中心 3900→3850 —— 避开 bumps 深基座（s≈550/3920 处 base −9m）
  *   保证①峰@220 净高 > 路面+amp·0.25（9 段全过）与 V81 ±120m 净高>0 断言；
  *   各段 amp 保持预研候选值（14~20，未超 ±2）。
+ * ⚠ V85.1（外审自查 A①b 修复）：段 5 amp 16→18 —— s=3970（段5 中心+120m）raised-cosine 窗
+ *   已衰减（w²=0.9381）× southMountainMod 恰逢谷底（mod=0.7501）× 剖面基座略低于路，使净高
+ *   仅 0.05m（9 段最小，峰@3850 余量 0.25m 亦最小）。amp 18 后 s=3970 净高 ≈1.09m、
+ *   峰@3850 余量 ≈1.13m（仍 14~20 预算内，±2 未超）。
  * ⚠ 半宽 750/800 远大于环距 8m ⇒ s 向残差（raised-cosine 曲率 + 段间 max 折点）须实测
  *   < 0.15（V85 硬闸门，见 south_mountain 测试 s 向同源；实测 0.1096 未超，未触发回退）。
  */
@@ -153,7 +157,7 @@ const SUED_MOUNTAIN_SECTIONS: ReadonlyArray<readonly [number, number, number]> =
   [1200, 750, 16],
   [2100, 750, 15],
   [3000, 800, 20],
-  [3850, 750, 16],
+  [3850, 750, 18],
   [4800, 750, 15],
   [5700, 750, 18],
   [6600, 750, 16],
