@@ -107,17 +107,30 @@ function sampleVertexColor(x: number, z: number, rnd: () => number, out: THREE.C
 /**
  * 弧长 s + 横向 lateral → 地形世界坐标（与地形网格顶点**同源**）。
  * 横向位置用水平右向（不含 bank），高程 = `terrainHeight`（本文件唯一真源，见 track/surface）。
+ * V84：本函数即 `landscapeVertex`（网格 Pass-1 生成式）的**委托别名** —— 语义上
+ * 「地形采样点」与「网格顶点」同一公式，仅角色区分；构造与测试共用 `landscapeVertex`。
  */
 export function terrainPoint(s: number, lateral: number, out: THREE.Vector3): THREE.Vector3 {
+  return landscapeVertex(s, lateral, out);
+}
+
+/** 已渲染地形网格顶点（Landscape Pass-1 生成式，纯函数）—— V84 起**导出**供测试共用。
+ *  只依赖 `terrainHeight` + `COLUMNS` + `track`（无 canvas / 无 DOM），Node 可复算；
+ *  是 Landscape 构造 Pass-1 每顶点 (ring i · step, COLUMNS[c]) 的**同一函数**，
+ *  故断言其输出 = terrainHeight 即锁「网格顶点 y = 函数列值」契约（P1-C）。
+ *  ⚠ 与 terrainPoint 同一公式（中心 + 水平右向·lateral，y = terrainHeight）：
+ *    · 地形高程（world y）由 `track/surface.terrainHeight` 单一真源给出；
+ *    · 横向位置用水平右向（不含 bank，与网格/物件贴地口径一致）。 */
+export function landscapeVertex(s: number, col: number, out: THREE.Vector3): THREE.Vector3 {
   const track = getTrack();
   const f = track.at(s);
   const rl = Math.hypot(f.tangent.x, f.tangent.z) || 1;
   const rhx = f.tangent.z / rl;
   const rhz = -f.tangent.x / rl;
   out.set(
-    f.center.x + rhx * lateral,
-    terrainHeight(s, lateral),
-    f.center.z + rhz * lateral
+    f.center.x + rhx * col,
+    terrainHeight(s, col),
+    f.center.z + rhz * col
   );
   return out;
 }
@@ -125,6 +138,33 @@ export function terrainPoint(s: number, lateral: number, out: THREE.Vector3): TH
 /** 仅取高程（落地用；与 terrainPoint 同语义，直接委托 surface 真源） */
 export function terrainY(s: number, lateral: number): number {
   return terrainHeight(s, lateral);
+}
+
+const _ringA = new THREE.Vector3();
+const _ringB = new THREE.Vector3();
+
+/**
+ * V84 已渲染地形网格在 (s, col) 的表面高程（环间线性插值，用**真实网格顶点**）。
+ *
+ * Landscape 网格 ring i 位于 s = i·step（step = length/round(length/8)），相邻 ring 间
+ * **线性**渲染 ⇒ 本函数 = 已渲染网格在任意 s（非 ring 中心）的表面高程，由真实顶点
+ * `landscapeVertex(s0,col)` / `landscapeVertex(s1,col)` 环间插值得到。
+ * ⚠ terrainHeight 用连续 s（hf 周期 ~35m、sink ramp 170m），网格按 ring 采样后环间线性，
+ *   两者在 s 向有残差（V82 P2-B 实测全域 0.12938m，本仓测试锁 <0.15，对驾驶零影响）。
+ * 纯函数（无 canvas），供 tests（south_mountain / columns_single_source）与网格同源断言共用，
+ * 删除测试内「自造期望」ringLinearInterp（本函数即该期望的真实网格版本）。
+ */
+export function landscapeMeshY(s: number, col: number): number {
+  const track = getTrack();
+  const spacing = 8;
+  const n = Math.max(8, Math.round(track.length / spacing));
+  const step = track.length / n;
+  const s0 = Math.floor(s / step) * step;
+  const s1 = s0 + step;
+  const t = (s - s0) / step;
+  const y0 = landscapeVertex(s0, col, _ringA).y;
+  const y1 = landscapeVertex(s1, col, _ringB).y;
+  return y0 + (y1 - y0) * t;
 }
 
 /** 草地/泥土混合贴图（1024²，偏灰绿；spec A1：升 1024、加大块低频色斑、UV 世界尺度 40m） */
@@ -223,11 +263,13 @@ export class Landscape {
     const wx = new Float32Array(rings * cols);
     const wz = new Float32Array(rings * cols);
     // Pass 1：位置 + UV（spec A1：UV 世界尺度 40m，大块色斑更连贯）
+    // V84：用 `landscapeVertex`（= terrainPoint 的同一公式，导出纯函数）—— 与测试共用，
+    // 锁「网格顶点 y = terrainHeight(i·step, COLUMNS[c])」契约（P1-C）。
     for (let i = 0; i < rings; i++) {
       const s = i * step;
       for (let c = 0; c < cols; c++) {
         const x = COLUMNS[c];
-        terrainPoint(s, x, tmp);
+        landscapeVertex(s, x, tmp);
         const idx = i * cols + c;
         const o = idx * 3;
         pos[o] = tmp.x;

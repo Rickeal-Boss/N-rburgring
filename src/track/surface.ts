@@ -148,14 +148,18 @@ export const SUED_MOUNTAIN = SUED_MOUNTAIN_SECTIONS;
 
 /**
  * V79 南环山体横向抬升形状（|x| → 相对峰值比例，列断点分段线性）。
- * 断点 [60,0]→[120,0.156]→[220,0.741]→[420,0]（保留建议书给出的 0.156/0.741 形状，
+ * 断点 [24,0]→[60,0.035]→[120,0.156]→[220,0.741]→[420,0]（保留建议书给出的 0.156/0.741 形状，
  * 仅把旧 sstep(60,300) 的「≥300 满幅延伸到 1400」改为 lat=420 衰减到 0）：
  *   · 峰在 lat=220 列 = 0.741·amp（如 s=5800 amp20 → +14.8m，仍明显高于路面）；
  *   · lat≥420 完全回到基线（无翻顶远带 → 黑天修复数值判据）；
  *   · 断点恰为地形网格列 ⇒ 与 terrainHeight 的列间线性同源。
+ * V84（P2-D 建议① · 用户「南环7.7km山体高于路面」）：起坡点 lat 60→24（护栏外即爬升，
+ *   读作山体紧贴路旁高于路面）。[24,0] 断点承担铁律 |x|≤24 硬截断（tableLin 在 ax≤24 恒 0，
+ *   C0 连续无翻边）；[60,0.035] 缓坡脚（≤0.77m/36m ≈2.1% 横向，非路旁陡崖）。
  */
 const MTN_PROFILE_SUED: readonly (readonly [number, number])[] = [
-  [60, 0],
+  [24, 0],
+  [60, 0.035],
   [120, 0.156],
   [220, 0.741],
   [420, 0]
@@ -168,7 +172,9 @@ function sstep(edge0: number, edge1: number, x: number): number {
 }
 
 /**
- * V72 山体抬升量（世界 y，m）：s 窗内路外侧 |x|>30m 的正高程（0 = 无山体）。
+ * V72 山体抬升量（世界 y，m）：s 窗内路外侧的正高程（0 = 无山体）。
+ * V84 起南环自 |x|>24m（MTN_PROFILE_SUED [24,0] 断点，铁律 |x|≤24 恒 0）；
+ * 北环仍 |x|>30m（sstep(30,60) gate）。
  * 纯函数（无 three / 无 DOM），Node 可复算。与 terrainHeight 同层叠加。
  *
  * V79：南环横向抬升改为列断点分段线性且 lat=420 衰减到 0（远带归基线 → 黑天修复、
@@ -182,7 +188,7 @@ function sstep(edge0: number, edge1: number, x: number): number {
  * （无植被、无起伏、轮廓均匀圆顶）。本乘子给南环山体高度加 ±25% 的 ~600m 周期起伏：
  *   · 峰区高度 0.75~1.25×（lat=220 净升幅 5.7~17m，仍明显高于路面 ——「山体高于路」保持）；
  *   · 周期 600m >> 网格环距 8m ⇒ 环间线性残差可忽略（s 向同源保持，见 P2-B）；
- *   · |x|≤24 gate 恒 0 ⇒ 驾驶表面（surfaceHeight）零影响；lat≥420 profile 归 0 ⇒
+ *   · |x|≤24 profile 断点 [24,0] 恒 0 ⇒ 驾驶表面（surfaceHeight）零影响；lat≥420 profile 归 0 ⇒
  *     下沉窗/远带（黑天修复）不受影响（遮挡点均在 lat<-440，mountainRise=0 处）。
  * 北环满幅 sstep(60,300) 不动（已有独立 MOUNTAIN_SECTIONS 且成熟，勿扰）。
  */
@@ -192,10 +198,15 @@ function southMountainMod(s: number): number {
 
 export function mountainRise(s: number, lateral: number): number {
   const ax = Math.abs(lateral);
-  const gate = sstep(30, 60, ax);
+  // V84：南环不再乘 sstep(30,60) 平滑 gate —— 其非线性会破坏 [24,60] 段「函数-网格同源」
+  //   （profile 新断点 [24,0]→[60,0.035] 在该段非零，平滑 gate × 线性 ⇒ 乘积非线性）。
+  //   改由 MTN_PROFILE_SUED 的 [24,0] 断点承担铁律 |x|≤24 硬截断（tableLin 在 ax≤24 恒 0，
+  //   C0 连续无翻边；ax≥24 时 gate 恒 1 ⇒ 乘积在网格列间分段线性，同源保持）。
+  //   北环保持 sstep(30,60) 平滑 gate（铁律 |x|≤24 恒 0 由 gate 承担，勿改）。
+  const south = getCurrentMode() === 'suedschleife';
+  const gate = south ? (ax >= 24 ? 1 : 0) : sstep(30, 60, ax);
   if (gate <= 0) return 0;
   // V73：按赛道模式选山体表（北环 4 段 / 南环 3 段，s 帧各自独立不重叠）
-  const south = getCurrentMode() === 'suedschleife';
   const sections = south ? SUED_MOUNTAIN_SECTIONS : MOUNTAIN_SECTIONS;
   let rise = 0;
   for (let i = 0; i < sections.length; i++) {

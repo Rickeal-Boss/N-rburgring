@@ -55,6 +55,26 @@ export function cycleViewsFor(hasInteriorViews: boolean): readonly CameraMode[] 
     : ['chase', 'hood', 'cabin', 'orbit', 'side'];
 }
 
+/**
+ * V84 P1-A · GLB 可循环机位表（C 键/数字键共享）。GLB 单 mesh 无内饰：cabin（车内）与
+ * hood（机盖）在 GLB 下都会看到车体碎片/蓝色块穿帮，一并滤除；补 orbit（外部环绕机位，
+ * GLB 安全）避免只剩 2 档。程序化车型用 CYCLE_VIEWS（4 档，含 cabin/hood）。
+ */
+export function glbCycleViews(): readonly CameraMode[] {
+  return [...CYCLE_VIEWS.filter((v) => v !== 'cabin' && v !== 'hood'), 'orbit'];
+}
+
+/**
+ * V84 P1-A · 机位有效性回退（selectCar / toggleCarModel 共用判据，纯函数）：
+ * 若 `mode` 不在 `views` 表内 ⇒ 返回 chase 在表内下标（供 cycleIndex 同步），否则 -1（不需回退）。
+ * 语义：GLB 下 cabin/hood 已滤除、程序化下 orbit 不在 CYCLE_VIEWS —— 两种切换方向都兜住。
+ */
+export function fallbackViewIndex(views: readonly CameraMode[], mode: CameraMode): number {
+  if (views.includes(mode)) return -1;
+  const ci = views.indexOf('chase');
+  return ci >= 0 ? ci : 0;
+}
+
 /* ── V71 · 输入/相机/模型 可单测纯函数 ────────────────────────────────────────
  * 这些函数无 THREE / 无 DOM 依赖（纯逻辑），Game.ts 与单测共用同一真源，
  * 避免「按键序列 → 机位/模型状态」的分流逻辑散落两端、各写一套漂移。
@@ -660,9 +680,12 @@ export class CameraRig {
         Math.sin(this.flyPitch),
         -Math.cos(this.flyYaw) * cp
       );
-      const lookPt = this.tmpOffset.copy(this.flyPos).add(dir);
       this.clampFlyToSurface(this.flyPos);
       cam.position.copy(this.flyPos);
+      // V84 P2-A · lookPt 改由钳后 cam.position 算出：此前基于钳前 flyPos，钳位那帧视线
+      // 被拉向地下（直接注入/beginFly 播种地下时第 0 帧 pitch 达 −82.69°）。钳后重算 ⇒
+      // 视线方向恒等于 flyPitch，首帧即正常。稳态（无钳位）逐位不变。
+      const lookPt = this.tmpOffset.copy(cam.position).add(dir);
       this.shake *= Math.exp(-dt / SHAKE_TAU);
       if (this.shake < 1e-4) this.shake = 0;
       // R162 · 飞航态不施加偏移，但保持 shakeAmp 跟随包络 ⇒ 退出飞航不残留满幅。

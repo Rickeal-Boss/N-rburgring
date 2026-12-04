@@ -1,11 +1,13 @@
 /**
- * V74 · 南环山体高于道路 回归（V79 远带衰减 + 函数-网格同源）+ V80 折返带下沉窗。
+ * V74 · 南环山体高于道路 回归（V79 远带衰减 + 函数-网格同源）+ V80 折返带下沉窗 + V84 起坡延至路旁。
  *
  * V73 给 surface.ts 加 SUED_MOUNTAIN_SECTIONS（南环 7.747km s 帧独立），mountainRise 按
  * getCurrentMode() 路由。铁律：|x|≤24 起伏恒 0（路肩/路面零顶穿）。
  *
  * V79 修复（南环黑天 + 物件贴地错位，一次实现两病同源）：
- *   ① 远带衰减：南环横向抬升形状改为列断点分段线性 `[60,0]→[120,0.156]→[220,0.741]→[420,0]`，
+ *   ① 远带衰减：南环横向抬升形状改为列断点分段线性
+ *      `[24,0]→[60,0.035]→[120,0.156]→[220,0.741]→[420,0]`（V84 起坡点 lat 60→24；
+ *      V79 原为 `[60,0]→[120,0.156]→[220,0.741]→[420,0]`，[24,0] 断点承担铁律 |x|≤24 硬截断），
  *      峰在 lat=220（0.741·amp），lat≥420 完全归基线（无翻顶远带）；
  *   ② 函数-网格同源：terrainHeight 所有随 lat 变化分量在 GRID_COLS 列间分段线性
  *      （= Landscape 网格列间线性渲染），列值不变 ⇒ 渲染零变化、物件贴地误差 → 0。
@@ -15,6 +17,12 @@
  *      真根因 = 赛道高程剖面 + 闭合环地形带自相交（折返带地形从 s≈4682-5225 高段折返到
  *      s=5800 低谷相机前上方 3-110m）。因 mountainRise 在 lat>420 归 0，改山体形状修不好，
  *      只能下沉折返带地形打开天空（s=5800 相机 0-30° 视线探针实测 maxBlockedDeg=-1，全开）。
+ *
+ * V84（P2-D 建议① · 用户「南环7.7km山体高于路面」）：起坡点 lat 60→24（护栏外即爬升，
+ *   山体紧贴路旁高于路面）；南环不再乘 sstep(30,60) 平滑 gate（其非线性会破 [24,60] 段
+ *   函数-网格同源），改由 MTN_PROFILE_SUED [24,0] 断点承担硬截断（C0 连续无翻边）。
+ *   ⚠ 附带：profile [60,0.035] 使 lat∈(60,120) 的 mountainRise 升高 ≤0.035·amp·mod ≈0.96m，
+ *   坡面带 gate `mountainRise>2` 多放行 1 棵（436→437），近路带 gate（@220）不受影响（226 不变）。
  *
  * ⚠ 断言阈值说明：建议书原判据「lat=300 > roadY+amp·0.5 / lat=220 > roadY+amp·0.5」按新
  *   峰值形状**不可达**（PROFILE@220=−3.6 + bumps/hf 基座 ~−3.4 ⇒ 净升幅 = 0.741·amp − ~7m，
@@ -32,8 +40,8 @@ import {
   SUED_SINK_PEAK
 } from '../src/track/surface';
 import { getTrack, setTrackMode } from '../src/track/nordschleife';
-import { COLUMNS } from '../src/render/Landscape';
-import { makeLcg } from '../src/util/math';
+import { COLUMNS, landscapeMeshY } from '../src/render/Landscape';
+import { generateSlopeForest } from '../src/render/Scenery';
 
 /** 南环山体段（SUED_MOUNTAIN_SECTIONS = [1500,700,18]/[3600,800,22]/[5800,750,20]） */
 const SECTIONS: ReadonlyArray<readonly [number, number, number]> = [
@@ -62,24 +70,7 @@ function gridLinearInterp(s: number, lat: number): number {
   return terrainHeight(s, last);
 }
 
-/**
- * 网格环间线性（s 向）—— Landscape 每 ~8m 一 ring、环间线性渲染 ⇒ 已渲染网格在 s 处
- * （非 ring 中心）的高程期望。⚠ 与 `gridLinearInterp`（lat 向）正交：本函数只做 s 向。
- * 注意 surface.ts 的 terrainHeight(s,col) 用**连续 s**（hf 的 sin 周期 ~35m、sink ramp 170m），
- * 而网格按 ring 采样后环间线性 ⇒ 两者在 s 向有残差（V82 P2-B 口径 ≤0.25m，对驾驶零影响）。
- */
-function ringLinearInterp(s: number, col: number): number {
-  const track = getTrack();
-  const spacing = 8;
-  const n = Math.max(8, Math.round(track.length / spacing));
-  const step = track.length / n;
-  const s0 = Math.floor(s / step) * step;
-  const s1 = s0 + step;
-  const t = (s - s0) / step;
-  return terrainHeight(s0, col) + (terrainHeight(s1, col) - terrainHeight(s0, col)) * t;
-}
-
-describe('南环山体（V74 回归 · V79 远带衰减 + 函数-网格同源 · V80 折返带下沉窗）', () => {
+describe('南环山体（V74 回归 · V79 远带衰减 + 函数-网格同源 · V80 折返带下沉窗 · V84 起坡延至路旁）', () => {
   it('GRID_COLS 与 Landscape 渲染列逐位一致（函数-网格同源的静态锚）', () => {
     expect(GRID_COLS).toEqual(LANDSCAPE_COLUMNS);
   });
@@ -179,6 +170,31 @@ describe('南环山体（V74 回归 · V79 远带衰减 + 函数-网格同源 ·
     }
   });
 
+  it('V84 起坡延至路旁：lat 30~60 坡脚抬升存在、|lat|≤24 恒 0、lat≥420 归 0、峰@220 不变', () => {
+    setTrackMode('suedschleife');
+    // 起坡：lat 30/42/60 现在 >0（V79 起 profile 自 lat=60 起、sstep(30,60) 下 lat<60 恒 0；
+    // V84 起坡点 lat 60→24，[60,0.035] 缓坡脚 —— 读作山体紧贴路旁高于路面）
+    for (const [sc] of SECTIONS) {
+      expect(mountainRise(sc, 30)).toBeGreaterThan(0);
+      expect(mountainRise(sc, 42)).toBeGreaterThan(0);
+      expect(mountainRise(sc, 60)).toBeGreaterThan(0);
+      // 铁律 |x|≤24 恒 0（profile[24]=0 + 南环 gate 硬截断）
+      for (const lat of [-24, -8, 0, 8, 24]) expect(mountainRise(sc, lat)).toBe(0);
+      // lat≥420 归 0（黑天安全）
+      for (const lat of [420, 800, 1400]) expect(mountainRise(sc, lat)).toBe(0);
+    }
+    // 峰@220 不变（V79 起 0.741·amp·mod，V84 仅加 [24,60] 段，峰列值不动）
+    expect(mountainRise(1500, 220)).toBeCloseTo(11.0846, 2);
+    expect(mountainRise(3600, 220)).toBeCloseTo(19.2281, 2);
+    expect(mountainRise(5800, 220)).toBeCloseTo(11.3258, 2);
+    // surfaceHeight(s,0) 逐位不受影响（|lat|≤24 mountainRise=0 ⇒ 驾驶表面零变化）
+    for (const [sc] of SECTIONS) {
+      const f = getTrack().at(sc);
+      const roadOnly = f.center.y + f.up.y * crownHeightAt(sc, 0);
+      expect(Math.abs(surfaceHeight(sc, 0) - roadOnly)).toBeLessThan(1e-9);
+    }
+  });
+
   it('北环山体不受南环表影响（回归；北环远带保持满幅）', () => {
     setTrackMode('nordschleife');
     expect(terrainHeight(13400, 300)).toBeGreaterThan(20);
@@ -230,11 +246,12 @@ describe('南环山体（V74 回归 · V79 远带衰减 + 函数-网格同源 ·
     }
   });
 
-  it('V82 s 向同源：|terrainHeight(s,col) − 网格环间线性| < 0.25（P2-B 口径，对驾驶零影响）', () => {
+  it('V82 s 向同源：|terrainHeight(s,col) − landscapeMeshY(s,col)| < 0.15（真实网格顶点环间插值）', () => {
     // V80 下沉窗 100→170m ramp / V81 山体起伏后，terrainHeight 用连续 s，Landscape 网格按
-    // ring 采样环间线性 ⇒ 两帧 s 向残差（实测 V80 全域 0.1669m / 下沉窗区 0.1834m）。
-    // 断言 < 0.25m（P2-B）；|lat|≤10.1 可驾驶表面不走 terrainHeight（surfaceHeight 解析式），
-    // 且下沉窗在 lat<-300、山体在 lat>30 ⇒ 本残差对驾驶/贴地零影响（勿改结构，只锁口径）。
+    // ring 采样环间线性 ⇒ 两帧 s 向残差（V84 实测全域 ~0.11m，统一口径 <0.15 留余量）。
+    // 环间插值用 **真实网格顶点** `landscapeMeshY`（landscapeVertex 环间线性，V84 删测试
+    // 自造期望 ringLinearInterp）；|lat|≤10.1 可驾驶表面不走 terrainHeight（surfaceHeight
+    // 解析式），且下沉窗在 lat<-300、山体在 lat>30 ⇒ 本残差对驾驶/贴地零影响（勿改结构）。
     setTrackMode('suedschleife');
     const track = getTrack();
     let maxErr = 0;
@@ -246,74 +263,39 @@ describe('南环山体（V74 回归 · V79 远带衰减 + 函数-网格同源 ·
     for (let s = 1400; s <= 6000; s += 40) sampleS.push(s); // 山体段全域
     for (const s of sampleS) {
       for (const col of sampleCols) {
-        const err = Math.abs(terrainHeight(s, col) - ringLinearInterp(s, col));
+        const err = Math.abs(terrainHeight(s, col) - landscapeMeshY(s, col));
         if (err > maxErr) {
           maxErr = err;
           maxAt = `s=${s.toFixed(0)} col=${col}`;
         }
       }
     }
-    console.log(`[south] s 向同源 maxErr = ${maxErr.toFixed(4)} @ ${maxAt}（P2-B 须 <0.25）`);
-    expect(maxErr).toBeLessThan(0.25);
+    console.log(`[south] s 向同源 maxErr = ${maxErr.toFixed(4)} @ ${maxAt}（统一口径须 <0.15）`);
+    expect(maxErr).toBeLessThan(0.15);
     // 闭合环：s 越过环尾不越界（s+step 在 0..length 内，getTrack().at 需合法 s）
     expect(sampleS[sampleS.length - 1]).toBeLessThan(track.length - 8);
   });
 
-  it('V82 坡面林带密度：存活数 ∈ [340,520]（步长16 + 40%伴生树，mountainRise≥2 门槛）', () => {
-    // 复刻 Scenery.ts 坡面林带循环（V82：步长16 + 40%伴生树 + 独立 LCG 0x5eedf00d），
-    // 只依赖纯函数 mountainRise（无 DOM）⇒ Node 可复算。V81 基线 26m 无伴生 ≈181 棵；
-    // V82 目标 ~400 棵（审查建议①「步长16~18m 或每点小簇」）；预算 436×40tri≈1.74 万 tri。
-    // ⚠ 若 Scenery 改 LCG 消费顺序/步长/概率，本断言会红 —— 正是要锁「密度契约」。
+  it('V84 林带密度：generateSlopeForest(suedschleife) 分段 437/226 = 663（渲染与测试共用纯函数）', () => {
+    // V84 · 抽成纯函数 `generateSlopeForest`（Scenery 与测试共用，删测试两份 LCG 复刻）。
+    // 两段：坡面带 0x5eedf00d lat60-300 step16+40%伴生（gate mountainRise(s,lat)>2）；
+    //      近路带 0xa11ce5 lat30-60 step30（gate mountainRise(s,220)>2，窗生效判据）。
+    // V83 基线 436/226=662；V84 起坡 lat 60→24 使 lat∈(60,120) mountainRise 升高
+    //   ≤0.035·amp·mod≈0.96m，坡面带 gate 多放行 1 棵 ⇒ 437（近路带 gate@220 不变 = 226）。
+    // 预算：663×26tri≈17.2k tri（单棵 trunk12+canopy14=26），红线内；DC 无新增（并入既有 IM）。
     setTrackMode('suedschleife');
-    const rndS = makeLcg(0x5eedf00d);
-    let survived = 0;
-    const place = (s: number, lat: number): void => {
-      if (mountainRise(s, lat) < 2) return; // gate out，不消费 rndS（与 Scenery 一致）
-      survived++;
-      rndS(); rndS(); rndS(); rndS(); rndS(); rndS(); // rotY/scale/scaleY/HSL×3
-    };
-    for (const [sc, hw] of SECTIONS) {
-      for (let s = sc - hw; s <= sc + hw; s += 16) {
-        for (const side of [-1, 1]) {
-          const lat = side * (60 + rndS() * 240);
-          place(s, lat);
-          if (rndS() < 0.4) {
-            const ds = rndS() * 6 - 3;
-            const dlat = rndS() * 8 - 4;
-            place(s + ds, lat + dlat);
-          }
-        }
-      }
-    }
-    console.log(`[south] slope forest survived = ${survived}（V82 目标 ~400，预算红线内）`);
-    expect(survived).toBeGreaterThanOrEqual(340);
-    expect(survived).toBeLessThanOrEqual(520);
-  });
-
-  it('V83 近路林带密度：新增 ∈ [180,260]（步长30 + 独立 LCG 0xa11ce5 + mountainRise(s,220)≥2 gate）', () => {
-    // 复刻 Scenery.ts V83 近路林带循环（lat∈[30,60]、步长 30、独立 LCG 0xa11ce5、gate
-    // mountainRise(s,220)≥2 —— 山体窗生效判据）。⚠ 坡面带（0x5eedf00d）序列不受影响。
-    // 预算：≤250 棵 × 26 tri/棵 ≈ 6.5k tri（单棵 trunk 12 + canopy 14 = 26 ≤32）。新增
-    // +0 DC（并入既有 sTrunks/sCanopies InstancedMesh）。
-    setTrackMode('suedschleife');
-    const rndN = makeLcg(0xa11ce5);
-    let nearSurvived = 0;
-    const place = (s: number, lat: number): void => {
-      if (mountainRise(s, 220) < 2) return; // 此 s 无山体坡面，不消费 rndN（与 Scenery 一致）
-      nearSurvived++;
-      rndN(); rndN(); rndN(); rndN(); rndN(); rndN(); // rotY/scale/scaleY/HSL×3
-    };
-    for (const [sc, hw] of SECTIONS) {
-      for (let s = sc - hw; s <= sc + hw; s += 30) {
-        for (const side of [-1, 1]) {
-          place(s, side * (30 + rndN() * 30));
-        }
-      }
-    }
-    console.log(`[south] near-road forest survived = ${nearSurvived}（V83 目标 ≤250，tri 增量 ≤6.5k）`);
-    expect(nearSurvived).toBeGreaterThanOrEqual(180);
-    expect(nearSurvived).toBeLessThanOrEqual(260);
-    // 总数（坡面 436 + 近路）供 slopeForestCount 口径
-    console.log(`[south] slopeForestCount 总数 ≈ 436 + ${nearSurvived} = ${436 + nearSurvived}`);
+    const trees = generateSlopeForest('suedschleife');
+    const slope = trees.filter((t) => t.band === 'slope').length;
+    const near = trees.filter((t) => t.band === 'near').length;
+    console.log(
+      `[south] slope forest = ${slope}（V83 436，V84 起坡 +1）/ near-road = ${near}（V83 226）/ total = ${trees.length}`
+    );
+    expect(slope).toBe(437);
+    expect(near).toBe(226);
+    expect(trees.length).toBe(663);
+    // V84 近路树 own-lat mountainRise>0（起坡 lat 60→24：山脚 30~60 贴坡面长，不再全在平地）
+    let risePos = 0;
+    for (const t of trees) if (t.band === 'near' && mountainRise(t.s, t.lat) > 0) risePos++;
+    expect(risePos).toBe(near);
   });
 });

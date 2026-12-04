@@ -146,4 +146,23 @@ describe('V83 free 飞航态不钻地', () => {
     const { surf } = surfaceAt(flyPos);
     expect(flyPos.y).toBeGreaterThanOrEqual(surf + CAM_MIN_CLEARANCE - 1e-9);
   });
+
+  it('V84 P2-A 钳位首帧视线沿 flyPitch（不再被拉向地下）', () => {
+    // V83 修复后遗留单帧瞬态：lookPt 基于**钳前** flyPos 计算 ⇒ 直接注入/beginFly 播种
+    // 地下时，钳位那帧视线被拉向地下（实测首帧 pitch −82.69°，第 1~3 帧才回 0°）。
+    // V84 改为钳后 cam.position 重算 lookPt ⇒ 首帧视线即沿 flyPitch（seedFly 下 flyPitch=0）。
+    const s = 8450;
+    const rig = seedFly(s, -10); // 地下 10m（触发钳位）
+    rig.update(1 / 60, new THREE.Vector3(), 0);
+    const dir = new THREE.Vector3();
+    rig.camera.getWorldDirection(dir);
+    const pitchDeg = (Math.asin(clampUnit(dir.y)) * 180) / Math.PI;
+    // flyPitch=0 ⇒ 首帧 pitch≈0°（修复前 −82.69°）；容差 1°
+    expect(Math.abs(pitchDeg)).toBeLessThan(1);
+  });
 });
+
+/** clampUnit：钳 dir.y 到 [-1,1]（getWorldDirection 归一化后应已满足，防御 asin NaN） */
+function clampUnit(v: number): number {
+  return Math.max(-1, Math.min(1, v));
+}

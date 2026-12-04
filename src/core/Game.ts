@@ -41,6 +41,8 @@ import { FxSystems, impactSparkParams, type FxFrameInput } from '../fx';
 import {
   CameraRig,
   canToggleCarModel,
+  fallbackViewIndex,
+  glbCycleViews,
   isInteriorMode,
   modelToggleToast,
   nextViewFor,
@@ -185,7 +187,24 @@ export class Game {
    * 表中滤除；程序化车型保持原四机位。
    */
   private get views(): readonly CameraMode[] {
-    return this.useGlb ? CYCLE_VIEWS.filter((v) => v !== 'cabin') : CYCLE_VIEWS;
+    // V84 P1-A · GLB 单 mesh 无内饰：cabin（车内）与 hood（机盖）在 GLB 下都会看到车体
+    // 碎片/蓝色块穿帮，一并滤除；补 orbit（外部环绕机位，GLB 安全）避免只剩 2 档。
+    // 真源在 CameraRig.glbCycleViews（纯函数，单测可验）。
+    return this.useGlb ? glbCycleViews() : CYCLE_VIEWS;
+  }
+  /**
+   * V84 P1-A · 切换车/模型后机位有效性回退（selectCar 与 toggleCarModel 共用，缺一不可）：
+   * 若当前机位不在新 useGlb 对应的可循环表内（GLB 下 cabin/hood 已滤除；程序化下 orbit
+   * 不在 CYCLE_VIEWS），立即回退 chase 并同步 cycleIndex。⚠ 调用方必须先设好 this.useGlb，
+   * 否则 views 还是旧表。V83 只堵了 toggleCarModel 的 cabin（漏 selectCar 路径、漏 hood）。
+   * 判据真源在 CameraRig.fallbackViewIndex（纯函数）。
+   */
+  private ensureModeForSwitch(): void {
+    const ci = fallbackViewIndex(this.views, this.rig.mode);
+    if (ci >= 0) {
+      this.rig.setMode('chase');
+      this.cycleIndex = ci;
+    }
   }
   private readonly startedAt = performance.now();
   private loadGateDone = false;
@@ -392,6 +411,9 @@ export class Game {
     this.scene.add(this.car.root);
     // V71/V74：同步模型档标记（buildCarAdapter 的 GLB 分支同源：v800w/r7/ding ⇒ GLB）
     this.useGlb = Game.usesGlb(carId, this.carHash === 'v800w' && carId === 'v800' ? this.carHash : undefined);
+    // V84 P1-A · selectCar 漏机位回退（此前菜单选 r7/ding 从 cabin 切到 GLB 仍停 cabin，
+    // 下半屏灰板）：设 useGlb 后立即校验机位有效性（ensureModeForSwitch 内部读 this.views）。
+    this.ensureModeForSwitch();
     // ④ 换 drive 模型（new Drive 构造已 resetToStart 到当前赛道起点）
     this.drive = new Drive(getDriveModel(carId));
     this.drive.onImpact = (strength, x, y, z) => this.onImpact(strength, x, y, z);
@@ -682,13 +704,10 @@ export class Game {
     // ② 重建目标适配器（视觉不变；Drive 物理零影响）。V74 泛化到三车：GLB 按车选资产，
     //    程序化用 createV800CarAdapter（r7 取其涂装，ding/v800 用默认）。
     this.useGlb = next;
-    // V83 · GLB cabin 回退：GLB 单 mesh 无内饰，若切到 GLB 时正处 cabin 系机位（用户此前
-    // 在程序化车上看内饰），立即回退 hood（避免看到车体碎片/蓝色块），并同步 cycleIndex。
-    if (next && isInteriorMode(this.rig.mode)) {
-      const hoodIdx = this.views.indexOf('hood');
-      this.rig.setMode('hood');
-      this.cycleIndex = hoodIdx >= 0 ? hoodIdx : 0;
-    }
+    // V84 P1-A · GLB 机位回退（cabin+hood 均已滤除）：切到 GLB 时若正处 cabin/hood 系机位
+    // （含程序化车看内饰/机盖），立即回退 chase（V83 回退到 hood 但 hood 在 GLB 下也穿帮），
+    // 并同步 cycleIndex；ensureModeForSwitch 同时兜住 GLB→程序化时 orbit 不在 CYCLE_VIEWS 的情形。
+    this.ensureModeForSwitch();
     this.car = next
       ? createGlbCarAdapter(
           Game.glbAssetUrl(

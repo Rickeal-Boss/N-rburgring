@@ -720,14 +720,16 @@ describe('J · GT3 极端工况代码计算分析（V82 · 压路缘/压路肩�
     let maxYaw = 0;
     let maxSlip = 0;
     let maxLat = 0;
+    let minGrip = 1;
     const n = Math.round(HZ * secs);
     for (let i = 0; i < n; i++) {
       d.step(DT, input);
       maxYaw = Math.max(maxYaw, Math.abs(d.state.yawRate));
       maxSlip = Math.max(maxSlip, Math.abs(d.state.slip));
       maxLat = Math.max(maxLat, Math.abs(d.state.lateral));
+      minGrip = Math.min(minGrip, d.state.rearGrip);
     }
-    return { maxYaw, maxSlip, maxLat, finalLat: d.state.lateral, rearGrip: d.state.rearGrip };
+    return { maxYaw, maxSlip, maxLat, minGrip, finalLat: d.state.lateral, rearGrip: d.state.rearGrip };
   };
 
   it('(1) 压路缘深度扫描：offLat 越深横摆踢越大（单侧双轮独立冲击渐进）', () => {
@@ -752,17 +754,17 @@ describe('J · GT3 极端工况代码计算分析（V82 · 压路缘/压路肩�
     }
   });
 
-  it('(2) 压路肩深度-发飘曲线：|lat| 越深 rearGrip 目标越低、peakSlip 越大（护栏前脱附）', () => {
+  it('(2) 压路肩深度-抓地下限包络：目标随深度单调降，peakSlip 因护栏钳位非单调（K-2 实测 deep.maxYaw 反增，护栏交互主导）', () => {
     const depths = [8.4, 9.0, 9.5, 9.8, 10.1];
     const rows = depths.map((lat) => {
       const r = kerbProbe(lat, 140, 0.5, 0.5, 0.6);
-      return { lat, gripTarget: shoulderRearGripAt(lat), peakSlip: r.maxSlip, maxLat: r.maxLat };
+      return { lat, gripTarget: shoulderRearGripAt(lat), peakSlip: r.maxSlip, maxLat: r.maxLat, minGrip: r.minGrip };
     });
     console.log(
       '[J-2] 压路肩深度-发飘 (140km/h steer.5 brake.5):\n' +
         rows.map(
           (r) =>
-            `  lat=${r.lat.toFixed(1)}  rearGrip目标=${r.gripTarget.toFixed(4)}  peakSlip=${r.peakSlip.toFixed(4)}`
+            `  lat=${r.lat.toFixed(1)}  rearGrip目标=${r.gripTarget.toFixed(4)}  minGrip=${r.minGrip.toFixed(4)}  peakSlip=${r.peakSlip.toFixed(4)}`
         ).join('\n')
     );
     // V82 分段：平台 [8.4,9.6] 恒 0.96（9.5 处逐位不变，F(c)/I 契约锚点）→ (9.6,10.1] 渐降至 0.93
@@ -776,6 +778,11 @@ describe('J · GT3 极端工况代码计算分析（V82 · 压路缘/压路肩�
     }
     // 深带（10.1）目标 < 平台（9.5），峰值滑移更深带更大（护栏前真脱附）
     expect(rows[rows.length - 1].gripTarget).toBeLessThan(rows[2].gripTarget);
+    // V84 J 块对齐（P1-B）：抓地下限包络 —— 深砾石带（9.8）minGrip < 平台（9.5）minGrip
+    //   （真机 0.9552 < 0.9634；9.8 在渐降段目标 0.948，damp 后 < 平台 0.96 的阻尼值）。
+    //   ⚠ 只断言 minGrip（抓地下限），**不**断言 peakSlip 单调 —— K-2 实测 deep.maxYaw
+    //   反增（护栏交互主导，见 K 块注释），peakSlip 因护栏钳位非单调（9.8 处 0.0174 < 9.5 0.0216）。
+    expect(rows.find((r) => r.lat === 9.8)!.minGrip).toBeLessThan(rows.find((r) => r.lat === 9.5)!.minGrip);
     for (const r of rows) {
       expect(Number.isFinite(r.peakSlip)).toBe(true);
       expect(r.peakSlip).toBeLessThan(0.6);
@@ -866,8 +873,10 @@ describe('J · GT3 极端工况代码计算分析（V82 · 压路缘/压路肩�
  *
  * 纯代码计算分析（Drive 纯状态 120Hz 步进，零渲染/零 DOM），与 J 块同口径但加深：
  *   K-1 压路缘深度扫描：30/50/80 m/s × 压缘深度 0.2/0.4/0.6m（单侧右前轮上缘），
- *       断言 maxYaw/slip 有界（无 NaN/Inf/发散），并**记录**是否出现「路缘顶起→脱附」
- *       物理层次（slip 阶跃 + yaw 先升后衰）；
+ *       断言 maxYaw/slip 有界（无 NaN/Inf/发散），并**记录**压缘脱附层次。V84 真做手感后：
+ *       层次体现在 **maxSlip 幅度**（随深度单调递增 0.2<0.4<0.6 且 @0.6m ≥0.02，3/3 组）——
+ *       单侧前轮压缘 → 该侧抓地弱化 + 压载顶起 → slip 单调累积；严格「单步阶跃 + yaw 先升
+ *       后衰」瞬态 detector 恒 0/9（滑移经 damp 连续、steer 0.5 持续转向 ⇒ 无瞬跳，非物理缺陷）；
  *   K-2 单侧后轮失附（GT3 车手 trail-brake 入弯偏磨）：rearGrip 目标 0.96→0.93 突变，
  *       断言 yaw 响应减弱（滑移↑但横摆↓ —— 车尾甩不出去只原地打滑，正确 GT3 表达）；
  *   K-3 ABS 联合工况（压路肩 + 满刹 + 转向）：断言 ABS 调制频率按**累计 dt**（恒 ~8Hz，
@@ -920,12 +929,15 @@ describe('K · V83 极端工况深度包络（压路缘深度扫描 / 单侧后�
     return d;
   };
 
-  it('(1) 压路缘深度扫描（单侧前轮上缘）：30/50/80 m/s × 0.2/0.4/0.6m 全有界，记录顶起→脱附层次', () => {
+  it('(1) 压路缘深度扫描（单侧前轮上缘）：30/50/80 m/s × 0.2/0.4/0.6m 全有界；记录压缘脱附层次', () => {
     const speeds = [30, 50, 80];
     const depths = [0.2, 0.4, 0.6];
     const findings: string[] = [];
-    let anyLayer = false;
+    let transientLayer = 0; // 严格「单步阶跃 + yaw 先升后衰」工况数（连续滑移下恒 0，非物理缺陷）
+    const perV: { v: number; slips: number[]; yaws: number[] }[] = [];
     for (const v of speeds) {
+      const slips: number[] = [];
+      const yaws: number[] = [];
       for (const dpt of depths) {
         const rig = placeDrive(singleWheelLat(dpt), v);
         const input = makeInput();
@@ -951,25 +963,37 @@ describe('K · V83 极端工况深度包络（压路缘深度扫描 / 单侧后�
           maxYaw = Math.max(maxYaw, Math.abs(st.yawRate));
           maxSlip = Math.max(maxSlip, Math.abs(st.slip));
           maxLat = Math.max(maxLat, Math.abs(st.lateral));
-          // 脱附层次：slip 阶跃（单步 |Δ| > 0.02）
+          // 严格瞬态 detector：slip 单步阶跃（|Δ| > 0.02）—— 连续 damp 滑移下恒 false（见块注释）
           if (i > 0 && Math.abs(st.slip - slipPrev) > 0.02) slipStep = true;
           slipPrev = st.slip;
-          // yaw 先升后衰（先 >0.05 后回落到 <0.03）
+          // yaw 先升后衰（先 >0.05 后回落到 <0.03）—— steer 0.5 持续转向下 yaw 恒高，恒 false
           if (Math.abs(st.yawRate) > 0.05) yawRose = true;
           if (yawRose && Math.abs(st.yawRate) < 0.03) yawDecayed = true;
         }
         expect(maxYaw).toBeLessThan(1.0);
         expect(maxSlip).toBeLessThan(0.6);
         expect(maxLat).toBeLessThan(10.3);
-        const layer = slipStep && yawRose && yawDecayed;
-        if (layer) anyLayer = true;
+        if (slipStep && yawRose && yawDecayed) transientLayer++;
+        slips.push(maxSlip);
+        yaws.push(maxYaw);
         findings.push(
-          `  v=${v}m/s d=${dpt}m  maxYaw=${maxYaw.toFixed(4)}  maxSlip=${maxSlip.toFixed(4)}  maxLat=${maxLat.toFixed(2)}  slipStep=${slipStep}  yawRiseDecay=${yawRose && yawDecayed}${layer ? '  [顶起→脱附]' : ''}`
+          `  v=${v}m/s d=${dpt}m  maxYaw=${maxYaw.toFixed(4)}  maxSlip=${maxSlip.toFixed(4)}  maxLat=${maxLat.toFixed(2)}  slipStep=${slipStep}  yawRiseDecay=${yawRose && yawDecayed}`
         );
       }
+      perV.push({ v, slips, yaws });
     }
+    // V84 压缘手感目标：maxSlip 幅度层（随深度单调递增 0.2<0.4<0.6 且 @0.6m ≥ 0.02）。
+    // 物理语义：单侧前轮压缘 → 该侧抓地弱化 + 压载顶起 → slip 单调累积（轮胎滑移连续，
+    // 非瞬跳）——「脱附层次」体现在**幅度**，不体现在单步阶跃。严格瞬态 detector 恒 0/9。
+    const magLayer = perV.filter((g) => g.slips[0] < g.slips[1] && g.slips[1] < g.slips[2] && g.slips[2] >= 0.02);
     console.log('[K-1] 压路缘深度扫描（单侧前轮上缘，右轮 latR=7.5+2d）:\n' + findings.join('\n'));
-    console.log(`[K-1] 出现「顶起→脱附」层次（slip 阶跃 + yaw 先升后衰）的工况数：${findings.filter((s) => s.includes('顶起→脱附')).length}/${speeds.length * depths.length}（anyLayer=${anyLayer}）`);
+    console.log(
+      `[K-1] 压缘脱附层次：maxSlip 幅度层（单调递增且 @0.6m≥0.02）=${magLayer.length}/${perV.length} 组` +
+        `（每 v 序列：${perV.map((g) => `${g.v}m/s[${g.slips.map((s) => s.toFixed(4)).join('/')}]`).join('  ')}）；` +
+        `严格瞬态 detector（单步阶跃+yaw先升后衰）=${transientLayer}/9（滑移/转向连续 ⇒ 无瞬跳，非物理缺陷）`
+    );
+    // V84 调优验收：三个速度组都出现幅度层（3/3）
+    expect(magLayer.length).toBe(perV.length);
   });
 
   it('(2) 单侧后轮失附（trail-brake 入弯偏磨）：rearGrip 0.96→0.93 突变 —— 表征记录（V83 分析发现）', () => {

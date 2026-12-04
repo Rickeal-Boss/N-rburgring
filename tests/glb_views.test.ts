@@ -1,0 +1,85 @@
+/**
+ * V84 P1-A · GLB 机位表过滤与切换回退（纯函数回归）。
+ *
+ * 背景（外部审查 V83 真机复测 + 深度审查，两源一致）：
+ *   · GLB 单 mesh 无内饰：cabin 机位看到车体灰板/碎片（V83 已滤 cabin）；
+ *   · 但 `views` 过滤集合漏了 **hood**（`glb_v83_hood.png` 蓝色车体碎片横穿下半屏），
+ *     且 `selectCar`（菜单选车）路径完全没做机位回退（V83 只堵了 toggleCarModel 的 cabin）；
+ *   · V83 回退到 **hood** 本身在 GLB 下也穿帮 ⇒ 应回退到 chase。
+ *
+ * 本块只测 CameraRig 导出的纯函数（无 THREE / 无 DOM），Node 直读：
+ *   · glbCycleViews()：GLB 可循环表滤 cabin+hood、补 orbit（保 3 档）；
+ *   · fallbackViewIndex(views, mode)：mode 不在表内 ⇒ chase 下标（回退），否则 -1。
+ * Game.ts 的 views getter / ensureModeForSwitch 均为薄封装（tsc + 既有回归网保障）。
+ */
+import { describe, expect, it } from 'vitest';
+import {
+  CYCLE_VIEWS,
+  fallbackViewIndex,
+  glbCycleViews,
+  type CameraMode
+} from '../src/render/CameraRig';
+
+describe('V84 GLB 可循环机位表 glbCycleViews', () => {
+  it('GLB 表不含 cabin 与 hood（两个穿帮机位都滤除）', () => {
+    const views = glbCycleViews();
+    expect(views).not.toContain('cabin');
+    expect(views).not.toContain('hood');
+  });
+
+  it('GLB 表补 orbit（外部环绕机位，GLB 安全）保持 3 档', () => {
+    const views = glbCycleViews();
+    expect(views).toContain('orbit');
+    expect(views.length).toBe(3);
+    expect(views).toEqual(['chase', 'side', 'orbit']);
+  });
+
+  it('程序化车型仍用 CYCLE_VIEWS 4 档（含 cabin/hood，未被污染）', () => {
+    expect(CYCLE_VIEWS).toEqual(['chase', 'hood', 'cabin', 'side']);
+    expect(CYCLE_VIEWS.length).toBe(4);
+  });
+
+  it('GLB 表元素都是合法 CameraMode 且互异', () => {
+    const views = glbCycleViews();
+    expect(new Set(views).size).toBe(views.length);
+    for (const v of views) {
+      expect(['chase', 'hood', 'cabin', 'side', 'orbit', 'cabinDriver', 'cabinPassenger', 'cabinRear', 'free', 'crash']).toContain(v);
+    }
+  });
+});
+
+describe('V84 切换机位回退判据 fallbackViewIndex', () => {
+  const glb = glbCycleViews(); // ['chase','side','orbit']
+
+  it('机位在表内 ⇒ 不需回退（返回 -1）', () => {
+    expect(fallbackViewIndex(glb, 'chase')).toBe(-1);
+    expect(fallbackViewIndex(glb, 'side')).toBe(-1);
+    expect(fallbackViewIndex(glb, 'orbit')).toBe(-1);
+  });
+
+  it('GLB 下 cabin/hood 不在表 ⇒ 回退到 chase 下标 0', () => {
+    expect(fallbackViewIndex(glb, 'cabin')).toBe(0);
+    expect(fallbackViewIndex(glb, 'hood')).toBe(0);
+  });
+
+  it('程序化（CYCLE_VIEWS）下 orbit 不在表 ⇒ 回退到 chase 下标 0', () => {
+    expect(fallbackViewIndex(CYCLE_VIEWS, 'orbit')).toBe(0);
+    expect(fallbackViewIndex(CYCLE_VIEWS, 'chase')).toBe(-1);
+  });
+
+  it('chase 不在表内（防御）⇒ 回退到 0 而非负/NaN', () => {
+    const noChase: readonly CameraMode[] = ['side', 'orbit'];
+    expect(fallbackViewIndex(noChase, 'cabin')).toBe(0);
+  });
+
+  it('C 键循环 GLB 表 wrap-around 不出现 undefined', () => {
+    const views = glbCycleViews();
+    for (let i = 0; i < 9; i++) {
+      const next = (i % views.length) + 1; // nextViewFor 语义：从 i 前进 1
+      const idx = next % views.length;
+      expect(views[idx]).toBeDefined();
+      expect(views[idx]).not.toBe('cabin');
+      expect(views[idx]).not.toBe('hood');
+    }
+  });
+});

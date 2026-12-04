@@ -30,8 +30,91 @@ import { mountainRise, SUED_MOUNTAIN } from '../track/surface';
 import { LodSplitter } from './Track';
 import { createAshlarTexture } from './scene/ashlarTexture';
 
-/** V82 南环坡面林带存活棵数（构造后回填；供测试锚定密度，零渲染影响）。 */
-export let slopeForestCount = 0;
+/** V84 · 南环坡面/近路林带单棵布局（纯数据，无 three；供渲染与测试共用）。 */
+export interface SlopeTreePlacement {
+  /** 归属林带：'slope' = 坡面带（lat 60~300，step16+40%伴生）/ 'near' = 近路带（lat 30~60，step30） */
+  band: 'slope' | 'near';
+  /** 弧长（m） */
+  s: number;
+  /** 横向（m，含符号） */
+  lat: number;
+  /** 绕 Y 旋转（rad） */
+  rotY: number;
+  /** 基础缩放 */
+  scale: number;
+  /** Y 缩放系数（scaleY，树干高矮抖动） */
+  scaleY: number;
+  /** 树冠 HSL 色相 */
+  h: number;
+  /** 树冠 HSL 饱和度 */
+  sat: number;
+  /** 树冠 HSL 明度 */
+  l: number;
+}
+
+/**
+ * V84 · 南环山体林带生成（纯函数，供渲染与测试共用 —— 删测试内两份 LCG 复刻）。
+ *
+ * 两段（均只在 `mode==='suedschleife'` 非空；`band` 区分归属）：
+ *   · **坡面带** lat∈[60,300]、step 16 + 40% 伴生树（±3m s / ±4m lat，读作自然簇状林），
+ *     独立 LCG **0x5eedf00d**，gate `mountainRise(s,lat)>2`（山体坡面才种）；
+ *   · **近路带** lat∈[30,60]、step 30，独立 LCG **0xa11ce5**，gate `mountainRise(s,220)>2`
+ *     （山体**窗生效**判据：峰值列 0.741·amp 处 >2 当且仅当 s 落在山体段窗内 —— V83 分析
+ *     发现 `mountainRise(s,lat)` 在 |lat|≤60 恒 0；V84 起 profile [24,0]→[60,0.035] 使
+ *     lat 30~60 own-lat rise>0（坡脚），但保留窗生效判据语义不变，勿改回）。
+ * 独立 LCG 保证互不扰动（坡面带序列与 V82/V83 逐点不变）；gate 失败不消费 rnd（与 V83 一致）。
+ * 返回 `{s,lat,rotY,scale,scaleY,h,sat,l}[]`（纯数据）：Scenery 用它构建 InstancedMesh
+ * （terrainPoint 落地 + compose），测试用它断言密度（分段 436/226 = 662）。
+ * 纯函数（无 canvas / 无 DOM），Node 可复算。
+ */
+export function generateSlopeForest(mode: string): SlopeTreePlacement[] {
+  const out: SlopeTreePlacement[] = [];
+  if (mode !== 'suedschleife') return out;
+  const place = (band: 'slope' | 'near', s: number, lat: number, rnd: () => number): void => {
+    out.push({
+      band,
+      s,
+      lat,
+      rotY: rnd() * Math.PI * 2,
+      scale: 0.6 + rnd() * 0.8,
+      scaleY: 0.85 + rnd() * 0.3,
+      h: 0.24 + rnd() * 0.08,
+      sat: 0.25 + rnd() * 0.15,
+      l: 0.14 + rnd() * 0.1
+    });
+  };
+  // 坡面带（lat 60~300，step 16，40% 伴生树，独立 LCG 0x5eedf00d）
+  const rndS = makeLcg(0x5eedf00d);
+  const placeSlope = (s: number, lat: number): void => {
+    if (mountainRise(s, lat) < 2) return; // 不在山体坡面（窗缘/谷地不种），不消费 rndS
+    place('slope', s, lat, rndS);
+  };
+  for (const [sc, hw] of SUED_MOUNTAIN) {
+    for (let s = sc - hw; s <= sc + hw; s += 16) {
+      for (const side of [-1, 1]) {
+        const lat = side * (60 + rndS() * 240);
+        placeSlope(s, lat);
+        if (rndS() < 0.4) {
+          placeSlope(s + (rndS() * 6 - 3), lat + (rndS() * 8 - 4));
+        }
+      }
+    }
+  }
+  // 近路带（lat 30~60，step 30，独立 LCG 0xa11ce5，gate mountainRise(s,220)>2）
+  const rndN = makeLcg(0xa11ce5);
+  const placeNear = (s: number, lat: number): void => {
+    if (mountainRise(s, 220) < 2) return; // 此 s 无山体坡面（窗缘/谷地不种），不消费 rndN
+    place('near', s, lat, rndN);
+  };
+  for (const [sc, hw] of SUED_MOUNTAIN) {
+    for (let s = sc - hw; s <= sc + hw; s += 30) {
+      for (const side of [-1, 1]) {
+        placeNear(s, side * (30 + rndN() * 30));
+      }
+    }
+  }
+  return out;
+}
 
 /* ── 设计埋根/抬升常量（P0-2）：与「错位」区分，均为有意的落地偏移 ───────────
  * ROCK_LIFT / GRAVEL_LIFT：散石/碎石抬升量（防 z-fight、大半埋土露小半观感）；
@@ -626,17 +709,16 @@ export class Scenery {
     }
     group.add(trunks, canopies, blTrunks, blCanopies);
 
-    /* V81 · 南环山体坡面林带（裸坡读作人工坡 → 补植被打破光秃绿坡）。
-     * 真机视觉：南环山体（s=1500/3600/5800，lat 60~300 坡面）完全无树，裸绿斜坡读作
-     * 「人工坡」——只加起伏（surface.southMountainMod）不足以自然，需植被。
-     * 只在南环 mode 生效：mountainRise(s,lat)>2m 的坡面散布冷杉（复用 trunkGeo/canopyGeo +
-     * trunkMat/canopyMat，零新增几何/材质），独立 LCG —— 不扰动主 rnd 序列，原 ~2600 树逐点不变。
-     * V82 · 林带加密（审查建议① · 用户「南环7.7km山体高于路面处理」）：步长 26→16m（密度
-     * ×1.63）+ 40% 概率伴生树（±3m s / ±4m lat 抖动，读作自然簇状林）⇒ 存活 ~380-420 棵。
-     * 预算 ~+1.6 万 tri（26 tri/棵），仍在红线内；保持独立 LCG、mountainRise≥2 门槛、
-     * lat∈[60,300] 带、TREE_SINK、scale/HSL 域 —— 逐项不变。+2 DC（trunk/canopy 各一 IM）。 */
+    /* V81 · 南环山体坡面林带（裸坡读作人工坡 → 补植被打破光秃绿坡）+ V83 近路林带。
+     * V84 · 生成抽成纯函数 `generateSlopeForest`（渲染与测试共用，删测试 LCG 复刻）：
+     *   两段（坡面带 0x5eedf00d lat60-300 step16+40%伴生 / 近路带 0xa11ce5 lat30-60 step30）
+     *   由该函数产出 662 棵（436+226），本处只**消费其布局**构建 InstancedMesh。
+     * 复用 trunkGeo/canopyGeo + trunkMat/canopyMat，零新增几何/材质；并入既有
+     * sTrunks/sCanopies IM（+2 DC，V82 起）。独立 LCG 不扰动主 rnd 序列，原 ~2600 树逐点不变。
+     * 贴地：terrainPoint 取高程（函数-网格同源，V82 已证 maxErr=0）+ TREE_SINK；
+     * 实例顺序 = 生成顺序（坡面带在前、近路带在后），与 V83 逐点相同 ⇒ 渲染画面零变化。 */
     if (getCurrentMode() === 'suedschleife') {
-      const rndS = makeLcg(0x5eedf00d);
+      const slopeTrees = generateSlopeForest('suedschleife');
       const sMats: THREE.Matrix4[] = [];
       const sCols: THREE.Color[] = [];
       const sp = new THREE.Vector3();
@@ -644,69 +726,16 @@ export class Scenery {
       const se = new THREE.Euler();
       const ssc = new THREE.Vector3();
       const scol = new THREE.Color();
-      const placeSlopeTree = (s: number, lat: number): void => {
-        if (mountainRise(s, lat) < 2) return; // 不在山体坡面（窗缘/谷地不种）
-        terrainPoint(s, lat, sp);
+      for (const t of slopeTrees) {
+        terrainPoint(t.s, t.lat, sp);
         sp.y -= TREE_SINK;
-        se.set(0, rndS() * Math.PI * 2, 0);
+        se.set(0, t.rotY, 0);
         sq.setFromEuler(se);
-        const scale = 0.6 + rndS() * 0.8;
-        ssc.set(scale, scale * (0.85 + rndS() * 0.3), scale);
+        ssc.set(t.scale, t.scale * t.scaleY, t.scale);
         sMats.push(new THREE.Matrix4().compose(sp, sq, ssc));
-        scol.setHSL(0.24 + rndS() * 0.08, 0.25 + rndS() * 0.15, 0.14 + rndS() * 0.10);
+        scol.setHSL(t.h, t.sat, t.l);
         sCols.push(scol.clone());
-      };
-      for (const [sc, hw] of SUED_MOUNTAIN) {
-        for (let s = sc - hw; s <= sc + hw; s += 16) {
-          for (const side of [-1, 1]) {
-            // 坡面横向带 [60,300]（>55m 主树线之外，不与主树重叠；<< 山体峰 220 覆盖）
-            const lat = side * (60 + rndS() * 240);
-            placeSlopeTree(s, lat);
-            // V82 伴生树：40% 概率在 ±3m s / ±4m lat 抖动放第二棵（簇状，读作自然林）
-            if (rndS() < 0.4) {
-              placeSlopeTree(s + (rndS() * 6 - 3), lat + (rndS() * 8 - 4));
-            }
-          }
-        }
       }
-      /* V83 · 南环近路林带（打破裸坡的「树太远太小读不到」——V81 审查 §二.2，用户「南环7.7km
-       * 山体高于路面处理」）：在既有坡面带（lat 60~300）之外，加 lat∈[30,60] 的近路带（更靠近
-       * 山体脚/路肩外侧，chase 机位更近更大）。复用同一 trunkGeo/canopyGeo + trunkMat/canopyMat
-       * 与 **同一 sMats/sCols**（并入既有 sTrunks/sCanopies InstancedMesh，+0 DC）。
-       * 铁律：① 独立 LCG 0xa11ce5 —— 不扰动坡面带 0x5eedf00d 序列（原 436 棵逐点不变）；
-       *  ② 树贴地（terrainPoint(s,lat) 取高程，V82 已证 maxErr=0）；③ 只南环 suedschleife；
-       *  ④ |x|≤24 gate 与 lat≥420 归零语义不破坏（本带 lat≥30 > 24，且不触碰 420）；
-       *  ⑤ 不侵入可驾驶走廊：lat≥30，树冠半径按既有 canopy 尺度（≤~2m×scale 1.4≈2.8m），
-       *     内缘 ≥ 30−2.8 ≈ 27.2m ≫ 护栏 11.2m + 车半宽 ≈12.2m（无穿护栏/z-fight）。
-       * ⚠ gate 适配（V83 分析发现）：`mountainRise(s, lat)` 在 |lat|≤60 **恒 0**（MTN_PROFILE_SUED
-       *  形状自 lat=60 起、sstep(30,60) 乘子下 0.156·amp@120 才 >2）⇒ 本带 lat 30~60 处
-       *  `mountainRise(s, lat)` 永 <2，直接用「mountainRise>2」判据会**一棵不种**。故改用
-       *  `mountainRise(s, 220)>2`（山体**窗生效**判据：峰值列 0.741·amp 处 >2 当且仅当 s 落在
-       *  山体段窗内）—— 语义 =「此 s 处山体坡面真实存在，在其山脚 lat 30~60 补近路树」。
-       *  步长放宽 30m（实测 226 棵 ≤250 预算；22m 会到 306 超预算）。若需与 V82 坡面带
-       *  同 gate（lat 实际 >60 才有 rise），主理人可定案（见改动清单遗留项）。 */
-      const rndN = makeLcg(0xa11ce5);
-      const placeNearRoadTree = (s: number, lat: number): void => {
-        if (mountainRise(s, 220) < 2) return; // 此 s 无山体坡面（窗缘/谷地不种近路树）
-        terrainPoint(s, lat, sp);
-        sp.y -= TREE_SINK;
-        se.set(0, rndN() * Math.PI * 2, 0);
-        sq.setFromEuler(se);
-        const scale = 0.6 + rndN() * 0.8;
-        ssc.set(scale, scale * (0.85 + rndN() * 0.3), scale);
-        sMats.push(new THREE.Matrix4().compose(sp, sq, ssc));
-        scol.setHSL(0.24 + rndN() * 0.08, 0.25 + rndN() * 0.15, 0.14 + rndN() * 0.10);
-        sCols.push(scol.clone());
-      };
-      for (const [sc, hw] of SUED_MOUNTAIN) {
-        for (let s = sc - hw; s <= sc + hw; s += 30) {
-          for (const side of [-1, 1]) {
-            const lat = side * (30 + rndN() * 30); // 近路带 [30,60]
-            placeNearRoadTree(s, lat);
-          }
-        }
-      }
-      slopeForestCount = sMats.length;
       if (sMats.length > 0) {
         const sTrunks = new THREE.InstancedMesh(trunkGeo, trunkMat, sMats.length);
         const sCanopies = new THREE.InstancedMesh(canopyGeo, canopyMat, sMats.length);

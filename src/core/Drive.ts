@@ -231,7 +231,30 @@ export const DRIVE_MODEL = {
    * 只削横向（cap/latUse），纵向（longAvail/driveAvail）仍用原 gripLat ⇒ 直线制动/
    * 0-100/18km/h 定半径稳态回归基线。
    */
-  gripEllipseGain: 0.3
+  gripEllipseGain: 0.3,
+  /**
+   * V84 压缘**顶起**抓地增益（GT3 压缘手感调优 · K-1 根因修复）。
+   * 单侧前轮压上高凸路缘（7.5~8.8 凸起带，tier 1.6）时该侧轮被顶起、垂直载荷短暂
+   * 增强 ⇒ 有效横向抓地**不对称增强** ⇒ cap（yaw 上限）随压缘深度**升**。
+   * K-1 根因：原 kerbAsymYaw 的 curbYaw 扰动被 cap 完全钳掉（kin 恒远超 cap，
+   * yawTarget=clamp(kin,-cap,cap)=cap 对 curbYaw 无感），导致 maxYaw 随压缘深度单调降、
+   * 0/9 无层次。V84 让**单侧压缘不对称量 kerbAsym 直接进 cap**（顶起压载 ⇒ 抓地 ↑ ⇒
+   * yaw 上限升 ⇒ maxYaw 不再单调降）。⚠ 只乘 cap（yaw 上限），**不动 gripLatEff/latUse/
+   * longAvail/driveAvail** ⇒ 摩擦圆（mech=min(demand,μg)）、总减速≤1.1g、制动距离逐位不变；
+   * 且 cap ≤ maxYawRate(0.9) 硬顶 ⇒ 有界。窗口外（路面 |lat|≤7.5 或路肩 ≥8.8）恒 1
+   * ⇒ 0-100 / 100-0 / 18km/h 定半径 / K-2 / I / F(c) 契约逐位不变。
+   */
+  kerbGripGain: 0.07,
+  /**
+   * V84 压缘**脱附**滑移增益（GT3 压缘手感调优 · K-1 根因修复）。
+   * 单侧前轮压缘（kerbAsym≠0）⇒ 该侧前轮卸载（Fz↓）⇒ 有效侧向抓地不对称 ⇒
+   * 该侧滑移（脱附），直接注入 slipTarget（slip 通道原不读 curbYaw —— 这就是 K-1
+   * maxSlip 只涨 0.0014 的根因）。项 = −sign(lateral)·K·kerbAsym：单侧压缘时非零、
+   * 双侧对称（diff=0）时归零、镜像反号（lateral→−lateral 时 sign·kerbAsym 不变）
+   * ⇒ 不破坏 F(c) 镜像恒等。slip 被 clamp ±0.35 有界（maxSlip<0.6 断言兼容）。
+   * 窗口 [7.5,8.8] 外恒 0 ⇒ 路肩（≥8.8）/路面（≤7.5）逐位不变。
+   */
+  kerbSlipGain: 0.022
 } as const;
 
 /** 驱动模型形状：DRIVE_MODEL 各键放宽为 number（供按车覆盖，R7 与 V800 同构） */
@@ -785,6 +808,14 @@ export class Drive {
     const curbMagL = depthL * tierL * speedK;
     const curbMagR = depthR * tierR * speedK;
     const curbYaw = curbMag > 0 || curbMagL > 0 || curbMagR > 0 ? kerbAsymYaw(curbMagL, curbMagR, lateral) : 0;
+    // V84 单侧压缘不对称量（K-1 根因修复）：kerbAsym = curbMagR − curbMagL。
+    //   · 双侧对称压缘（diff=0）⇒ 0（退回「向路内」对称分量，B 块口径）；
+    //   · 单侧右前轮压缘（curbMagR>curbMagL）⇒ >0（该侧轮顶起/卸载的不对称）。
+    // 只作用于**压缘凸起带** [7.5,8.8]（kerbWin=1；路缘凸起带 tier 1.6 的主场）。
+    //   ⚠ 窗口外：路面 |lat|≤7.5 或路肩 ≥8.8（9.5/10.1）⇒ kerbWin=0 ⇒ 逐位不变
+    //   （0-100 / 100-0 / 18km/h 定半径 / K-2 后轴失附 / I 发飘 / F(c) 镜像恒等契约）。
+    const kerbWin = latAbs > 7.5 && latAbs < 8.8 ? 1 : 0;
+    const kerbAsymEff = (curbMagR - curbMagL) * kerbWin;
     const kin = (v * Math.tan(st.steer)) / D.wheelbaseM + curbYaw;
     // 手刹时后轴抓地下降 ⇒ 允许比前轮附着略大的横摆（甩尾的「转」分量）
     // V57 AC 式载荷转移耦合（understeer/oversteer，勿回退）：弯中纵向载荷转移 ΔFz ∝ m·a_x·hCG/L，
@@ -815,7 +846,15 @@ export class Drive {
       (1 + (1 - st.rearGrip) * (0.35 + D.driftSpeedGain * driftSpeedK)) * loadBal;
     // V59：横向 yaw 上限用椭圆修正后的 gripLatEff（纵向占用削横向）——联合工况下
     // 制动入弯/出弯加速时横摆能力沿椭圆下降（AC 联合滑移），单轴稳态回归 gripLat。
-    const cap = Math.min(D.maxYawRate, (gripLatEff / Math.max(av, D.refSpeedMs)) * driftYawBoost);
+    const cap = Math.min(
+      D.maxYawRate,
+      // V84 压缘顶起：单侧压缘（kerbAsymEff≠0）该侧轮压载增强 ⇒ 横向抓地不对称增强
+      // ⇒ cap（yaw 上限）随压缘深度**升**（K-1 根因：原 curbYaw 被 cap 钳掉，maxYaw
+      // 随深度单调降；现 cap 直接升 ⇒ maxYaw 不再单调降）。
+      // ⚠ 只乘 cap（yaw 上限），不动 gripLatEff/latUse/longAvail/driveAvail ⇒ 摩擦圆
+      // mech=min(demand,μg) / 总减速≤1.1g / 制动距离逐位不变；cap ≤ maxYawRate(0.9) 硬顶 ⇒ 有界。
+      (gripLatEff / Math.max(av, D.refSpeedMs)) * driftYawBoost * (1 + D.kerbGripGain * Math.abs(kerbAsymEff))
+    );
     // V3 轮胎侧偏非线性过渡：载荷利用率 u = |yawRate·v|/gripLat 接近极限（>0.85）时
     // 前轮侧偏角增大 → 抓地渐进下滑 → 转向响应渐钝（推头/滑移前兆），幅值 ≤4%。
     // 低速转弯利用率仅 ~0.5（不触发），故转弯半径 / 低速手感不受影响；只软化高速极限区。
@@ -934,7 +973,21 @@ export class Drive {
     const oversteer = Math.max(0, loadBal - 1) * balanceGate;
     const slipTarget = input.handbrake
       ? clamp(-st.steer * 1.6, -0.5, 0.5)
-      : clamp(-st.steer * (1 - st.rearGrip) * 0.9 - st.steer * oversteer * SLIP_OVERSTEER_GAIN, -0.35, 0.35);
+      : clamp(
+          // V84 压缘脱附滑移注入（K-1 根因修复）：单侧压缘（kerbAsymEff≠0）该侧前轮
+          // Fz 卸载 ⇒ 有效侧向抓地不对称 ⇒ 该侧滑移（脱附），直接注入 slipTarget
+          // （原 slip 通道不读 curbYaw —— 这是 K-1 maxSlip 只涨 0.0014 的根因）。
+          //   · −sign(lateral)·K·kerbAsymEff：单侧压缘非零、双侧对称（diff=0）归零、
+          //     镜像反号（lateral→−lateral 时 sign·kerbAsym 不变）⇒ F(c) 镜像恒等不破坏；
+          //   · 随深度单调（kerbAsym ∝ depthR·tierR·speedK）⇒ slip 单调递增可测；
+          //   · 窗口 [7.5,8.8] 外恒 0（路肩 ≥8.8 / 路面 ≤7.5 逐位不变）；
+          //   · slip 被 clamp ±0.35 有界（maxSlip<0.6 断言兼容）。
+          -st.steer * (1 - st.rearGrip) * 0.9 -
+            st.steer * oversteer * SLIP_OVERSTEER_GAIN -
+            Math.sign(lateral) * D.kerbSlipGain * kerbAsymEff,
+          -0.35,
+          0.35
+        );
     st.slip = damp(st.slip, slipTarget, 1 / (input.handbrake ? 0.35 : D.gripRecoverTau), dt);
 
     /* ── 6. 积分（梯形速度；位移用 heading+slip）──────────────────────── */
