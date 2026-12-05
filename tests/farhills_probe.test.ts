@@ -157,7 +157,7 @@ describe('FarHills 可见性探针', () => {
     }
     // eslint-disable-next-line no-console
     console.log(
-      `[probe] 外环高出近环: ${outerAboveNear}/${SEGMENTS} 段, 最大超出 ${outerMaxOver.toFixed(2)}°; ` +
+      `[probe] 历史探针，无渲染意义 · 外环高出近环: ${outerAboveNear}/${SEGMENTS} 段, 最大超出 ${outerMaxOver.toFixed(2)}°; ` +
         `第三圈高出近环: ${thirdAboveNear}/${SEGMENTS} 段, 最大超出 ${thirdMaxOver.toFixed(2)}°`
     );
     // 断言：外环/第三圈只在近环谷底方向少量露出（最大超出 < 3°）
@@ -213,7 +213,7 @@ describe('FarHills 可见性探针', () => {
     }
     // eslint-disable-next-line no-console
     console.log(
-      `[probe] 赛道全周扫描: 外环可见 ${outerVisibleSamples}/${total} (${((outerVisibleSamples / total) * 100).toFixed(1)}%), ` +
+      `[probe] 历史探针，无渲染意义 · 赛道全周扫描: 外环可见 ${outerVisibleSamples}/${total} (${((outerVisibleSamples / total) * 100).toFixed(1)}%), ` +
         `最大露出 ${outerMaxExpose.toFixed(2)}°; 第三圈可见 ${thirdVisibleSamples}/${total} ` +
         `(${((thirdVisibleSamples / total) * 100).toFixed(1)}%), 最大露出 ${thirdMaxExpose.toFixed(2)}°`
     );

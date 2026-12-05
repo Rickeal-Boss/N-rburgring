@@ -167,6 +167,181 @@ export function landscapeMeshY(s: number, col: number): number {
   return y0 + (y1 - y0) * t;
 }
 
+const _rkA = new THREE.Vector3();
+const _rkB = new THREE.Vector3();
+
+/**
+ * V87 P1-2 · 陡坡露岩 rockMix（导出纯函数，构造 Pass-2 与测试共用）。
+ * 输入 (s, col)：col 为横向列值（m）。内部映射到最近网格列 + 最近环，用真实网格顶点
+ * `landscapeVertex` 算局部坡度（同构造 Pass-2 口径：横向邻点 c−1 与纵向邻点 i−1 的
+ * 最大高差/水平距比），再乘岩壁门控与 rockPatch 斑块噪声，返回 0..~0.8 的 rockMix。
+ * ⚠ V87（P1-2 · E_grid 陡坡露岩修复）：岩壁门控 `sstep(24,60,|col|)` → `sstep(60,140,|col|)`
+ *   —— E_grid 把 lat24→60 横向坡度推到 11.89~26.15%（sstep(0.1,0.22) 满值），原 sstep(24,60)
+ *   在 ax=60 满值使 lat60-120 整带顶点色被拉向 ROCK_NORM 灰岩壁（低空靠树冠/雾掩盖，减树/
+ *   改光照会翻「灰岩墙贴脸」）；V87 起岩壁只在 |x|>60 的真正远坡渐入，lat24-60 的 E_grid
+ *   陡坡带保持绿坡。⚠ 只改颜色不动高程；|x|≤24 无岩（路肩/路面零影响）。
+ */
+export function landscapeRockMix(s: number, col: number): number {
+  const track = getTrack();
+  const spacing = 8;
+  const n = Math.max(8, Math.round(track.length / spacing));
+  const step = track.length / n;
+  const i = Math.min(n, Math.max(0, Math.round(s / step)));
+  // 最近网格列（col 为任意横向值；测试可探非列值，映射到最近列）
+  let ci = 0;
+  let best = Infinity;
+  for (let k = 0; k < COLUMNS.length; k++) {
+    const d = Math.abs(COLUMNS[k] - col);
+    if (d < best) {
+      best = d;
+      ci = k;
+    }
+  }
+  const ax = Math.abs(COLUMNS[ci]);
+  // 顶点 + 邻点（横向 c−1、纵向 i−1）算局部坡度（与构造 Pass-2 逐位同口径）
+  const v = landscapeVertex(i * step, COLUMNS[ci], _rkA);
+  let slope = 0;
+  if (ci > 0) {
+    const vn = landscapeVertex(i * step, COLUMNS[ci - 1], _rkB);
+    const dx = v.x - vn.x;
+    const dz = v.z - vn.z;
+    const dh = Math.hypot(dx, dz);
+    slope = Math.max(slope, Math.abs(v.y - vn.y) / Math.max(0.5, dh));
+  }
+  if (i > 0) {
+    const vp = landscapeVertex((i - 1) * step, COLUMNS[ci], _rkB);
+    const dx = v.x - vp.x;
+    const dz = v.z - vp.z;
+    const dh = Math.hypot(dx, dz);
+    slope = Math.max(slope, Math.abs(v.y - vp.y) / Math.max(0.5, dh));
+  }
+  const rockPatch = 0.55 + 0.45 * Math.sin(v.x * 0.083 + 2.2) * Math.sin(v.z * 0.077 + 5.5);
+  return sstep(0.1, 0.22, slope) * sstep(60, 140, ax) * rockPatch * 0.8;
+}
+
+/**
+ * V87 P0-1 · 地形网格几何数据（导出纯函数，构造器与测试共用）。
+ * 只依赖 `terrainHeight` + `COLUMNS` + `track` + `landscapeVertex`（无 canvas / 无 DOM /
+ * 无 THREE.Mesh），Node 可复算。返回：
+ *   · pos/uv/col：Float32Array（rings·cols 顶点）
+ *   · index：number[]（l0,l1,r0,r0,l1,r1 绕序 + 翻折翻转后绕序）
+ *   · flipped：翻折翻转三角数（V86 实测南环 2574、北环 5625，阈值 <0 后更多）
+ * ⚠ V87 从 Landscape 构造器抽出：构造器直接消费本函数建 BufferGeometry（零行为差异）；
+ *   测试 import 本函数替代「自复刻网格 + 自应用翻折翻转」（V86 自证假阳性根因 —— 测试
+ *   自己复刻 index/翻折，删掉 Landscape.ts 修复仍全绿 ⇒ 本测试锁真源）。
+ * ⚠ 翻折翻转循环在 `computeVertexNormals` 之前（保持现有语义）；判据 `ny/nl < 0`
+ *   （V87 P2-1：从 < −0.05 收紧到 < 0，近水平朝下残留 9 个清零）。
+ */
+export function buildLandscapeGeometryData(): {
+  pos: Float32Array;
+  uv: Float32Array;
+  col: Float32Array;
+  index: number[];
+  flipped: number;
+} {
+  const track = getTrack();
+  const spacing = 8;
+  const n = Math.max(8, Math.round(track.length / spacing));
+  const step = track.length / n;
+  const rings = n + 1;
+  const cols = COLUMNS.length;
+  const pos = new Float32Array(rings * cols * 3);
+  const uv = new Float32Array(rings * cols * 2);
+  const col = new Float32Array(rings * cols * 3);
+  const index: number[] = [];
+  const tmp = new THREE.Vector3();
+  const vc = new THREE.Color();
+  const vRnd = makeLcg(0x5eecd1); // 顶点色确定性抖
+
+  // 世界坐标缓存（第二遍算坡度用，避免重复 terrainPoint）
+  const wx = new Float32Array(rings * cols);
+  const wz = new Float32Array(rings * cols);
+  // Pass 1：位置 + UV（spec A1：UV 世界尺度 40m，大块色斑更连贯）
+  for (let i = 0; i < rings; i++) {
+    const s = i * step;
+    for (let c = 0; c < cols; c++) {
+      const x = COLUMNS[c];
+      landscapeVertex(s, x, tmp);
+      const idx = i * cols + c;
+      const o = idx * 3;
+      pos[o] = tmp.x;
+      pos[o + 1] = tmp.y;
+      pos[o + 2] = tmp.z;
+      wx[idx] = tmp.x;
+      wz[idx] = tmp.z;
+      const t = idx * 2;
+      uv[t] = tmp.x / 40;
+      uv[t + 1] = tmp.z / 40;
+    }
+  }
+  // Pass 2：顶点色 = 4 基色低频混 + 第 5 基色细斑 + 亮度抖（sampleVertexColor），
+  // 再叠加两层颜色层次：陡坡露岩（landscapeRockMix 单源）+ 近路鲜草过渡带。
+  // ⚠ 只改颜色，不动高程（|x|≤24 起伏恒 0 / 横倾跟随逻辑完全不受影响）。
+  for (let i = 0; i < rings; i++) {
+    for (let c = 0; c < cols; c++) {
+      const idx = i * cols + c;
+      const ax = Math.abs(COLUMNS[c]);
+      sampleVertexColor(wx[idx], wz[idx], vRnd, vc);
+      // V87 P1-2 · 岩壁/碎石（导出纯函数 landscapeRockMix 单源）：
+      //   · 坡度（>10% 坡开始露岩，~22% 全露）；
+      //   · × sstep(60,140,|x|) 门控：|x|≤60 完全无岩（E_grid 陡坡带保持绿坡），仅真远坡渐入；
+      //   · × rockPatch（~75m 斑块噪声）把整面岩板打散成「露头」。
+      const rockMix = landscapeRockMix(i * step, COLUMNS[c]);
+      if (rockMix > 0) vc.lerp(ROCK_NORM, rockMix);
+      // 近路鲜草：路肩外 8..24m 草色更鲜更密（只调色），24→60m 渐隐回常态。
+      const freshMix = sstep(9, 13, ax) * (1 - sstep(24, 40, ax));
+      if (freshMix > 0) vc.lerp(FRESH_NORM, freshMix * 0.5);
+      const o = idx * 3;
+      col[o] = vc.r;
+      col[o + 1] = vc.g;
+      col[o + 2] = vc.b;
+    }
+  }
+
+  for (let i = 0; i < n; i++) {
+    for (let c = 0; c < cols - 1; c++) {
+      const l0 = i * cols + c;
+      const l1 = (i + 1) * cols + c;
+      const r0 = l0 + 1;
+      const r1 = l1 + 1;
+      index.push(l0, l1, r0, r0, l1, r1);
+    }
+  }
+
+  // ══ V86 P0-A · 翻折三角形绕序翻转（黑天根因修复）══════════════════════════
+  // 根因：s≈3750-3875 地形网格环放样在急弯内侧自交，产生法线朝下（normal.y<0）的三角形
+  // 翻折到相机上方 ~1.1m —— 前向面（front-face）剔除后仍朝上可见 ⇒ 渲染纯黑。
+  // heightfield 网格是单值高度场（无悬垂面），应**全部三角形一致朝上**：把 down-facing
+  // （归一化法线 y<0）三角形绕序翻转（swap 后两顶点 B↔C，法线翻转 180°），
+  // 使整张网格一致朝上；从相机下方看折叠三角被**背面剔除** ⇒ 不再纯黑。
+  // ⚠ 必须在 computeVertexNormals 之前完成（normals 会按新绕序正确重算）。
+  let flipped = 0;
+  for (let i = 0; i < index.length; i += 3) {
+    const ia = index[i] * 3;
+    const ib = index[i + 1] * 3;
+    const ic = index[i + 2] * 3;
+    const abx = pos[ib] - pos[ia];
+    const aby = pos[ib + 1] - pos[ia + 1];
+    const abz = pos[ib + 2] - pos[ia + 2];
+    const acx = pos[ic] - pos[ia];
+    const acy = pos[ic + 1] - pos[ia + 1];
+    const acz = pos[ic + 2] - pos[ia + 2];
+    // 法线 = (B−A)×(C−A)，归一化后取 y 分量（nl 恒 >0，非退化三角形）
+    const nx = aby * acz - abz * acy;
+    const ny = abz * acx - abx * acz;
+    const nz = abx * acy - aby * acx;
+    const nl = Math.hypot(nx, ny, nz);
+    // V87 P2-1 · 判据 ny/nl < 0（从 < −0.05 收紧，近水平朝下残留 9 个清零）
+    if (nl > 0 && ny / nl < 0) {
+      const t = index[i + 1];
+      index[i + 1] = index[i + 2];
+      index[i + 2] = t;
+      flipped++;
+    }
+  }
+  return { pos, uv, col, index, flipped };
+}
+
 /** 草地/泥土混合贴图（1024²，偏灰绿；spec A1：升 1024、加大块低频色斑、UV 世界尺度 40m） */
 function grassTexture(): THREE.CanvasTexture {
   const size = 1024;
@@ -245,121 +420,10 @@ export class Landscape {
   private readonly texture: THREE.CanvasTexture;
 
   constructor(scene: THREE.Scene) {
-    const track = getTrack();
-    const spacing = 8;
-    const n = Math.max(8, Math.round(track.length / spacing));
-    const step = track.length / n;
-    const rings = n + 1;
-    const cols = COLUMNS.length;
-    const pos = new Float32Array(rings * cols * 3);
-    const uv = new Float32Array(rings * cols * 2);
-    const col = new Float32Array(rings * cols * 3);
-    const index: number[] = [];
-    const tmp = new THREE.Vector3();
-    const vc = new THREE.Color();
-    const vRnd = makeLcg(0x5eecd1); // 顶点色确定性抖
-
-    // 世界坐标缓存（第二遍算坡度用，避免重复 terrainPoint）
-    const wx = new Float32Array(rings * cols);
-    const wz = new Float32Array(rings * cols);
-    // Pass 1：位置 + UV（spec A1：UV 世界尺度 40m，大块色斑更连贯）
-    // V84：用 `landscapeVertex`（= terrainPoint 的同一公式，导出纯函数）—— 与测试共用，
-    // 锁「网格顶点 y = terrainHeight(i·step, COLUMNS[c])」契约（P1-C）。
-    for (let i = 0; i < rings; i++) {
-      const s = i * step;
-      for (let c = 0; c < cols; c++) {
-        const x = COLUMNS[c];
-        landscapeVertex(s, x, tmp);
-        const idx = i * cols + c;
-        const o = idx * 3;
-        pos[o] = tmp.x;
-        pos[o + 1] = tmp.y;
-        pos[o + 2] = tmp.z;
-        wx[idx] = tmp.x;
-        wz[idx] = tmp.z;
-        const t = idx * 2;
-        uv[t] = tmp.x / 40;
-        uv[t + 1] = tmp.z / 40;
-      }
-    }
-    // Pass 2：顶点色 = 4 基色低频混 + 第 5 基色细斑 + 亮度抖（sampleVertexColor），
-    // 再叠加 V2 两层颜色层次：陡坡露岩（岩壁/碎石带）+ 近路鲜草过渡带。
-    // ⚠ 只改颜色，不动高程（|x|≤24 起伏恒 0 / 横倾跟随逻辑完全不受影响）。
-    for (let i = 0; i < rings; i++) {
-      for (let c = 0; c < cols; c++) {
-        const idx = i * cols + c;
-        const ax = Math.abs(COLUMNS[c]);
-        sampleVertexColor(wx[idx], wz[idx], vRnd, vc);
-        // 局部坡度：取横向邻点 (c-1) 与纵向邻点 (i-1) 的最大高差/水平距比
-        let slope = 0;
-        if (c > 0) {
-          const dx = wx[idx] - wx[idx - 1];
-          const dz = wz[idx] - wz[idx - 1];
-          const dh = Math.hypot(dx, dz);
-          slope = Math.max(slope, Math.abs(pos[idx * 3 + 1] - pos[(idx - 1) * 3 + 1]) / Math.max(0.5, dh));
-        }
-        if (i > 0) {
-          const dx = wx[idx] - wx[idx - cols];
-          const dz = wz[idx] - wz[idx - cols];
-          const dh = Math.hypot(dx, dz);
-          slope = Math.max(slope, Math.abs(pos[idx * 3 + 1] - pos[(idx - cols) * 3 + 1]) / Math.max(0.5, dh));
-        }
-        // V2 岩壁/碎石：陡坡（>10% 坡开始露岩，~22% 全露）。×sstep(24,60,|x|) 门控保证
-        // |x|≤24 完全无岩（路肩/路面不受影响）；×rockPatch（~75m 斑块噪声）把整面岩板
-        // 打散成「露头」而不是连续岩墙 —— 读作绿地狱里的岩壁/碎石带。
-        // V3：混入权重 0.85 → 0.80（微收敛，防整面岩板读作过亮的亮暖灰，不推翻 V2 结构）。
-        const rockPatch = 0.55 + 0.45 * Math.sin(wx[idx] * 0.083 + 2.2) * Math.sin(wz[idx] * 0.077 + 5.5);
-        const rockMix = sstep(0.1, 0.22, slope) * sstep(24, 60, ax) * rockPatch * 0.8;
-        if (rockMix > 0) vc.lerp(ROCK_NORM, rockMix);
-        // V2 近路鲜草：路肩外 8..24m 草色更鲜更密（只调色），24→60m 渐隐回常态。
-        // V3：权重 0.55 → 0.50（微收敛，防鲜草带读作过饱和的亮绿，路肩/路面不受影响）。
-        const freshMix = sstep(9, 13, ax) * (1 - sstep(24, 40, ax));
-        if (freshMix > 0) vc.lerp(FRESH_NORM, freshMix * 0.5);
-        const o = idx * 3;
-        col[o] = vc.r;
-        col[o + 1] = vc.g;
-        col[o + 2] = vc.b;
-      }
-    }
-
-    for (let i = 0; i < n; i++) {
-      for (let c = 0; c < cols - 1; c++) {
-        const l0 = i * cols + c;
-        const l1 = (i + 1) * cols + c;
-        const r0 = l0 + 1;
-        const r1 = l1 + 1;
-        index.push(l0, l1, r0, r0, l1, r1);
-      }
-    }
-
-    // ══ V86 P0-A · 翻折三角形绕序翻转（黑天根因修复）══════════════════════════
-    // 根因：s≈3750-3875 地形网格环放样在急弯内侧自交，产生法线朝下（normal.y<0）的三角形
-    // 翻折到相机上方 ~1.1m —— 前向面（front-face）剔除后仍朝上可见 ⇒ 渲染纯黑。
-    // heightfield 网格是单值高度场（无悬垂面），应**全部三角形一致朝上**：把 down-facing
-    // （归一化法线 y<-0.05）三角形绕序翻转（swap 后两顶点 B↔C，法线翻转 180°），
-    // 使整张网格一致朝上；从相机下方看折叠三角被**背面剔除** ⇒ 不再纯黑。
-    // ⚠ 必须在 computeVertexNormals 之前完成（normals 会按新绕序正确重算）。
-    for (let i = 0; i < index.length; i += 3) {
-      const ia = index[i] * 3;
-      const ib = index[i + 1] * 3;
-      const ic = index[i + 2] * 3;
-      const abx = pos[ib] - pos[ia];
-      const aby = pos[ib + 1] - pos[ia + 1];
-      const abz = pos[ib + 2] - pos[ia + 2];
-      const acx = pos[ic] - pos[ia];
-      const acy = pos[ic + 1] - pos[ia + 1];
-      const acz = pos[ic + 2] - pos[ia + 2];
-      // 法线 = (B−A)×(C−A)，归一化后取 y 分量（nl 恒 >0，非退化三角形）
-      const nx = aby * acz - abz * acy;
-      const ny = abz * acx - abx * acz;
-      const nz = abx * acy - aby * acx;
-      const nl = Math.hypot(nx, ny, nz);
-      if (nl > 0 && ny / nl < -0.05) {
-        const t = index[i + 1];
-        index[i + 1] = index[i + 2];
-        index[i + 2] = t;
-      }
-    }
+    // V87 P0-1 · 网格几何数据由导出纯函数 `buildLandscapeGeometryData` 生成
+    // （构造器与测试共用同一真源；含 Pass-1 顶点 + uv、Pass-2 顶点色 + index + 翻折翻转）。
+    const data = buildLandscapeGeometryData();
+    const { pos, uv, col, index } = data;
 
     this.geometry = new THREE.BufferGeometry();
     this.geometry.setAttribute('position', new THREE.BufferAttribute(pos, 3));

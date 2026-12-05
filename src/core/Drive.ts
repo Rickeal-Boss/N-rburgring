@@ -405,7 +405,14 @@ export function stepTyreTemp(tempC: number, latUse: number, longUse: number, v: 
 export function kerbAsymYaw(curbMagL: number, curbMagR: number, lateral: number): number {
   const diff = curbMagR - curbMagL; // >0 = 右轮压缘更强
   const avg = 0.5 * (curbMagL + curbMagR);
-  const inward = -Math.sign(lateral) * avg * 0.06; // 双侧对称分量（向路内，旧口径）
+  // V87 P2-2 · 双侧对称向路内修正（物理意图，镜像反号正确）：
+  //   · 双侧压缘（curbMagL≈curbMagR，diff≈0）时，车骑在双轮压高的路缘上，路缘高差
+  //     产生的**对称**抬升/侧倾需要一个向路内的稳定分量（-sign(lateral)·avg·0.06）；
+  //   · lateral→-lateral 时 sign 反号 ⇒ 该分量镜像反号 ⇒ F(c) 镜像恒等成立（J-6 断言
+  //     |Δslip|<1e-3、|finalLat 和|<0.15 保持）；
+  //   · ⚠ 删除该分量会使 kerbAsymYaw(1.0,1.0,8.0)=0，B 块「双侧对称=向路内 0.06」契约
+  //     （gt3_extreme.test.ts:138 toBeCloseTo(0.06,6)）变红 ⇒ 保留（V87 评估：合理物理）。
+  const inward = -Math.sign(lateral) * avg * 0.06;
   return inward + diff * 0.12; // 不对称分量（单轮压缘的额外横摆）
 }
 

@@ -312,6 +312,26 @@ describe('V85 赛道细节（P1/P2）· 数值断言', () => {
     for (let i = 0; i < pos.array.length; i++) {
       expect(Number.isFinite(pos.array[i])).toBe(true);
     }
+    // V87 P0-2 · 端头**真下压**语义锁（V86 P1-C 纠正：原 C/D ly=0.43 是水平外折楔非下压）。
+    // 几何每端头 4 顶点顺序 = A(梁顶 0.83) / B(梁底 0.43) / C(下压外折点 0.05) / D(沿 tangent
+    // 收尾 0.05)。用**高度差**避开 bank 基准平移（世界 y = center.y + up.y·ly，减 B 消 center）：
+    //   · a−b = 梁高 0.40·up.y ≈ 0.40（端头在近直道，up.y≈1）；
+    //   · |c−b| / |d−b| = 下压 0.38·up.y ≈ 0.38 > 0.30（C/D 真下压 ≥0.30m，读作 turned-down end）。
+    const pp = geo.getAttribute('position') as unknown as { getY: (i: number) => number };
+    for (let k = 0; k < 8; k++) {
+      const a = pp.getY(k * 4);
+      const b = pp.getY(k * 4 + 1);
+      const c = pp.getY(k * 4 + 2);
+      const d = pp.getY(k * 4 + 3);
+      expect(a - b).toBeCloseTo(0.40, 2); // 梁高（0.40·up.y ≈ 0.40）
+      expect(Math.abs(c - b)).toBeGreaterThan(0.30); // C 真下压 ≥0.30m
+      expect(Math.abs(d - b)).toBeGreaterThan(0.30); // D 真下压 ≥0.30m
+    }
+    // V87 P0-2 · 南环不折回：computeRailEndSpecs 北环专用（RAIL_END_CENTERS 是北环现代径流弯
+    // 特征，南环无现代弯、不生成端头 —— 否则 9500/12310 被 %L 折回 1703/4513 错位）。
+    setTrackMode('suedschleife');
+    expect(computeRailEndSpecs()).toHaveLength(0);
+    setTrackMode('nordschleife');
   });
 
   it('弯心磨损带存在（racing-line 深磨：弯心色更暗）', () => {

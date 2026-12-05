@@ -59,7 +59,7 @@ import {
   SUED_MOUNTAIN as SECTIONS
 } from '../src/track/surface';
 import { getTrack, setTrackMode } from '../src/track/nordschleife';
-import { COLUMNS, landscapeMeshY } from '../src/render/Landscape';
+import { COLUMNS, landscapeMeshY, landscapeRockMix } from '../src/render/Landscape';
 import { generateSlopeForest } from '../src/render/Scenery';
 
 /** 南环山体段单一真源（V86 P1-D）：从 surface 导入 `SUED_MOUNTAIN as SECTIONS`（V85 9 段
@@ -309,6 +309,41 @@ describe('南环山体（V74 回归 · V79 远带衰减 + 函数-网格同源 ·
     expect(sampleS[sampleS.length - 1]).toBeLessThan(track.length - 8);
   });
 
+  it('V87 P1-2 · E_grid 陡坡露岩 rockMix：lat60~120 带低（<0.2）、真远坡（140~300）可露岩（>0.1）、|x|≤24 无岩', () => {
+    // V86 现状（P1-2 修复前）：rockMix = sstep(0.1,0.22,slope)·sstep(24,60,ax)·rockPatch·0.8。
+    // E_grid 把 lat24→60 横向坡度推到 11.89/20.75/13.80/26.15%（sstep(0.1,0.22) 满值）、
+    // sstep(24,60) 在 ax=60 满值 ⇒ lat60-120 整带顶点色被拉向 ROCK_NORM 灰岩壁（低空靠
+    // 树冠/雾掩盖，减树/改光照会翻「灰岩墙贴脸」）。V87 改 sstep(60,140,ax)：岩壁只在
+    // |x|>60 的真正远坡渐入，lat24-60 的 E_grid 陡坡带保持绿坡。⚠ 只改颜色不动高程。
+    // 用 `landscapeRockMix(s,col)` 纯函数（构造 Pass-2 单源，不读渲染网格）。
+    setTrackMode('suedschleife');
+    const eGridBand = [60, 120].map((lat) => landscapeRockMix(3000, lat));
+    console.log(
+      `[south] V87 rockMix E_grid band @s=3000：lat60=${eGridBand[0].toFixed(4)} lat120=${eGridBand[1].toFixed(4)}（须 <0.2）`
+    );
+    for (const v of eGridBand) expect(v).toBeLessThan(0.2);
+    // 真远坡（lat 140~300 高坡度处）：amp20 段（[3000,800,20]）窗口扫描，rockMix 可 >0.1
+    // （出现露头）。⚠ s=3000 单点实测仅 0.0202（低斑相位），宽扫 s∈[2600,3400] 实测
+    // max=0.6907 @ s=2890 lat=180 —— 岩壁门控 sstep(60,140) 开放后远坡确可露岩。
+    let maxFar = 0;
+    let maxFarLat = 0;
+    let maxFarS = 0;
+    for (let s = 2600; s <= 3400; s += 10) {
+      for (const lat of [140, 180, 220, 260, 300]) {
+        const v = landscapeRockMix(s, lat);
+        if (v > maxFar) {
+          maxFar = v;
+          maxFarLat = lat;
+          maxFarS = s;
+        }
+      }
+    }
+    console.log(`[south] V87 rockMix far zone（amp20 段窗口）max=${maxFar.toFixed(4)} @s=${maxFarS} lat=${maxFarLat}（须 >0.1）`);
+    expect(maxFar).toBeGreaterThan(0.1);
+    // |x|≤24 无岩（路肩/路面零影响；sstep(60,140) 在 ax≤24 恒 0）
+    for (const lat of [-24, -8, 0, 8, 24]) expect(landscapeRockMix(3000, lat)).toBe(0);
+  });
+
   it('V86 林带密度：generateSlopeForest(suedschleife) 分段 768/792 = 1560（渲染与测试共用纯函数）', () => {
     // V84 · 抽成纯函数 `generateSlopeForest`（Scenery 与测试共用，删测试两份 LCG 复刻）。
     // 两段：坡面带 0x5eedf00d lat60-300 step16+40%伴生（gate mountainRise(s,lat)>10，V86 9→10）；
@@ -323,6 +358,11 @@ describe('南环山体（V74 回归 · V79 远带衰减 + 函数-网格同源 ·
     //   系剖面改动的自然副作用（非近路 gate 改动；若需收紧可调近路 gate，见改动清单遗留项）。
     //   总 1560×26tri≈40.6k tri（单棵 trunk12+canopy14=26，cone openEnded 无底盖），
     //   场景 671k 的 ~6% 红线内；DC 无新增（并入既有 IM）。
+    //   V87 P2-3 · tri 口径统一：场景 tri 基准 = scene.traverse 逐 mesh（含 InstancedMesh×count）
+    //   = **442,290**；林带 40,560（=1560×26）= **9.2%**。⚠ 与提交口径 671k / ~2.5% / ~6% 的
+    //   差异：671k 为含多采样/阴影/后处理复算的**整帧口径**（transmission pass 整场景重绘等），
+    //   442,290 为场景图逐 mesh 一次性基准；林带 40,560 两口径均不变，占比随分母不同
+    //   （9.2% vs ~6%）—— 勿混用两分母。
     setTrackMode('suedschleife');
     const trees = generateSlopeForest('suedschleife');
     const slope = trees.filter((t) => t.band === 'slope').length;
@@ -340,13 +380,14 @@ describe('南环山体（V74 回归 · V79 远带衰减 + 函数-网格同源 ·
   });
 });
 
-describe('V85 南环全程山体化（3段→9段连续覆盖，用户「7.7km山体高于路面」）+ V86 E_grid 玩家可见列', () => {
+describe('V85 南环全程山体化（lat60 起山体紧贴路旁，峰列 lat220 历史契约）+ V86 E_grid 玩家可见列', () => {
   it('① 净高>0.5m 覆盖：玩家可见列（lat 60/120）≥90% + 峰列（lat=220）≥85%（步进 25m 沿 s）', () => {
     // V86（P1-B 双口径）：玩家可见列（lat 60/120，山体紧贴路旁高于路面）为**主**验收，
     //   峰列（lat=220）为历史契约（V85 起，峰列连续覆盖）。
+    // V87 P1-3 · 覆盖率口径补 lat30 记录（真机 14.5%，只 console.log 不设闸门）。
     setTrackMode('suedschleife');
     const track = getTrack();
-    const latCols = [60, 120, 220] as const;
+    const latCols = [30, 60, 120, 220] as const;
     const cover: Record<number, number> = {};
     for (const lat of latCols) cover[lat] = 0;
     let total = 0;
@@ -359,9 +400,10 @@ describe('V85 南环全程山体化（3段→9段连续覆盖，用户「7.7km�
     const pct220 = (cover[220] / total) * 100;
     const pct60 = (cover[60] / total) * 100;
     const pct120 = (cover[120] / total) * 100;
+    const pct30 = (cover[30] / total) * 100;
     // V86 E_grid 实测：lat60 97.7% / lat120 95.2% / lat220 95.2%（V85 峰列 88.1%，原 3 段仅 42.9%）
     console.log(
-      `[south] V86 覆盖(净高>0.5)：lat60 ${pct60.toFixed(1)}%（须 ≥90）/ lat120 ${pct120.toFixed(1)}%（须 ≥90）/ lat220 ${pct220.toFixed(1)}%（须 ≥85）`
+      `[south] V86 覆盖(净高>0.5)：lat30 ${pct30.toFixed(1)}%（记录用，真机 14.5%）/ lat60 ${pct60.toFixed(1)}%（须 ≥90）/ lat120 ${pct120.toFixed(1)}%（须 ≥90）/ lat220 ${pct220.toFixed(1)}%（须 ≥85）`
     );
     expect(pct60).toBeGreaterThanOrEqual(90);
     expect(pct120).toBeGreaterThanOrEqual(90);
@@ -422,6 +464,27 @@ describe('V85 南环全程山体化（3段→9段连续覆盖，用户「7.7km�
     //   （留 ≥0.011 余量，仍能捕 amp/段位大回归）。
     console.log(`[south] V85 s 向残差 maxErr = ${maxErr.toFixed(4)} @ ${maxAt}（硬闸门 <0.21）`);
     expect(maxErr).toBeLessThan(0.21);
+    // V87 P1-1 · 软警告：余量 <5%（0.21−0.199=0.011，余量 5.5%）；再抬 amp/改剖面将破闸门
+    if (maxErr > 0.19) {
+      // eslint-disable-next-line no-console
+      console.warn(`[south] s 向残差余量 <5%（${maxErr.toFixed(4)}），再抬 amp/改剖面将破闸门`);
+    }
+    // V87 P1-1 · 可驾驶列（|col|≤24）独立断言：路面/路肩零影响（真机口径 |lat|≤24 = 0.01936）。
+    // 0.21 是容纳 E_grid 退化的口径放宽，**不是修形状**（真机步进 1 / 全 16 列复核 0.199 未破）。
+    const drivableCols = [-24, -8, 0, 8, 24];
+    let drivableMaxErr = 0;
+    let drMaxAt = '';
+    for (let s = 1400; s <= 6000; s += 2) {
+      for (const col of drivableCols) {
+        const err = Math.abs(terrainHeight(s, col) - landscapeMeshY(s, col));
+        if (err > drivableMaxErr) {
+          drivableMaxErr = err;
+          drMaxAt = `s=${s.toFixed(0)} col=${col}`;
+        }
+      }
+    }
+    console.log(`[south] V87 可驾驶列(|col|≤24) s 向残差 maxErr = ${drivableMaxErr.toFixed(5)} @ ${drMaxAt}（须 <0.02）`);
+    expect(drivableMaxErr).toBeLessThan(0.02);
   });
 
   it('⑤ 峰@220 各主段 > 同 s 路面 + 峰位锚 1.0·amp·mod（保「山体高于路」断言口径）', () => {

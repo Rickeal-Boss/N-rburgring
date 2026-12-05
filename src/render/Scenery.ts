@@ -75,6 +75,11 @@ export interface SlopeTreePlacement {
  *   不变但近路树 614→792 —— E_grid 峰@220 从 0.741·amp 提到 1.0·amp，rise@220>7 的 s 窗变宽，
  *   剖面改动自然副作用，非近路 gate 改动）；总 1560（+17k tri，场景 671k 的 ~2.5%，红线内，
  *   无 DC 增）；坡面树分布到可见山坡（lat<120 比例上升，读作路旁可见林坡）。
+ * V87 P2-3 · tri 口径统一：场景 tri 基准 = scene.traverse 逐 mesh（含 InstancedMesh×count）
+ *   = **442,290**；林带 40,560（=1560×26）= **9.2%**。⚠ 与提交口径 671k / ~2.5% / ~6% 的差异：
+ *   671k 为含多采样/阴影/后处理复算的**整帧口径**（transmission pass 整场景重绘等），
+ *   442,290 为场景图逐 mesh 一次性基准；林带 40,560 两口径均不变，占比随分母不同
+ *   （9.2% vs ~6%）—— 勿混用两分母（对应 tests/south_mountain.test.ts 林带用例注释）。
  * ⚠ tri 口径（V85 外审 D 确认，勿再读成 ×40/39k）：单棵 = trunk 12（CylinderGeometry
  *   openEnded）+ canopy 14（coneA/B 各 7，ConeGeometry openEnded=true 无底盖）= **26 tri**；
  *   976×26 = 25,376 ≈ 25.4k（V85）→ V85.1 amp18+gate9 903×26 = 23,478 ≈ 23.5k

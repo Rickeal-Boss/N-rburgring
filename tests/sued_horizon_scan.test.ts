@@ -1,28 +1,24 @@
 /**
- * V86 P0-A · 南环黑天回归：地形网格翻折翻转（fold-over flip）后，s∈[3700,3950]
+ * V87 P0-1 · 南环黑天回归：地形网格翻折翻转（fold-over flip）后，s∈[3700,3950]
  * 相机向上射线（前向面剔除）不命中 ~1.1m 翻折三角（黑天根因）。
  *
- * 根因（诊断已实测）：s≈3750-3875 地形网格环放样在急弯内侧自交，产生 down-facing
- * （法线 y<0）三角形翻折到相机上方 ~1.1m —— 前向面剔除后仍朝上可见 ⇒ 渲染纯黑。
- * 修复（Landscape.ts 构造器）：把 down-facing 三角形绕序翻转（swap 后两顶点），
- * 使整张网格一致朝上 —— 从相机下方看折叠三角被**背面剔除** ⇒ 不再纯黑。
- *
- * 本测试**复刻** Landscape 网格（rings=n+1、n=round(L/8)、step=L/n、cols=COLUMNS、
- * vertex=landscapeVertex(s,col)、index 与 Landscape 同绕序）并**同样应用翻折翻转**，
- * 纯函数复算（无 DOM / 无 THREE.Mesh，仅 BufferGeometry 数据 + Möller–Trumbore）：
- *   · 断言全网格 down-facing（归一化法线 y<-0.05）三角形数 < 50（翻折后应 ~0）；
- *   · 对 s∈[3700,3950] 每 25m，相机在 track.at(s).center 上方 `surfaceHeight(s,0)+2.1`，
- *     向「正上(0,1,0)」及「仰角 30° 四方位（0/90/180/270°）」射线做**前向面**
- *     （法线·射线<0）三角形求交（Möller–Trumbore，约 20 行自实现），
- *     断言最近命中距离 > 50m（修复前 s=3850 命中 1.1m；修复后应 NONE）。
+ * ⚠ V86 自证假阳性根因（外审报告）：本测试原**自复刻** Landscape 网格（rings=n+1、
+ * n=round(L/8)、step=L/n、cols=COLUMNS、vertex=landscapeVertex(s,col)、index 同绕序）
+ * 并**同样应用**翻折翻转 —— 若把 Landscape.ts 的翻折翻转删掉（影子验证过），测试仍全绿，
+ * 真机重新 85% 黑。V87 起删掉自复刻 index（93-102 行）+ 自应用翻折（103-112 行），
+ * 改为 import `buildLandscapeGeometryData`（Landscape.ts 导出纯函数，构造器同源）：
+ *   · 断言 `flipped > 100`（修复在工作 —— 删掉 Landscape 翻折 ⇒ flipped=0 ⇒ 立刻红）；
+ *   · 断言返回的 pos/index 上 down-facing（归一化法线 y<0）三角形数 === 0
+ *     （真实网格无朝下面；判据与实现一致，用 `<0`，V87 P2-1 从 <-0.05 收紧）；
+ *   · 射线扫描沿用 Möller–Trumbore 但打在**返回的 pos/index** 上
+ *     （断言最近命中 >50m；修复前 s=3850 命中 1.1m）。
  *
  * ⚠ setTrackMode('suedschleife')；vitest 下运行（零 canvas / 零 DOM）。
  */
 import { describe, expect, it } from 'vitest';
-import * as THREE from 'three';
 import { getTrack, setTrackMode } from '../src/track/nordschleife';
 import { surfaceHeight } from '../src/track/surface';
-import { COLUMNS, landscapeVertex } from '../src/render/Landscape';
+import { buildLandscapeGeometryData } from '../src/render/Landscape';
 
 interface V3 {
   x: number;
@@ -70,58 +66,30 @@ function rayTriCulled(ro: V3, rd: V3, v0: V3, v1: V3, v2: V3): number {
   return dot(nrm, rd) < 0 ? t : -1;
 }
 
-describe('V86 P0-A 南环黑天（翻折翻转）回归', () => {
-  it('翻折翻转后 down-facing≈0、s∈[3700,3950] 上向射线不命中 <50m', () => {
+describe('V87 P0-A 南环黑天（翻折翻转）回归 —— 真源消费', () => {
+  it('flipped>100、down-facing=0、s∈[3700,3950] 上向射线不命中 <50m', () => {
     setTrackMode('suedschleife');
     const track = getTrack();
-    const L = track.length;
-    const spacing = 8;
-    const n = Math.max(8, Math.round(L / spacing));
-    const step = L / n;
-    const rings = n + 1;
-    const cols = COLUMNS.length;
-    const P: V3[] = new Array(rings * cols);
-    const tmp = new THREE.Vector3();
-    for (let i = 0; i < rings; i++) {
-      const s = i * step;
-      for (let c = 0; c < cols; c++) {
-        landscapeVertex(s, COLUMNS[c], tmp);
-        P[i * cols + c] = { x: tmp.x, y: tmp.y, z: tmp.z };
-      }
+    // ⚠ 真源：Landscape 构造器同一纯函数（含 index 生成 + 翻折翻转）。不再自复刻。
+    const { pos, index, flipped } = buildLandscapeGeometryData();
+    // 顶点数组转 V3（供法线/射线复算）
+    const P: V3[] = new Array(pos.length / 3);
+    for (let i = 0; i < pos.length; i += 3) {
+      P[i / 3] = { x: pos[i], y: pos[i + 1], z: pos[i + 2] };
     }
-    // index 与 Landscape 同绕序（l0,l1,r0,r0,l1,r1）+ 翻折翻转（swap 后两顶点 B↔C）
-    const index: number[] = [];
-    for (let i = 0; i < n; i++) {
-      for (let c = 0; c < cols - 1; c++) {
-        const l0 = i * cols + c;
-        const l1 = (i + 1) * cols + c;
-        const r0 = l0 + 1;
-        const r1 = l1 + 1;
-        index.push(l0, l1, r0, r0, l1, r1);
-      }
-    }
-    for (let i = 0; i < index.length; i += 3) {
-      const a = index[i];
-      const b = index[i + 1];
-      const c = index[i + 2];
-      const nrm = norm(cross(sub(P[b], P[a]), sub(P[c], P[a])));
-      if (nrm.y < -0.05) {
-        index[i + 1] = c;
-        index[i + 2] = b;
-      }
-    }
-    // 断言：翻折后 down-facing（ny<-0.05）≈ 0（全网格一致朝上）
+    // 断言一：修复在工作（flipped > 100；删掉 Landscape 翻折 ⇒ 0 ⇒ 立刻红）
+    console.log(`[sued_horizon] flipped = ${flipped}（须 >100；V86 实测南环 2574 / 北环 5625，阈值 <0 后更多）`);
+    expect(flipped).toBeGreaterThan(100);
+    // 断言二：真实网格无朝下面（判据与实现一致：归一化法线 y<0，V87 P2-1 从 <-0.05 收紧）
     let downs = 0;
     for (let i = 0; i < index.length; i += 3) {
-      const a = index[i];
-      const b = index[i + 1];
-      const c = index[i + 2];
-      const nrm = norm(cross(sub(P[b], P[a]), sub(P[c], P[a])));
-      if (nrm.y < -0.05) downs++;
+      const nrm = norm(cross(sub(P[index[i + 1]], P[index[i]]), sub(P[index[i + 2]], P[index[i]])));
+      if (nrm.y < 0) downs++;
     }
-    console.log(`[sued_horizon] 翻折后 down-facing(ny<-0.05) = ${downs}（须 <50）`);
-    expect(downs).toBeLessThan(50);
-    // 射线扫描：s∈[3700,3950] 每 25m，相机在路面 +2.1m，正上 + 仰角 30° 四方位
+    console.log(`[sued_horizon] 真源网格 down-facing(ny<0) = ${downs}（须 0）`);
+    expect(downs).toBe(0);
+    // 断言三：射线扫描（打在返回的 pos/index 上）s∈[3700,3950] 每 25m，相机在路面 +2.1m，
+    // 正上 + 仰角 30° 四方位，最近命中均 >50m（修复前 s=3850 命中 1.1m；修复后应 NONE）。
     const camH = 2.1;
     for (let s = 3700; s <= 3950; s += 25) {
       const f = track.at(s);
