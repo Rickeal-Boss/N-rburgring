@@ -128,7 +128,7 @@ const GRAVEL_COLOR = 0x8a8478;
 const BANNER_LEN = 4;
 /** 横幅高（沿 up，m）：0.5 覆盖双梁 0.43-0.83（上下各留 0.05 包边） */
 const BANNER_HEIGHT = 0.5;
-/** 横幅厚（沿 right，m）：0.05，内缘 11.175 > 11.106 clip-free */
+/** 横幅厚（沿 right，m）：0.05，内缘 11.175 > 11.100 clip-free */
 const BANNER_THICK = 0.05;
 /** 横幅中心 y（相对路面 center 平面，m）：覆盖双梁 0.43-0.83 */
 const BANNER_Y = 0.63;
@@ -147,10 +147,10 @@ const STRAIGHT_BANNERS: ReadonlyArray<readonly [number, number]> = [
  * 每弯 apex 外侧两样标志性赛道设施，与 V16 刹车痕 / V17 砾石带 / V20 护栏横幅
  * 同弯配套（apex 选择与 buildGravelRunoff/buildGuardrailBanners 同源）：
  *  1) 轮胎墙：InstancedMesh 低模轮胎（3 高 × 6 列，列距 0.62m，跨 apex±≈1.9m），
- *     中心 |lateral|=12.4（护栏 11.2 之外，内缘 12.08 > 11.106 clip-free）。
- *  2) 旗语员岗亭：apex+30 出口侧、|lateral|=14.5（内缘 13.7 > 11.106 clip-free）
+ *     中心 |lateral|=12.4（护栏 11.2 之外，内缘 12.08 > 11.100 clip-free）。
+ *  2) 旗语员岗亭：apex+30 出口侧、|lateral|=14.5（内缘 13.7 > 11.100 clip-free）
  *     的小盒 + 平屋顶 + 旗杆 + 旗，全部 mergeSafe 为 1 mesh。 */
-/** 轮胎外半径（m）：圆柱 r=0.32，水平投影内缘 12.4−0.32=12.08 > 11.106 */
+/** 轮胎外半径（m）：圆柱 r=0.32，水平投影内缘 12.4−0.32=12.08 > 11.100 */
 const TIRE_RADIUS = 0.32;
 /** 轮胎高（m）：沿局部 up 0.22，逐行堆叠 */
 const TIRE_HEIGHT = 0.22;
@@ -168,7 +168,7 @@ const TIRE_WHITE = 0xf0eee8;
 const TIRE_BLACK = 0x1c1d20;
 /** 岗亭弧长偏移（相对 apex，m）：出口侧 */
 const MARSHAL_S_OFFSET = 30;
-/** 岗亭中心 |lateral|（m）：内缘 14.5−0.8=13.7 > 11.106 */
+/** 岗亭中心 |lateral|（m）：内缘 14.5−0.8=13.7 > 11.100 */
 const MARSHAL_LATERAL = 14.5;
 /** 旗杆旁偏（m）：沿 right 向外（远离赛道），杆在 15.7 */
 const MARSHAL_POLE_OFF = 1.2;
@@ -193,7 +193,7 @@ const BRAKEBOARD_W = 1.2;
 const BRAKEBOARD_H = 0.8;
 /** 板厚（沿 tangent，m） */
 const BRAKEBOARD_T = 0.06;
-/** 板中心 |lateral|（m）：护栏 11.2 之外；板内缘 12.8−0.6=12.2 > 11.106 clip-free */
+/** 板中心 |lateral|（m）：护栏 11.2 之外；板内缘 12.8−0.6=12.2 > 11.100 clip-free */
 const BRAKEBOARD_LATERAL = 12.8;
 /** 立柱高（m）：0.08×0.08×1.2 双立柱 */
 const BRAKEBOARD_POST_H = 1.2;
@@ -225,9 +225,9 @@ const HOARD_FALLBACK_MIN_LEN = 200;
 const HOARD_LEN = 6;
 /** 挡墙板高（沿 up，m） */
 const HOARD_HEIGHT = 2;
-/** 挡墙板厚（沿 right，m）：内缘 12.5−0.075=12.425 > 11.106 clip-free */
+/** 挡墙板厚（沿 right，m）：内缘 12.5−0.075=12.425 > 11.100 clip-free */
 const HOARD_THICK = 0.15;
-/** 挡墙中心 |lateral|（m）：护栏 11.2 之外、草地；内缘 12.425 > 11.106 车走廊 */
+/** 挡墙中心 |lateral|（m）：护栏 11.2 之外、草地；内缘 12.425 > 11.100 车走廊 */
 const HOARD_LATERAL = 12.5;
 /** 板沿 tangent 排列间距（m）：40m 步进两侧交错 ⇒ 每侧每 80m 一块 */
 const HOARD_PITCH = 40;
@@ -256,7 +256,7 @@ const GANTRY_COUNT = 2;
 const GANTRY_COL_W = 0.5;
 /** 立柱高（沿 up，m） */
 const GANTRY_COL_H = 6.5;
-/** 立柱中心 |lateral|（m）：内缘 11.5−0.25=11.25 > 11.106 车走廊 clip-free */
+/** 立柱中心 |lateral|（m）：内缘 11.5−0.25=11.25 > 11.100 车走廊 clip-free */
 const GANTRY_COL_LAT = 11.5;
 /** 横梁长（沿 right，m）：跨 ±11.5，与 V14 发车灯架横梁同法 */
 const GANTRY_BEAM_W = 23;
@@ -387,7 +387,7 @@ function strip(x0: number, y0: number, x1: number, y1: number, u0 = 0, u1 = 1): 
  * guardrail.ts MODERN_CENTERS 北环 4 弯同源，**剔除** Brünnchen 18250 谷地径流带——
  * 其 |c|<0.002 近直、无几何弯、无可见端头）× 2 端头 = 8 处，各加一个小三角楔
  * （并入 beam 合并 mesh，+24 tri / +0 DC）。端头三角下压角 ≤30°、内缘保持
- * >11.106 穿模红线（端头放在满值窗口边缘 lat=14.5，内缘 14.5 ≫ 红线，勿内移）。 */
+ * >11.100 穿模红线（端头放在满值窗口边缘 lat=14.5，内缘 14.5 ≫ 红线，勿内移）。 */
 /** 现代径流弯窗口中心（m，几何定位；与 guardrail.ts MODERN_CENTERS 北环 4 弯一致，
  * 剔除 Brünnchen 18250——其无几何弯、非端头可辨） */
 const RAIL_END_CENTERS: ReadonlyArray<number> = [4300, 5875, 9500, 12310];
@@ -397,7 +397,7 @@ const RAIL_END_PLATEAU = 50;
  * ⚠ 下压角口径（V85 外审 C 澄清 vs V86 P1-C 纠正）：原「29.90° 竖直平面 / 60.10° 水平面」
  *   是概念混淆（原几何 C/D ly=0.43 是**水平外折楔**非下压，无真实向下弯折）。V86 起 C/D
  *   ly=0.05 是**真向下弯折**（梁底 0.43→0.05，下压 0.38m）—— 读作 Armco turned-down end；
- *   RAIL_END_FOLD 0.23 为端头外移（内缘 lat−0 = 14.5 ≫ 11.106 穿模红线保持，勿内移）。 */
+ *   RAIL_END_FOLD 0.23 为端头外移（内缘 lat−0 = 14.5 ≫ 11.100 穿模红线保持，勿内移）。 */
 const RAIL_END_FOLD = 0.23;
 /** 端头沿 tangent 收尾（m）：下压楔的弧长展开 */
 const RAIL_END_RUNOUT = 0.23;
@@ -414,7 +414,7 @@ export interface RailEndSpec {
  * 纯函数（零 three/零 DOM，供测试数值断言）：端头在满值窗口边缘（center±PLATEAU）、
  * 弯道外侧（curv>0 左弯 ⇒ +right 外侧、curv<0 右弯 ⇒ −right 外侧）、
  * lat = guardrailLateral(s)（满值 14.5）。内缘 = lat − 0（端头只下压外折、不内移）
- * ≫ 11.106 穿模红线。 */
+ * ≫ 11.100 穿模红线。 */
 export function computeRailEndSpecs(): RailEndSpec[] {
   // V86 P1-C · 北环专用：RAIL_END_CENTERS 是北环现代径流弯特征，南环无现代弯、不生成端头
   // （否则南环模式下 9500/12310 被 %L 折回 1703/4513 错位）。
@@ -828,11 +828,14 @@ function hoardingTexture(): THREE.CanvasTexture {
   // 左缘纯白预留区（x 0..56、y 60..190）：立柱 UV 采样 ⇒ 灰×白=干净灰柱
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 60, 56, 130);
-  // 中部三块多彩赞助块（各 288px 宽、40px 间隙），各带白色抽象字条
+  // 中部三块多彩赞助块（各 288px 宽、40px 间隙），各带白色抽象字条。
+  // ⚠ V88 P2 · 近距/低机位读作「彩色方块」收口：V24 亮饱和三色（#1f3f66/#1e6b3c/#d97a1f）
+  //   在米白底上高对比 ⇒ 降饱和/压暗为雾化深彩（保留色相族，读作低对比色带，远处仍多彩）。
+  //   仅改贴图色值，不改几何/材质。
   const blocks: ReadonlyArray<readonly [number, string]> = [
-    [64, '#1f3f66'], // 深蓝
-    [392, '#1e6b3c'], // 绿
-    [720, '#d97a1f'] // 橙
+    [64, '#3a4a60'], // 雾化深蓝
+    [392, '#3d5c44'], // 雾化深绿
+    [720, '#9a6a38'] // 雾化深橙
   ];
   for (const [x0, color] of blocks) {
     ctx.fillStyle = color;
@@ -882,12 +885,15 @@ function gantryTexture(): THREE.CanvasTexture {
   ctx.textBaseline = 'middle';
   ctx.font = 'bold 78px Arial, "Helvetica Neue", sans-serif';
   ctx.fillText('GELLHORN', 512, 126);
-  // 两侧多彩赞助块（蓝/绿/橙/紫，V24 不同配色），各带白色抽象字条
+  // 两侧多彩赞助块（蓝/绿/橙/紫，V24 不同配色），各带白色抽象字条。
+  // ⚠ V88 P2 · 近距/低机位读作「彩色方块」收口：V24 亮饱和四色（#1f3f66/#1e6b3c/#d97a1f/
+  //   #5a3f8f）在深炭底上高对比，近距读作发光彩色块 ⇒ 降饱和/压暗为雾化深彩（保留色相族，
+  //   读作赞助块上的低对比色带，远处观感仍多彩但不刺眼）。仅改贴图色值，不改几何/材质。
   const blocks: ReadonlyArray<readonly [number, string]> = [
-    [40, '#1f3f66'], // 深蓝
-    [200, '#1e6b3c'], // 绿
-    [688, '#d97a1f'], // 橙
-    [848, '#5a3f8f'] // 紫
+    [40, '#2a3a50'], // 雾化深蓝
+    [200, '#2f4a35'], // 雾化深绿
+    [688, '#8a5a24'], // 雾化深橙
+    [848, '#463a63'] // 雾化深紫
   ];
   for (const [x0, color] of blocks) {
     ctx.fillStyle = color;
@@ -1325,7 +1331,7 @@ export class Track {
     /* P1-4 护栏立柱底座（audit1 P1-B：立柱无底座细节）：仅现代径流弯立柱收集底座矩阵。
      * 底座 0.24×0.06×0.24 箱体，绕 Y 同立柱 heading，中心 = 立柱地面点 + up*0.02（底微埋
      * 1cm、顶露 5cm，读作混凝土基座）。仅现代弯（al−0.12>11.115）收集 —— 急弯（11.2）
-     * 0.24 底座内缘 11.08 < 11.106 穿模红线，0.16 宽底座与立柱同宽又不可辨；现代弯（14.5）
+     * 0.24 底座内缘 11.08 < 11.100 穿模红线，0.16 宽底座与立柱同宽又不可辨；现代弯（14.5）
      * 内缘 14.38 > 13.006 车走廊 clip-free。独立 InstancedMesh（1 DC，共享 railMat）而非
      * 并入 postGeo —— 并入会令全部 8332 立柱 hi 档 +12 tri（+10 万 tri）爆预算。 */
     const baseMats: THREE.Matrix4[] = [];
@@ -1375,7 +1381,7 @@ export class Track {
     /* P1-3 护栏立柱远距 LOD：近距用 12-tri 箱体（hi），>300m 换 4-tri 交叉双面片（lo）。
      * 交叉双面片（2 垂直 quad × 2 tri）任意视角读作细立线，4 tri ≪ 12 tri；
      * railMat 为 DoubleSide，背面可见。交换在「屏幕 <4px」距离（300m）⇒ 无可见 pop。
-     * 近距立柱细节（底座/螺栓）受 0.16m 立柱细度 + 11.106 车走廊红线限制 —— 任何可辨
+     * 近距立柱细节（底座/螺栓）受 0.16m 立柱细度 + 11.100 车走廊红线限制 —— 任何可辨
      * 的加宽都侵入红线，故近距保持标准箱体（12 tri），详见报告。 */
     const farPostGeo = mergeSafe([
       new THREE.PlaneGeometry(0.16, 1.32),
@@ -1408,7 +1414,7 @@ export class Track {
     // P1-3 反光片几何增显（audit1 贴图不可辨，须几何）：高 0.1→0.13、长 0.16→0.22（Y/Z 只增，
     //   厚 0.05 沿 right 不变 ⇒ 内缘 11.115 车走廊红线不变，+0 tri 只增可见度）。
     // P1-4 反光片厚度增显（audit1 P1-B 贴图 A/B 不可辨，须几何厚度）：厚 0.05→0.07 沿 right，
-    //   但**只能向外加厚**（内缘 ≤11.115 穿 11.106 红线）⇒ reflLat 偏移 −0.06→−0.05，内缘
+    //   但**只能向外加厚**（内缘 ≤11.115 穿 11.100 红线）⇒ reflLat 偏移 −0.06→−0.05，内缘
     //   保持 11.15−0.035=11.115（9mm 余量不变）、外缘 11.185<11.2 不穿梁；+0 tri（已是 box
     //   只改尺寸，V78 A/B 贴图调参已证不可辨，几何厚度才是唯一可辨途径）。
     const reflGeo = new THREE.BoxGeometry(0.07, 0.13, 0.22);
@@ -1436,8 +1442,8 @@ export class Track {
       rq.setFromAxisAngle(up, heading);
       // 反光片贴上梁内侧（guardrailLateral − 0.05），随护栏分段外移（现代弯 14.5）。
       // R-BUG（可选）内缘侵入修复：原偏移 −0.1 ⇒ reflLat=11.1、Box 厚 0.05 ⇒ 内缘
-      // 11.075 < 车走廊红线 11.106（railLimit 10.1 + 车半宽 1.006）→ 侵入 3.1cm。
-      // P1-3 改 −0.06（厚 0.05）⇒ 内缘 11.14−0.025=11.115 > 11.106（余 9mm）。
+      // 11.075 < 车走廊红线 11.100（railLimit 9.907 + 车半宽 1.1932）→ 侵入 3.1cm。
+      // P1-3 改 −0.06（厚 0.05）⇒ 内缘 11.14−0.025=11.115 > 11.100（余 9mm）。
       // P1-4 反光片加厚 0.05→0.07 但**只能向外加厚**（内缘 ≤11.115 穿红线）⇒ 偏移再收
       // 至 −0.05 ⇒ reflLat=11.15、内缘 11.15−0.035=11.115（9mm 余量不变）、外缘
       // 11.185<11.2 不穿梁；现代弯 reflLat=14.45、内缘 14.415 > 走廊 13.006（余 1.41m）。
@@ -1603,7 +1609,7 @@ export class Track {
   }
 
   /** 龙门架（跨 14m 路面：石柱 0.9m 见方 + 横梁 1.2m + 「GELLHORN」字牌）
-   *  V15 穿模修复：立柱 ±7.45 → **±11.7**（0.9m 立柱内缘 11.25 > 护栏 11.2 > 走廊 11.106，
+   *  V15 穿模修复：立柱 ±7.45 → **±11.7**（0.9m 立柱内缘 11.25 > 护栏 11.2 > 走廊 11.100，
    *  立柱落在护栏外、车体够不到 ⇒ clip-free；横梁随之 16.6 → **23.4m**）。
    *  ⚠ 原 ±7.45 立柱落在路肩（7.4..10.1 可驶区）内，车贴护栏极限时会穿过立柱 —— V6 登记
    *  穿模遗留项，本轮闭合（与 V14 发车灯架 ±11.5 同置于护栏外）。 */
@@ -2044,7 +2050,7 @@ export class Track {
    * （覆盖双梁 0.43-0.83，读作"贴在护栏上的横幅"）。det(makeBasis)=+1 纯旋转，
    * 无反射（与 V16 brake marks 同源已数值验证）。
    *
-   * 穿模（铁律）：|lateral| = 11.2、厚 0.05 ⇒ 内缘 11.175 > 11.106（护栏 11.2 +
+   * 穿模（铁律）：|lateral| = 11.2、厚 0.05 ⇒ 内缘 11.175 > 11.100（护栏 11.2 +
    * 车半宽 1.006 走廊）clip-free；与 V12 反光片（lateral 11.10）横向错开 0.05m 净空
    * （反光片外缘 11.125 < 横幅内缘 11.175），起点直道反光片 s=12+20k 与横幅中心距
    * 3m（横幅半长 2 + 反光片半长 0.08 ⇒ 0.92m s 净空无重叠）；弯道最小中心距 2m ⇒
@@ -2144,7 +2150,7 @@ export class Track {
    *
    * 摆放：每墙 6 列（沿 tangent，列距 0.62m，跨 apex±1.55m，含胎半径跨 ±1.87≈±1.9m）
    * × 3 行（沿 up 堆叠），中心 |lateral|=12.4（护栏 11.2 之外；轮胎内缘 12.4−0.32=12.08
-   * > 11.106 车走廊 clip-free）。圆柱轴 = 局部 Y = up（轮胎平放堆叠）。
+   * > 11.100 车走廊 clip-free）。圆柱轴 = 局部 Y = up（轮胎平放堆叠）。
    *
    * 接地：逐列 terrainPoint(s_col, outside*12.4) 取地面点（|lateral|≤24 走廊起伏恒 0、
    * 平滑地面），第 k 行轮胎中心 = ground + up*(k*0.22+0.11)，即每列底胎正好坐地、
@@ -2241,7 +2247,7 @@ export class Track {
    * V21 弯道外侧旗语员岗亭（marshal posts）：每弯 apex 外侧出口侧的旗语员岗亭。
    *
    * 定位：apex 选择与 buildCornerTireWalls/buildGravelRunoff 同源；s=apex+30（出口侧）、
-   * |lateral|=14.5（岗亭内缘 14.5−0.8=13.7 > 11.106 车走廊 clip-free），外侧符号同源。
+   * |lateral|=14.5（岗亭内缘 14.5−0.8=13.7 > 11.100 车走廊 clip-free），外侧符号同源。
    *
    * 摆放：岗亭小盒 1.6(沿 right)×1.8(高)×1.6(沿 tangent)，底 = terrainPoint(s,
    * outside*14.5).y；顶加平屋顶盒 1.8×0.15×1.8（深色，四边各挑 0.1m）；旗杆圆柱
@@ -2363,7 +2369,7 @@ export class Track {
    * （与 V17 gravel 同源），保证制动牌与同弯刹车痕/砾石/横幅/轮胎墙配套。
    *
    * 摆放：每 apex 在入口侧 s=apex−100/−50/−25 各 1 块，板中心 |lateral|=12.8
-   * （护栏 11.2 之外；板内缘 12.8−0.6=12.2 > 11.106 车走廊 clip-free）。板
+   * （护栏 11.2 之外；板内缘 12.8−0.6=12.2 > 11.100 车走廊 clip-free）。板
    * BoxGeometry(1.2 沿 right, 0.8 沿 up, 0.06 沿 tangent)，沿 makeBasis(right, up,
    * tangent) 摆（det=+1 纯旋转无反射），中心 = terrainPoint(s, outside*12.8) +
    * up*(POST_H + H/2)（底坐立柱顶、立柱底贴地）。板下方 2 立柱（0.08×0.08×1.2 灰，
@@ -2554,8 +2560,8 @@ export class Track {
    * tangent ±2.8、底贴地、与板同高）。terrainPoint 在 |lateral|=12.5 ≤ 24 ⇒ 起伏门控
    * 恒 0、平滑地面（仅 bank 近场跟随 + PROFILE 缓降 −0.39m），板底贴地不浮不陷。
    *
-   * 穿模（铁律）：|lateral|=12.5、板厚 0.15 ⇒ 板内缘 12.5−0.075=12.425 > 11.106 车走廊
-   * clip-free；立柱沿 tangent 不增 lateral ⇒ 内缘 12.5−0.05=12.45 > 11.106。与 V20 横幅
+   * 穿模（铁律）：|lateral|=12.5、板厚 0.15 ⇒ 板内缘 12.5−0.075=12.425 > 11.100 车走廊
+   * clip-free；立柱沿 tangent 不增 lateral ⇒ 内缘 12.5−0.05=12.45 > 11.100。与 V20 横幅
    * （11.2 贴护栏）、V21 轮胎墙（12.4 @弯道外侧）、里程牌（13.2，s=i*1000+30）均不同
    * lateral/s：挡墙在直道（V21 在弯道），与里程牌横向错开 0.7m 净空；直道内里程牌 s 与
    * 板 s 距离 <5m 时跳过该板（HOARD_KM_CLEAR），避免视觉叠读。
@@ -2698,7 +2704,7 @@ export class Track {
    * 全部沿 makeBasis(right, up, tangent) 摆（det=+1 纯旋转无反射），中心 =
    * terrainPoint + up*（半高/基座+半高）。
    *
-   * 穿模（铁律）：立柱内缘 11.5−0.25=11.25 > 11.106 车走廊 clip-free；横梁/赞助板
+   * 穿模（铁律）：立柱内缘 11.5−0.25=11.25 > 11.100 车走廊 clip-free；横梁/赞助板
    * 悬空 y≥4.6 > 车高 1.4m（净空 3.2m）⇒ 零穿模。已数值验证三落点 right.y=0
    * （bank 恒 0），柱顶与梁端共面无错位。
    *

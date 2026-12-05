@@ -30,14 +30,23 @@ import type { GpuClass } from './quality';
 
 /**
  * 各车高精度资产总量（MB，解压后口径）—— HUD 进度文案与菜单恢复文案的**单一真源**。
- * 实测：v800 ≈48M（body 38M + glass 6M + 语义件/贴图），r7 ≈47M（body 27M + 双轮 15.1M + …）。
- * 取代 R45 写死的「首次加载约 45 MB」（REPORT_PHASE1B.md §1.3 感知源 ③）。
  *
- * R98：仰望单 GLB ≈40MB 亦纳入本表，令 YangwangAdapter 复用 ExternalShell 的统一 HUD
- * 进度函数（`shellHudProgress` 读本表算总量口径），不再各写一套 MB 文案。
+ * ══ R141/V88 · 实测口径（P1-1 HUD 资产口径失真修复）══════════════════════════
+ * 原 v800=48 是「body 38M + glass 6M + 语义件/贴图」的估算（偏大），真机 HUD 收 84.1MB
+ * = 常量 ×1.75（用户报障）。按 V88 实测求和改常量（不再按估算）：
+ *   body.glb 29M + wheel-l/r 各 4.7M（双轮 9.4M）+ glass 6M + 灯 1.34M ≈ **45.7M**。
+ *   ⚠ 这是**解压后几何口径**（manifest/tri 汇总），非网络字节；HUD 显示的是「已接收
+ *   字节」，可能略高于本常量（含 glTF 容器 header/JSON chunk/贴图 PNG 头等冗余），
+ *   且若 `#r83wheelhub=on` / `#r91steermaster=on` 会再叠加大约 +19M（wheel-hub-hi）/
+ *   +45M（master 方向盘）——两者默认 OFF，不并进基础常量。
+ *   故 HUD 进度条「已接收 MB」略超 100% 属正常，不视为错误。
+ *
+ * r7 ≈47M（body 27M + 双轮 15.1M + …）、yangwang 单 GLB ≈40M 保持原值（本波未实测，
+ * 属 r7/yangwang 线路，不在 V88 修复范围）。
  */
 export const SHELL_TOTAL_MB: Readonly<Record<'v800' | 'r7' | 'yangwang', number>> = {
-  v800: 48,
+  // V88 实测求和（body 29M + 双轮 9.4M + glass 6M + 灯 1.34M ≈ 45.7M），勿回估算 48
+  v800: 45.7,
   r7: 47,
   yangwang: 40
 };

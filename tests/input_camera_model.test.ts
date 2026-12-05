@@ -20,6 +20,9 @@ import {
   toggleModelTarget,
   viewIndexForDigit
 } from '../src/render/CameraRig';
+// V88 P1-1 / P1-2：HUD 资产口径 + 车轮半径单一真源（轻量 config 断言，不 import 重型 V800Adapter）
+import { SHELL_TOTAL_MB } from '../src/config/highDetail';
+import { VEHICLE } from '../src/config/physics';
 
 const VIEW_COUNT = 4; // CYCLE_VIEWS = ['chase','hood','cabin','side']
 
@@ -110,5 +113,47 @@ describe('V71/V74 KeyM 不可切换 HUD 文案（modelToggleToast）', () => {
   it('V74：r7/ding 受强制钩子时仍可切 → null（钩子仅锁 v800）', () => {
     expect(modelToggleToast('r7', true)).toBeNull();
     expect(modelToggleToast('ding', true)).toBeNull();
+  });
+});
+
+/* ═══════════ V88 P1-1 · HUD 资产口径（失真修复）═══════════
+ * 真机：SHELL_TOTAL_MB.v800=48（估算「body 38M+glass 6M」）但实测 body 29M + 双轮 9.4M
+ * + glass 6M + 灯 1.34M ≈45.7M，用户 HUD 收到 84.1MB=常量×1.75。V88 按实测求和改常量
+ * 45.7（注释同步「实测口径」+ 说明 HUD「已接收字节」可能略高于常量含冗余/header）。
+ */
+describe('V88 P1-1 HUD 资产口径', () => {
+  it('SHELL_TOTAL_MB.v800 = 45.7（实测求和：body 29M + 双轮 9.4M + glass 6M + 灯 1.34M）', () => {
+    expect(SHELL_TOTAL_MB.v800).toBeCloseTo(45.7, 1);
+  });
+
+  it('SHELL_TOTAL_MB 三车键完整（v800/r7/yangwang）', () => {
+    expect(Object.keys(SHELL_TOTAL_MB).sort()).toEqual(['r7', 'v800', 'yangwang']);
+  });
+
+  it('v800 常量不再回到 48 估算值（防回退）', () => {
+    expect(SHELL_TOTAL_MB.v800).not.toBe(48);
+  });
+});
+
+/* ═══════════ V88 P1-2 · 车轮半径单一真源 ═══════════
+ * V800Adapter.spinWheels 半径三处并存（0.382 初值 / manifest.wheelRadius 0.4123 /
+ * 装配胎半径）→ V88 统一：闭包初值 = VEHICLE.wheelRadiusM（config/physics 真源，
+ * 255/55 R19 → 0.382m，与 Drive 物理同源），装配成功才更新 shell.wheelRadius。
+ * 此处锁真源值 + 防 manifest 误并合（外部轮 0.4123 是装配后口径，≠ 程序化真源）。
+ */
+describe('V88 P1-2 车轮半径单一真源', () => {
+  it('程序化真源 VEHICLE.wheelRadiusM = 0.382（255/55 R19，与 Drive 物理同源）', () => {
+    expect(VEHICLE.wheelRadiusM).toBeCloseTo(0.382, 4);
+  });
+
+  it('外部 GLB 轮 manifest.wheelRadius 0.4123 ≠ 程序化真源（装配成功后才切换）', () => {
+    // 0.4123 是外部轮半径（装配后 wheelRadiusM 更新为它）；程序化真源恒 0.382。
+    // 锁二者不等，防误把 manifest 值并成程序化初值（原「装配时 +7.9% 突变」病根）。
+    expect(0.4123).not.toBeCloseTo(VEHICLE.wheelRadiusM, 3);
+  });
+
+  it('真源 >0 且物理合理（0.3~0.5m 轮胎半径区间）', () => {
+    expect(VEHICLE.wheelRadiusM).toBeGreaterThan(0.3);
+    expect(VEHICLE.wheelRadiusM).toBeLessThan(0.5);
   });
 });

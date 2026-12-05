@@ -5,7 +5,7 @@
  * 车头朝向：游戏前进方向 -Z，新工厂车头 +Z → root 内置 rotY(PI) 中枢。
  */
 import * as THREE from 'three';
-import { GRAVITY } from '../config/physics';
+import { GRAVITY, VEHICLE } from '../config/physics';
 import { carTextureSizeFor, type QualityTier } from '../config/quality';
 // R37-C 车漆配色（开始界面多色选择）：单一真源在 config，装配层只消费
 import { applyPaintSlot, getPaintSpec } from '../config/vehiclePaint';
@@ -96,6 +96,13 @@ export interface CarLike {
   readonly body: THREE.Group;
   readonly wheels: WheelPivot[];
   currentHeat: number;
+  /**
+   * V88 P1-2 · 当前 spinWheels 滚动半径（米，可选）。V800 返回闭包 wheelRadiusM
+   * （程序化真源 VEHICLE.wheelRadiusM / 外部壳装配后 shell.wheelRadius）；GLB 单 mesh
+   * 静态轮返回 VEHICLE.wheelRadiusM（无滚动语义，回吐真源供切换读数一致）；R7/Yangwang
+   * 未实现（可选）⇒ Game 读 `car.wheelRadiusM ?? lastWheelRadiusM` 兜底。
+   */
+  readonly wheelRadiusM?: number;
   spinWheels(dist: number, dt: number): void;
   /** R157-C 簧下轮跳（可选）：车轮不随车身侧倾/俯仰（簧下贴地）。仅 V800 实现（R7/Yangwang 无）。 */
   applyWheelSuspension?(roll: number, pitch: number): void;
@@ -5244,6 +5251,16 @@ const R48_LAMP_TONE: boolean =
   // ---- R44 状态：外部壳句柄 / 程序化外观隐藏标记 / 最近一次内舱态 ----
   // （声明在 setPaintShadow 之前，异步装载回调与既有内舱语义共用）
   let shellHandle: ExternalShellHandle | null = null;
+  /**
+   * V88 P0-3：外部壳**装配成功**标记（≠ shellHandle 非空）。壳句柄在 `loadExternalShell`
+   * resolve 后立即赋值（5715），但**装配**（body/glass/lamp 挂树 + 4 外部轮全挂上 + 建
+   * 可见性表）要等 mountExternalWheel 循环跑完（5841-5867）才成功。此前 shellHandle
+   * 非空但外部壳未真正挂载 ⇒ 若 `exteriorShellReady = shellHandle != null` 会提前把程序化
+   * 外观永久隐藏 = 切模瞬态「有壳句柄但无壳网格」黑块/空窗。
+   * 修法：`exteriorShellReady = shellHandle != null && shellMounted`；装配成功置 true、
+   * 回滚（R66-D 轮挂不齐）/dispose 置 false。程序化外观保留到壳真正接管。
+   */
+  let shellMounted = false;
   /** R94：适配器已销毁 → 在途壳加载完成后立即释放新加载资源、不挂载（销毁竞态修复） */
   let shellDisposed = false;
   /* ── R80 · V800 车顶内壁剔除（移植 R7 的 R50 机制；V800 历史上一直缺失）──────────
@@ -5319,8 +5336,18 @@ const R48_LAMP_TONE: boolean =
   let masterOffWheelRadius = 0.225;
   // W1 删除旧账本：`proceduralExteriorHidden` / `lastInteriorState` —— 改由 applyVisibility
   // 每帧从 state + shellHandle 现算，不再持「上次态」差量（差量登记是雪崩根因）。
-  /** spinWheels 弧长→角度换算半径；外部壳装载成功后取 manifest.wheelRadius */
-  let wheelSpinRadius = 0.382;
+  /**
+   * V88 P1-2 · spinWheels 弧长→角度换算半径（**单一真源**）。
+   * 初值 = `VEHICLE.wheelRadiusM`（config/physics 真源：轮胎 255/55 R19 → 0.382m，
+   * 与 Drive 物理同源），不再硬编码 0.382（原三处并存：本初值 / manifest.wheelRadius
+   * 0.4123 / 装配胎半径——本闭包初值漂移是病根）。
+   * 外部壳装配成功后才更新为 `shell.wheelRadius`（manifest 0.4123，外部 GLB 轮半径）；
+   * 装配失败/回滚保持程序化半径（VEHICLE.wheelRadiusM），切换模型重建后同样回落
+   * 程序化真源（轮胎换回程序化胎的物理正确行为，非突变 bug）。spinWheels 一律用本值。
+   */
+  // ⚠ 显式 `: number`：VEHICLE 是 `as const` ⇒ VEHICLE.wheelRadiusM 为字面量 0.382 类型，
+  // 不标注会推断成字面量，装配后赋 shell.wheelRadius（number）报 TS2322。
+  let wheelRadiusM: number = VEHICLE.wheelRadiusM;
 
   /* ══════════════ W1 · 幂等可见性状态表（收敛旧 ①②③④⑤ 五套显隐系统）══════════════
    * 病根（同 R74 R7，见 R7Adapter.ts 同名块 + 《致主理人_车内视角穿帮结构性结论》§3.2）：
@@ -5540,7 +5567,10 @@ const R48_LAMP_TONE: boolean =
    */
   const applyVisibility = (state: CarVisibilityState): void => {
     const interior = state.interior;
-    const exteriorShellReady = shellHandle != null;
+    // V88 P0-3：壳句柄非空 ≠ 装配成功。`shellMounted` 只在 body/glass/lamp 挂树 +
+    // 4 外部轮全挂上（装配完成）后置 true —— 否则壳加载期（句柄已赋值但网格未挂树）
+    // 会把程序化外观提前永久隐藏，切模瞬态出「黑块/空窗」（真机 P0-3 根因）。
+    const exteriorShellReady = shellHandle != null && shellMounted;
     /* R81 P1-5（状态表单一写入点兜底，定罪见 STEER_GATE 注释）：程序化盘由异步
      *   traverse 按名收集，一个都没收集到时禁止进入近态 ⇒ 否则下面会把高精盘也隐掉，
      *   cabin 态「两盘都隐」出现方向盘空窗。两行 visible 仍用同一 steerNear 取反，
@@ -5679,7 +5709,9 @@ const R48_LAMP_TONE: boolean =
    *  2. body 挂本 body 组（body 已 rotY(π)，GLB +Z 车头一致，直接挂；scale=manifest.scale）；
    *  3. 外部轮挂现有 wheels[i].spin（就近配对）+ spin 迁外部 hub（mountExternalWheel
    *     矩阵反解，兼容 hub 组与工厂枢轴两种结构）；
-   *  4. spinWheels 半径 0.382 → manifest.wheelRadius（钳制 MAX_WHEEL_STEP_PER_FRAME 不动）；
+   *  4. spinWheels 半径 VEHICLE.wheelRadiusM(0.382) → shell.wheelRadius(manifest 0.4123)
+   *     —— V88 P1-2 单一真源：初值取 config/physics VEHICLE.wheelRadiusM，装配成功才
+   *     更新（钳制 MAX_WHEEL_STEP_PER_FRAME 不动）；
    *  5. setPaintShadow 语义扩展：外壳 body 随内舱态显隐（上文）；
    *  6. fx WHEEL_LOCAL 同步外部 hub 世界系偏移（刹车痕/烟贴外部轮位）。 */
   const R44_INTERIOR_MATERIAL_IDS = new Set<string>([
@@ -5874,6 +5906,7 @@ const R48_LAMP_TONE: boolean =
       shell.bodyMesh.visible = false;
       for (const sm of [...shell.glassMeshes, ...shell.lampMeshes]) sm.visible = false;
       shellHandle = null; // 先摘壳句柄（本壳残缺，交还程序化外观全权；阴影代理等后续不再依赖它）
+      shellMounted = false; // V88 P0-3：装配未完成（轮挂不齐）⇒ 壳未接管，程序化外观全权保留
       // W1：摘壳后再 apply ⇒ exteriorShellReady=false，applyVisibility 把程序化外观全量还原
       // （等价旧 setExteriorHidden(false)），body/语义件保持上面显式隐藏。
       applyVisibility({ interior: false });
@@ -5919,7 +5952,10 @@ const R48_LAMP_TONE: boolean =
         console.info(`[V800Adapter] R83 高精轮毂挂载完成：${swapped}/${wheels.length} 轮（#r83wheelhub=on）`);
       })();
     }
-    wheelSpinRadius = shell.wheelRadius;
+    // V88 P0-3：至此装配完成（body/glass/lamp 已挂树 + 4 外部轮全挂上，R66-D 回滚
+    // 已早退）⇒ 置 shellMounted=true，exteriorShellReady 才成立，程序化外观交由壳接管。
+    shellMounted = true;
+    wheelRadiusM = shell.wheelRadius; // P1-2：外部轮接管，滚动半径切到 manifest 口径
     setFxWheelOffsets(wheelOffsetsWorldXZ(shell.manifest));
     console.info(
       `[V800Adapter] R44 外部壳就绪：body ${shell.manifest.tri.body} tri + 4 轮，` +
@@ -6040,8 +6076,16 @@ const R48_LAMP_TONE: boolean =
     get currentHeat() {
       return heat;
     },
+    /**
+     * V88 P1-2 · 当前 spinWheels 使用的滚动半径（程序化真源 VEHICLE.wheelRadiusM，
+     * 外部壳装配后 shell.wheelRadius）。Game 切换模型时读它传新适配器初值，实现
+     * 「切换模型不突变」；QA 探针 / 测试锁单一真源。
+     */
+    get wheelRadiusM() {
+      return wheelRadiusM;
+    },
     spinWheels(dist: number, _dt: number): void {
-      const raw = (dist / wheelSpinRadius) * MS_TO_RPM_SCALE;
+      const raw = (dist / wheelRadiusM) * MS_TO_RPM_SCALE;
       // 钳制单帧转角并保留符号，避免高速下频闪/倒转错觉
       const step = Math.sign(raw) * Math.min(Math.abs(raw), MAX_WHEEL_STEP_PER_FRAME);
       for (const w of wheels) {
@@ -6296,6 +6340,9 @@ const R48_LAMP_TONE: boolean =
       // R44 外部壳（几何/材质/贴图独立持有，显式释放）
       shellHandle?.dispose();
       shellHandle = null;
+      shellMounted = false; // V88 P0-3：壳已释放 ⇒ 装配标记清（防「壳已释放但程序化外观
+      // 被 W1 表永久隐藏」竞态——exteriorShellReady 现在依赖 shellMounted，句柄为 null
+      // 即恒 false，applyVisibility 全量还原程序化外观）
       model.traverse((o) => {
         const m = o as THREE.Mesh;
         if (m.isMesh) {

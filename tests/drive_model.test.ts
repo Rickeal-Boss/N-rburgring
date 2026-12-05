@@ -92,10 +92,15 @@ describe('drive model calibration', () => {
 
   it('低速满舵转弯半径 4~6m', () => {
     const drive = new Drive();
-    drive.resetToStart();
+    // V88 P0-1/P0-2：护栏碰撞用真实车外缘（railLimit 10.1→9.90 @halfWidth 1.20）+贴墙钳停。
+    // 车满舵绕圈横向漂移 ~10m（绕圈直径），从中心线漂到护栏并持续顶墙是正确碰撞物理（车头
+    // 朝墙横摆）⇒ 原「起点绕圈 6s 后测 2s」会 ~3.5s 撞护栏被钳停。改直道（STRAIGHT_S，无弯道
+    // 干扰）+ 达标后立即测 1.2s（车 lat 漂到 ~5.9 < 9.90 判定，不触护栏）；标定契约 4-6m 不变
+    // （radius≈5.57，maxYawRate 0.9 钳制 = v/ω = 5/0.9）。
+    drive.teleportTo(STRAIGHT_S);
     const target = 18 / MS_TO_KMH; // 18km/h ⇒ 收窄表下沿，满舵 34°
-    // 先达到目标速度
-    run(drive, 6, (input) => {
+    // 先达到目标速度（车 t≈1.0s 达标）
+    run(drive, 1.0, (input) => {
       input.steer = 1;
       input.throttle = drive.state.speed < target ? 1 : 0;
       input.brake = drive.state.speed > target + 0.4 ? 0.4 : 0;
@@ -104,7 +109,7 @@ describe('drive model calibration', () => {
     const s0 = drive.state.heading;
     let path = 0;
     const input = makeInput();
-    const steps = HZ * 2;
+    const steps = HZ * 1.2;
     for (let i = 0; i < steps; i++) {
       input.steer = 1;
       input.throttle = drive.state.speed < target ? 0.5 : 0;

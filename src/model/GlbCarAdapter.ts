@@ -22,33 +22,76 @@
  */
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { VEHICLE } from '../config/physics';
 import type { CarLike } from './V800Adapter';
 
 /** 与 manifest.scale 一致（GLB bbox 与 body.glb 逐位相同，勿改） */
 const GLB_SCALE = 4.75;
 
 /**
- * V74：低模占位（加载期间 + 最终失败后共用）。灰色车体 + 深色座舱，车底贴 root 原点。
- * 尺寸按车辆近似（米/世界单位，与 VEHICLE lengthM/widthM/heightM 同级）；挂 body
- * （继承 body.rotation.y=π，盒体对称无方向性）。
+ * V88（P0-3）：低模占位（加载期间 + 最终失败后共用）不再用 2 个纯暗盒
+ * （0x3a3f4a body + 0x23262e cabin，真机切模瞬态报「黑色方块」），改为
+ * **车身主色 body + 4 深色圆柱轮 + 深色座舱**的近似车形，至少切模加载期
+ * 用户能辨认出「一辆车」而非「两块黑盒」。尺寸按车辆近似（米/世界单位，
+ * 与 VEHICLE lengthM/widthM/heightM 同级真源）；车底贴 root 原点，挂 body
+ * （继承 body.rotation.y=π，车头 +Z → 世界 -Z 前进，与契约一致）。
+ *
+ * ⚠ 占位**不建 spin 枢轴**（契约单 mesh 静态：adapter.wheels=[]），4 个轮
+ * 只是静态视觉圆柱（径向 16 段，深色橡胶色）；GLB 就绪时随 placeholder 整体
+ * remove+dispose（disposeObject 遍历覆盖圆柱几何/材质）。
+ *
+ * 导出（V88 测试锁）：测试断言占位非纯暗盒（材质数 ≥3、圆柱轮数 =4、不含
+ * 0x3a3f4a/0x23262e 纯暗色），锁定「切模不再闪黑块」。
  */
-function buildLowPlaceholder(): THREE.Group {
-  const bodyBox = new THREE.Mesh(
-    new THREE.BoxGeometry(2.0, 1.0, 5.5),
-    new THREE.MeshStandardMaterial({ color: 0x3a3f4a, roughness: 0.7, metalness: 0.25 })
-  );
-  bodyBox.position.y = 0.55; // 车底贴地：车身下缘 ~0.05 离地
+export function buildLowPlaceholder(): THREE.Group {
+  const g = new THREE.Group();
+  // 车身：主色银灰（非暗盒），近似长宽取自 VEHICLE 真源（程序化模型尺寸口径）
+  const w = VEHICLE.widthM * 0.94; // ≈1.886（轮距外缘近似）
+  const len = VEHICLE.lengthM * 0.95; // ≈5.22
+  const bodyMat = new THREE.MeshStandardMaterial({
+    color: 0xb8bcc4, // 车身主色（浅银灰，明暗可辨，非暗盒）
+    roughness: 0.45,
+    metalness: 0.35
+  });
+  const bodyBox = new THREE.Mesh(new THREE.BoxGeometry(w, 1.0, len), bodyMat);
+  bodyBox.position.y = 0.62; // 车底贴地：车身下缘 ~0.12 离地
   bodyBox.castShadow = true;
   bodyBox.receiveShadow = true;
+  g.add(bodyBox);
+  // 座舱：深色玻璃色，略偏车头侧（局部 +Z=车头）
+  const cabinMat = new THREE.MeshStandardMaterial({
+    color: 0x1e232b,
+    roughness: 0.4,
+    metalness: 0.25
+  });
   const cabinBox = new THREE.Mesh(
-    new THREE.BoxGeometry(1.8, 0.7, 2.9),
-    new THREE.MeshStandardMaterial({ color: 0x23262e, roughness: 0.55, metalness: 0.3 })
+    new THREE.BoxGeometry(w * 0.8, 0.55, len * 0.5),
+    cabinMat
   );
-  cabinBox.position.set(0, 1.35, 0.3); // 局部 +Z=车头（body rotY(π)→世界 -Z 前进），座舱略偏车头侧
+  cabinBox.position.set(0, 1.35, len * 0.02);
   cabinBox.castShadow = true;
   cabinBox.receiveShadow = true;
-  const g = new THREE.Group();
-  g.add(bodyBox, cabinBox);
+  g.add(cabinBox);
+  // 4 深色圆柱轮（深色橡胶）：轴向 X（CylinderGeometry 默认 Y，绕 Z 转 π/2）
+  const wheelR = 0.36; // 轮胎 255/55 R19 → 0.382，占位略小 0.36（视觉圆柱）
+  const wheelMat = new THREE.MeshStandardMaterial({
+    color: 0x14161a,
+    roughness: 0.9,
+    metalness: 0.0
+  });
+  const wheelGeo = new THREE.CylinderGeometry(wheelR, wheelR, 0.3, 16);
+  wheelGeo.rotateZ(Math.PI / 2); // Y 轴 → X 轴（轮轴横置）
+  const wheelX = w / 2 - 0.18; // 左右轮（略收进车身）
+  const wheelZ = len * 0.36; // 前后轮（车头 +Z）
+  for (const sx of [-1, 1]) {
+    for (const sz of [-1, 1]) {
+      const wheel = new THREE.Mesh(wheelGeo, wheelMat);
+      wheel.position.set(sx * wheelX, wheelR, sz * wheelZ);
+      wheel.castShadow = true;
+      wheel.receiveShadow = true;
+      g.add(wheel);
+    }
+  }
   return g;
 }
 
@@ -123,6 +166,11 @@ export function createGlbCarAdapter(url: string, opts?: { scale?: number }): Car
     body,
     wheels: [],
     currentHeat: 0,
+    // V88 P1-2：GLB 单 mesh 静态轮（wheels=[]，spinWheels 空操作），半径无滚动语义；
+    // 仍回吐程序化真源（VEHICLE.wheelRadiusM），供 Game 切换模型时读到一致半径、不突变。
+    get wheelRadiusM() {
+      return VEHICLE.wheelRadiusM;
+    },
     // 单 mesh 整车：以下均为空操作（无法分离轮子/灯/内饰/仪表）
     spinWheels() {},
     applyWheelSuspension() {},

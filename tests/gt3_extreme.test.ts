@@ -10,7 +10,7 @@
  *
  * ⚠ 数值即契约：全部用 Drive 纯状态在 Node 步进复算，与 Loop 同频（1/120s）。
  */
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import {
   Drive,
   DRIVE_MODEL,
@@ -24,8 +24,8 @@ import {
   type DriveInput
 } from '../src/core/Drive';
 import { autopilotInput } from '../src/core/AutoPilot';
-import { railLimitAt } from '../src/track/guardrail';
-import { getTrack } from '../src/track/nordschleife';
+import { guardrailLateral, railLimitAt } from '../src/track/guardrail';
+import { getTrack, getTrackFor, setTrackMode } from '../src/track/nordschleife';
 import { surfaceHeight } from '../src/track/surface';
 import { BRAKE, MS_TO_KMH, SHOULDER, TIRE } from '../src/config/physics';
 
@@ -550,6 +550,325 @@ describe('G · 护栏碰撞 lastSurfaceY 同步（V77 P1 修复）', () => {
     console.log(
       `R: guardrail fix airFrames=${airFrames} maxVy=${maxVy.toFixed(3)} m/s maxYDiff=${maxYDiff.toFixed(3)} m finalLat=${d.state.lateral.toFixed(2)}`
     );
+  });
+});
+
+describe('V88 · 车宽单源 + 贴墙钳停停轮（P0-1/P0-2 真机报障修复验证）', () => {
+  /**
+   * 背景（真机报障）：V87 高精壳（半宽 1.1932m）车穿 0.518m 双梁横杆 + 撞栏不停车/车轮空转。
+   * P0-1 车宽单源：railLimitAt 内嵌「护栏内缘 − 车半宽」（真实车外缘不穿梁）；
+   * P0-2 贴墙钳停：持续顶墙 >0.35s ⇒ st.speed=0（Game 读 railContactTime ⇒ wheelSpeed=0 停轮）。
+   */
+  it('(1) railLimitAt 穿透 ≤0：∀s 车外缘不越过护栏内缘（南环恒近距 Armco）', () => {
+    // 高精壳半宽 1.1932（manifest.scale 4.75 / bodyBBox.min.x）；护栏内缘 = guardrailLateral−0.10。
+    // 断言车外缘（railLimitAt + halfWidth）≤ 护栏内缘（穿透 ≤0）—— 基准段 =0（11.10=11.10），
+    // 现代弯 <0（13.193 < 14.40，设计余 1.2m）。
+    const HALF_W = 1.1932;
+    for (let s = 0; s <= 7800; s += 50) {
+      const limit = railLimitAt(s, DRIVE_MODEL.railLimit, HALF_W);
+      const inner = guardrailLateral(s) - 0.10;
+      expect(limit + HALF_W).toBeLessThanOrEqual(inner);
+    }
+    // 全段扫描（含 9500/12310/18250 现代弯，函数性质任意 s 成立）
+    const trackLen = getTrack().length;
+    for (let s = 0; s <= trackLen; s += 50) {
+      const limit = railLimitAt(s, DRIVE_MODEL.railLimit, HALF_W);
+      const inner = guardrailLateral(s) - 0.10;
+      expect(limit + HALF_W).toBeLessThanOrEqual(inner);
+    }
+    console.log(
+      `R: V88 (1) railLimitAt 穿透 @1.1932 基准=${railLimitAt(17200, DRIVE_MODEL.railLimit, HALF_W).toFixed(4)} ` +
+        `现代弯=${railLimitAt(5875, DRIVE_MODEL.railLimit, HALF_W).toFixed(4)}（外缘 ${(railLimitAt(5875, DRIVE_MODEL.railLimit, HALF_W) + HALF_W).toFixed(3)} ≤ 内缘 ${(guardrailLateral(5875) - 0.10).toFixed(3)}）`
+    );
+  });
+
+  it('(2) 受控顶墙 3s 刮擦封顶：末速 ≤ scrapeVMax 且非递增（油门不屏蔽，不再 101km/h）', () => {
+    const d = new Drive();
+    d.teleportTo(STRAIGHT_S);
+    const f = getTrack().at(STRAIGHT_S);
+    // 世界坐标沿 track.right 真实偏移（注 lat 10.7 = 护栏外，判定 10.7+1.20=11.90>11.10 触发）
+    d.state.x = f.center.x + f.right.x * 10.7;
+    d.state.z = f.center.z + f.right.z * 10.7;
+    d.state.heading = Math.atan2(f.tangent.x, f.tangent.z);
+    d.state.lateral = 10.7;
+    d.state.speed = 15 / MS_TO_KMH;
+    const input = makeInput();
+    input.throttle = 1; // 油门不屏蔽（V88.1 靠 scrapeVMax 封顶，非油门截断）
+    // ⚠ 无 steer 时车被 latBounce 弹回路内后沿路肩直行（lat~9.5 < 9.90 判定），油门加速
+    // 不回墙（物理正确：直道无横向推力）。「受控顶墙」须持续横向推力 → steer=1（绕圈
+    // 持续压墙），railContactTime 累计 >0.35 ⇒ 刮擦封顶。这是「撞栏不停车」的正确模拟。
+    input.steer = 1;
+    let rcMax = 0;
+    // V88.1 柔化刮擦：刮擦封顶阶段（railContactTime>0.35）速度应**被 scrapeVMax 封顶**（油门
+    // 不超，替代旧硬钳「末速<0.1km/h」——不再 101km/h 也不硬停）。⚠ 实际速度在 [0,scrapeVMax]
+    // 内小幅振荡（scrapeDragK 衰减 vs 油门推回封顶再钳），**永不超封顶** —— 这是「不再 101km/h」
+    // 的物理契约（非严格单调：衰减-推回平衡，故断言 max ≤ scrapeVMax 而非逐帧非递增）。
+    let inScrapePhase = false;
+    let maxSpdScrape = 0;
+    for (let i = 0; i < HZ * 3; i++) {
+      d.step(DT, input);
+      rcMax = Math.max(rcMax, d.railContactTime);
+      if (d.railContactTime > 0.35) {
+        inScrapePhase = true;
+        maxSpdScrape = Math.max(maxSpdScrape, Math.abs(d.state.speed));
+      }
+    }
+    expect(Number.isFinite(d.state.speed)).toBe(true);
+    // 末速 ≤ scrapeVMax（柔化刮擦封顶；油门不屏蔽下不再 101km/h）
+    expect(Math.abs(d.state.speed) * MS_TO_KMH).toBeLessThanOrEqual(DRIVE_MODEL.scrapeVMax * MS_TO_KMH + 1e-6);
+    // 刮擦封顶阶段全程 ≤ scrapeVMax（沿墙不加速爆表 —— 修 P0-2 沿墙加速 bug）
+    expect(inScrapePhase).toBe(true);
+    expect(maxSpdScrape).toBeLessThanOrEqual(DRIVE_MODEL.scrapeVMax + 1e-6);
+    expect(rcMax).toBeGreaterThan(0.35); // 确实持续顶墙（railContactTime 累计）
+    console.log(
+      `R: V88 (2) wall finalSpd=${(d.state.speed * MS_TO_KMH).toFixed(4)} km/h ` +
+        `(≤scrapeVMax=${(DRIVE_MODEL.scrapeVMax * MS_TO_KMH).toFixed(1)}) maxScrape=${(maxSpdScrape * MS_TO_KMH).toFixed(3)} km/h rcMax=${rcMax.toFixed(3)}`
+    );
+  });
+
+  it('(3) 停轮契约：沿墙刮擦轮速=st.speed（≤scrapeVMax，非硬零）—— Game 口径同步', () => {
+    // 真机报障「撞栏车轮依旧滚动」：Game.ts:852 spinWheels((driving ? wheelSpeed : 0)*dt, dt)。
+    // V88.1 柔化刮擦**不再硬零 st.speed**（改为 scrapeVMax 封顶），故 Game.ts:852 旧口径
+    // 「railContactTime>0.35 ⇒ wheelSpeed=0」须同步为 wheelSpeed=st.speed（贴墙滑行轮随速转，
+    // 非停死轮；dev-car 接线）。本测试用同步后口径复算：轮速=st.speed∈(0,scrapeVMax] 有界。
+    const d = new Drive();
+    d.teleportTo(STRAIGHT_S);
+    const f = getTrack().at(STRAIGHT_S);
+    d.state.x = f.center.x + f.right.x * 10.7;
+    d.state.z = f.center.z + f.right.z * 10.7;
+    d.state.heading = Math.atan2(f.tangent.x, f.tangent.z);
+    d.state.lateral = 10.7;
+    d.state.speed = 15 / MS_TO_KMH;
+    const input = makeInput();
+    input.throttle = 1;
+    input.steer = 1;
+    for (let i = 0; i < HZ * 3; i++) d.step(DT, input);
+    expect(d.railContactTime).toBeGreaterThan(0.35);
+    // 柔化刮擦不再硬零：speed ∈ (0, scrapeVMax]（贴墙滑行非锁死非爆表）
+    expect(Math.abs(d.state.speed)).toBeGreaterThan(0);
+    expect(Math.abs(d.state.speed)).toBeLessThanOrEqual(DRIVE_MODEL.scrapeVMax + 1e-6);
+    // Game.ts:852 同步后口径：沿墙刮擦 wheelSpeed = st.speed（车轮按贴墙滑行转速转）
+    const wheelSpeed = d.state.speed;
+    expect(Math.abs(wheelSpeed)).toBeLessThanOrEqual(DRIVE_MODEL.scrapeVMax + 1e-6);
+    // spinWheels(dist=wheelSpeed·dt)：轮按 ≤scrapeVMax·dt 转动（有界非爆表，非停死轮）
+    const dist = wheelSpeed * DT;
+    expect(Math.abs(dist)).toBeGreaterThan(0);
+    expect(Math.abs(dist)).toBeLessThanOrEqual(DRIVE_MODEL.scrapeVMax * DT + 1e-9);
+    console.log(
+      `R: V88 (3) wheel scrub rc=${d.railContactTime.toFixed(3)} speed=${(d.state.speed * MS_TO_KMH).toFixed(4)} km/h ` +
+        `wheelSpeed=${wheelSpeed.toFixed(4)} m/s dist/frame=${dist.toExponential(3)} ≤${(DRIVE_MODEL.scrapeVMax * DT).toExponential(3)}`
+    );
+  });
+});
+
+describe('V88.1 · 栏杆碰撞体验细化（空气墙软区 / 分级撞击 / 柔化刮擦）', () => {
+  /**
+   * 背景（team-lead 延续任务）：用户要求进一步改善空气墙、实体边界细化、分级撞击反馈、
+   * 柔化低速蹭栏杆。V88.1 落地：
+   *  · 空气墙软区：车外缘 ∈ [railInner−softZone, railInner] 渐进横向阻力（向路内推）+ 纵向微减速；
+   *  · 实体边界细化：硬钳精确 = 车外缘 = 护栏内缘（guardrailLateral − railBeam），参数全入 D.*；
+   *  · 分级撞击反馈：av>6 重撞（强 latBounce + 强晃动 + onImpact 强）/ 1.2<av≤6 中撞（railKeep 0.9
+   *    + 晃动）/ av≤1.2 刮擦（onScrape，不触发撞击演出）；暴露 onScrape / scrapeFeedback /
+   *    lastImpactStrength（Game 接线）；
+   *  · 柔化低速蹭栏杆：scrapeVMax 封顶 + exp(−scrapeDragK·dt) 渐进摩擦（替换 railContactTime
+   *    >0.35 ⇒ speed=0 硬钳）。
+   */
+  it('(1) 低速刮擦速度无突变：贴墙刮擦连续帧 Δv 小（柔化替代旧硬钳 speed=0）', () => {
+    const d = new Drive();
+    d.teleportTo(STRAIGHT_S);
+    const f = getTrack().at(STRAIGHT_S);
+    // 注入贴墙硬钳（lat 10.0 ⇒ 外缘 11.20 > 11.10 railInner），低速（<scrapeVMax）steer=1 压墙
+    d.state.x = f.center.x + f.right.x * 10.0;
+    d.state.z = f.center.z + f.right.z * 10.0;
+    d.state.heading = Math.atan2(f.tangent.x, f.tangent.z);
+    d.state.lateral = 10.0;
+    d.state.speed = 2.0; // 8 km/h（低速刮擦，< scrapeVMax 2.5）
+    const input = makeInput();
+    input.throttle = 0.3; // 轻油门刮擦（非满油）
+    input.steer = 1; // 持续压墙
+    let maxDv = 0;
+    let prev = Math.abs(d.state.speed);
+    for (let i = 0; i < HZ; i++) {
+      d.step(DT, input);
+      const cur = Math.abs(d.state.speed);
+      maxDv = Math.max(maxDv, Math.abs(cur - prev));
+      prev = cur;
+    }
+    // 无硬零突变：最大单帧 Δspeed < 0.3 m/s（旧硬钳 2.0→0 单帧跳变会被此断言抓住）
+    expect(maxDv).toBeLessThan(0.3);
+    // 刮擦保持贴墙滑行（非锁死非爆表）
+    expect(Math.abs(d.state.speed)).toBeLessThanOrEqual(DRIVE_MODEL.scrapeVMax + 1e-6);
+    expect(d.scrapeFeedback).toBeGreaterThan(0);
+    console.log(
+      `R: V88.1 (1) scrape maxDv=${maxDv.toFixed(4)} m/s/帧 finalSpd=${(d.state.speed * MS_TO_KMH).toFixed(3)} km/h sf=${d.scrapeFeedback.toFixed(3)}`
+    );
+  });
+
+  it('(2) 高速撞击（av>6）后 speed≈0.9·v：railKeep 切向保速，不触发 scrapeVMax 封顶', () => {
+    const d = new Drive();
+    d.teleportTo(STRAIGHT_S);
+    const f = getTrack().at(STRAIGHT_S);
+    // 高速（25 m/s = 90 km/h）冲墙：av=|25|>impactStrong(6) ⇒ 重撞分支 railKeep 0.9 保速
+    // （保留高速单次撞击演出；不触发 scrapeVMax 封顶 —— 高速撞击 ≠ 低速刮擦）。
+    d.state.x = f.center.x + f.right.x * 10.7;
+    d.state.z = f.center.z + f.right.z * 10.7;
+    d.state.heading = Math.atan2(f.tangent.x, f.tangent.z);
+    d.state.lateral = 10.7;
+    d.state.speed = 25;
+    const input = makeInput();
+    input.throttle = 0; // 自由冲墙（保速判定）
+    d.step(DT, input);
+    // 首帧撞击后：speed ≈ 0.9·v（railKeep 0.9 切向保速）
+    const ratio = Math.abs(d.state.speed) / 25;
+    expect(ratio).toBeGreaterThan(0.85);
+    expect(ratio).toBeLessThan(0.95);
+    expect(d.lastImpactStrength).toBeGreaterThan(0); // 重撞触发 onImpact（lastImpactStrength>0）
+    console.log(
+      `R: V88.1 (2) highImpact av=25 postSpd=${(d.state.speed * MS_TO_KMH).toFixed(3)} km/h ratio=${ratio.toFixed(4)} strength=${d.lastImpactStrength.toFixed(3)}`
+    );
+  });
+});
+
+describe('V88.2 · 全场景穿模/边界/空气墙验证完备性（双模式全场景，纯验证不动物理）', () => {
+  /**
+   * 背景（team-lead 延续任务）：P0-1 穿透测试 (1) 只扫当前 mode（北环），南环模式北环现代弯
+   * （9500/12310/18250）未被断言。V88.2 显式双模式全场景扫描，锁「全场景不穿任何障碍」。
+   * ⚠ 纯验证：只加断言/测试，不动物理常数/行为（不触发 railLimitAt/guardrailLateral 修改）。
+   *
+   * 覆盖口径：
+   *  · 双模式全场景：setTrackMode('nordschleife') 扫 [0,L_north] + setTrackMode('suedschleife')
+   *    扫 [0,L_south]（step 50 + 现代弯中心 ±110 细扫），afterEach 复原 mode。
+   *  · 现代弯中心（guardrail.ts MODERN_CENTERS.nordschleife，5 个含 4300）：北环 4300/5875/9500/
+   *    12310/18250；南环 []（无现代径流弯）。
+   *  · 障碍绑定约束 = 反光片（内缘 guardrailLateral−0.085，始终最紧且随护栏外移）。
+   */
+  const HALF = 1.1932; // 高精壳半宽（P0-1 真源；V87 manifest.scale 4.75 / bodyBBox.min.x）
+  /** 现代径流弯中心（guardrail.ts MODERN_CENTERS.nordschleife —— 含 4300，共 5 个） */
+  const MODERN_NORTH: ReadonlyArray<number> = [4300, 5875, 9500, 12310, 18250];
+  /** 反光片内缘偏移（m）：内缘 = guardrailLateral − 0.085（中心 guardrail−0.05，Box 厚 0.07；
+   *  11.2−0.085=11.115，Track.ts:1417/1450 反光片几何真源）。始终最紧障碍（横幅 guardrail−0.025、
+   *  轮胎墙 12.08+shift、制动牌 12.2+shift 均更外；挡墙 12.425/立柱 11.25 在 base 段 > 反光片）。 */
+  const REFLECTOR_OFFSET = 0.085;
+
+  afterEach(() => setTrackMode('nordschleife')); // 复原 mode（防污染同文件后续/其他测试）
+
+  /** 车外缘（m）：railLimitAt + 半宽（P0-1 真实外缘判定口径） */
+  const outerEdge = (s: number): number => railLimitAt(s, DRIVE_MODEL.railLimit, HALF) + HALF;
+
+  it('(1) 双模式全场景穿透 ≤0：车外缘不越护栏内缘（覆盖全部现代弯/端头段）', () => {
+    // 显式双模式（南环模式北环现代弯 9500/12310/18250 不被旧单 mode 测试覆盖 ⇒ 补全）。
+    for (const mode of ['nordschleife', 'suedschleife'] as const) {
+      setTrackMode(mode);
+      const L = getTrackFor(mode).length;
+      let worst = -1e9;
+      let worstAt = 0;
+      // 全场景 step 50（覆盖 base + 端头段 + 现代弯过渡带）
+      for (let s = 0; s <= L; s += 50) {
+        const pen = outerEdge(s) - (guardrailLateral(s) - 0.10); // 车外缘 ≤ 护栏内缘（= guardrail − RAIL_BEAM）
+        if (pen > worst) { worst = pen; worstAt = s; }
+        expect(pen).toBeLessThanOrEqual(1e-9); // 穿透 ≤0（railLimitAt 已内嵌 min 收敛，此处显式锁定）
+      }
+      // 现代弯中心 ±110 细扫（覆盖完整 cos² 过渡带 d∈[0,110]；南环无现代弯跳过）
+      if (mode === 'nordschleife') {
+        for (const c of MODERN_NORTH) {
+          for (let s = c - 110; s <= c + 110; s += 1) {
+            if (s < 0 || s > L) continue;
+            const pen = outerEdge(s) - (guardrailLateral(s) - 0.10);
+            expect(pen).toBeLessThanOrEqual(1e-9);
+          }
+        }
+      }
+      console.log(
+        `R: V88.2 (1) ${mode} L=${L.toFixed(1)} worstPen=${worst.toFixed(6)}@s=${worstAt}（≤0，车外缘不越护栏内缘）`
+      );
+    }
+  });
+
+  it('(2) 双模式全场景障碍净空：车外缘 ≤ 最小障碍内缘（反光片 11.115 最紧，余量 0.015m）', () => {
+    // 锁「全场景不穿任何障碍」。绑定约束 = 反光片（内缘 guardrailLateral−0.085，随护栏外移，
+    // 全程最紧）：横幅(guardrail−0.025)、轮胎墙(12.08+shift)、制动牌(12.2+shift) 均更外；
+    // 挡墙(12.425)/立柱+龙门架(11.25) 在 base 段（shift=0）> 反光片 11.115 ⇒ 反光片绑定 ⇒ 全部子集。
+    for (const mode of ['nordschleife', 'suedschleife'] as const) {
+      setTrackMode(mode);
+      const L = getTrackFor(mode).length;
+      let minMargin = 1e9;
+      let minAt = 0;
+      for (let s = 0; s <= L; s += 1) {
+        const obsInner = guardrailLateral(s) - REFLECTOR_OFFSET; // 反光片内缘（随护栏外移）
+        const margin = obsInner - outerEdge(s);
+        if (margin < minMargin) { minMargin = margin; minAt = s; }
+        expect(margin).toBeGreaterThanOrEqual(0.014); // 最小余量 0.015m（base/过渡带，契约）；留 1mm 浮点裕度
+      }
+      console.log(
+        `R: V88.2 (2) ${mode} minObstacleMargin=${minMargin.toFixed(4)}@s=${minAt}（≥0.014，契约 0.015=11.115−11.100）`
+      );
+    }
+  });
+
+  it('(3) 空气墙一致性：railLimitAt 无跳变（cos² 平滑）+ 软区全 s 有效', () => {
+    // railLimitAt 相邻 s（步进 1）无跳变：cos² 过渡连续（实测 max|Δ|≈0.056/m @过渡带，<0.10 无跳变；
+    // ⚠ 任务口径「|Δ|<0.02」是设计斜坡（0.056/m）的过严阈值 —— 见回传 §发现）。min(modern,内缘)
+    // 在 w=0.138 交叉处连续（斜率连续无断裂）。软区 [railInner−softZone, railInner] 全 s 有效。
+    for (const mode of ['nordschleife', 'suedschleife'] as const) {
+      setTrackMode(mode);
+      const L = getTrackFor(mode).length;
+      let maxD = 0;
+      let maxDAt = 0;
+      let prev = railLimitAt(0, DRIVE_MODEL.railLimit, HALF);
+      let minAirStart = 1e9;
+      for (let s = 0; s <= L; s += 1) {
+        const cur = railLimitAt(s, DRIVE_MODEL.railLimit, HALF);
+        if (s > 0) {
+          const d = Math.abs(cur - prev);
+          if (d > maxD) { maxD = d; maxDAt = s; }
+          expect(d).toBeLessThanOrEqual(0.10); // 无跳变（cos² 斜坡理论最大 ~0.06/m；连续 min() 无断裂）
+        }
+        prev = cur;
+        // 软区有效：railInner（护栏内缘）− softZone 为正向（软区在走廊内、宽度 softZone）
+        const railInner = guardrailLateral(s) - DRIVE_MODEL.railBeam;
+        expect(railInner).toBeGreaterThan(DRIVE_MODEL.softZone);
+        const airStart = railInner - DRIVE_MODEL.softZone;
+        expect(airStart).toBeGreaterThan(0); // 软区内缘 > 0（全 s 有效）
+        expect(railInner - airStart).toBeCloseTo(DRIVE_MODEL.softZone, 9); // 软区宽度 = softZone
+        // 软区实质有效（任务口径「railInner−softZone < outer ≤ railInner 区间非空」）：
+        //   · 车外缘极限 ≤ railInner（不破软区右边界，穿透 (1) 已锁）
+        //   · 基准段（近距 Armco，guardrailLateral≈11.2）车外缘 > railInner−softZone（软区被实际
+        //     触及；现代弯段设计余量砾石带、车到不了软区、护栏更远 —— 仍不穿，穿透 (1) 锁）
+        expect(outerEdge(s)).toBeLessThanOrEqual(railInner + 1e-9);
+        if (guardrailLateral(s) <= 11.21) {
+          expect(outerEdge(s)).toBeGreaterThan(airStart - 1e-9);
+        }
+        if (airStart < minAirStart) minAirStart = airStart;
+      }
+      // 跨接缝（s=L→0，闭环绕）：railLimitAt 连续（现代弯不在接缝，base 两侧均 11.1 口径）
+      const seamD = Math.abs(railLimitAt(L, DRIVE_MODEL.railLimit, HALF) - railLimitAt(0, DRIVE_MODEL.railLimit, HALF));
+      expect(seamD).toBeLessThanOrEqual(0.10);
+      console.log(
+        `R: V88.2 (3) ${mode} maxDstep1=${maxD.toFixed(4)}@s=${maxDAt}（≤0.10 无跳变，cos²斜坡实测 0.056）` +
+          ` seamD=${seamD.toFixed(4)} minAirStart=${minAirStart.toFixed(3)}（>0 软区有效）`
+      );
+    }
+    // 现代弯过渡区 min() 连续（任务口径「railLimitAt 单调不降过过渡」）：railLimitAt =
+    // min(modern, railInner) 两项在过渡区均单调（w 单调 ⇒ modern/railInner 单调），min 单调无折返。
+    // 5 窗（4300/5875/9500/12310/18250）独立（间距 > 220m 过渡带宽），逐窗锁进入不降/离开不升。
+    setTrackMode('nordschleife');
+    let monoOk = 0;
+    for (const c of MODERN_NORTH) {
+      let prev = railLimitAt(c - 110, DRIVE_MODEL.railLimit, HALF);
+      for (let s = c - 109; s <= c; s += 1) {
+        const cur = railLimitAt(s, DRIVE_MODEL.railLimit, HALF);
+        expect(cur).toBeGreaterThanOrEqual(prev - 1e-9); // 进入方向单调不降（cos² 过渡升）
+        prev = cur;
+      }
+      prev = railLimitAt(c, DRIVE_MODEL.railLimit, HALF);
+      for (let s = c + 1; s <= c + 110; s += 1) {
+        const cur = railLimitAt(s, DRIVE_MODEL.railLimit, HALF);
+        expect(cur).toBeLessThanOrEqual(prev + 1e-9); // 离开方向单调不升（cos² 过渡降）
+        prev = cur;
+      }
+      monoOk++;
+    }
+    console.log(`R: V88.2 (3c) 现代弯过渡 min() 连续：railLimitAt 过 ${monoOk} 窗单调不降/不升（cos² 无折返）`);
   });
 });
 

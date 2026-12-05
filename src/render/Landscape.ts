@@ -169,12 +169,53 @@ export function landscapeMeshY(s: number, col: number): number {
 
 const _rkA = new THREE.Vector3();
 const _rkB = new THREE.Vector3();
+const _rkC = new THREE.Vector3();
+
+/**
+ * V88 P1-2 · 陡坡露岩 rockMix 纯计算（内部共享，**构造 Pass-2 与导出 landscapeRockMix 同源**）。
+ * 输入：当前顶点 (vx,vy,vz) + 横向邻点 (vnx,vny,vnz，c−1 列) + 纵向邻点 (vpx,vpy,vpz，i−1 环)
+ * （邻点可为 null = 无该方向），+ 横向列绝对 ax。
+ * 计算局部坡度（横向/纵向邻点的**最大**高差/水平距比，与 V87 逐位同口径）+ rockPatch 斑块噪声，
+ * 再乘岩壁门控 `sstep(60,140,ax)`，返回 0..~0.8 的 rockMix。
+ * ⚠ 纯标量输入 ⇒ 调用方可传**任意来源**的顶点坐标（真实网格顶点 or Pass-1 缓存），
+ *   只要数值相同则返回逐位相同（零行为变化：构造 Pass-2 改读缓存后顶点色逐位一致）。
+ */
+function rockMixFromNeighbors(
+  ax: number,
+  vx: number,
+  vy: number,
+  vz: number,
+  vnx: number | null,
+  vny: number | null,
+  vnz: number | null,
+  vpx: number | null,
+  vpy: number | null,
+  vpz: number | null
+): number {
+  let slope = 0;
+  if (vnx !== null && vny !== null && vnz !== null) {
+    const dx = vx - vnx;
+    const dz = vz - vnz;
+    const dh = Math.hypot(dx, dz);
+    slope = Math.max(slope, Math.abs(vy - vny) / Math.max(0.5, dh));
+  }
+  if (vpx !== null && vpy !== null && vpz !== null) {
+    const dx = vx - vpx;
+    const dz = vz - vpz;
+    const dh = Math.hypot(dx, dz);
+    slope = Math.max(slope, Math.abs(vy - vpy) / Math.max(0.5, dh));
+  }
+  const rockPatch = 0.55 + 0.45 * Math.sin(vx * 0.083 + 2.2) * Math.sin(vz * 0.077 + 5.5);
+  return sstep(0.1, 0.22, slope) * sstep(60, 140, ax) * rockPatch * 0.8;
+}
 
 /**
  * V87 P1-2 · 陡坡露岩 rockMix（导出纯函数，构造 Pass-2 与测试共用）。
- * 输入 (s, col)：col 为横向列值（m）。内部映射到最近网格列 + 最近环，用真实网格顶点
- * `landscapeVertex` 算局部坡度（同构造 Pass-2 口径：横向邻点 c−1 与纵向邻点 i−1 的
- * 最大高差/水平距比），再乘岩壁门控与 rockPatch 斑块噪声，返回 0..~0.8 的 rockMix。
+ * 输入 (s, col)：**s 应为网格环 i·step、col 应为 COLUMNS 列值**（构造 Pass-2 即按此调用）；
+ * 任意 s/col 会映射到最近环（Math.round(s/step)）与最近列（COLUMNS 最近值）—— 测试可探
+ * 非列/非环值，但语义是「最近网格顶点」。内部委托 `rockMixFromNeighbors`（构造 Pass-2 同源
+ * 纯函数）：用真实网格顶点 `landscapeVertex` 算局部坡度（同构造 Pass-2 口径：横向邻点 c−1
+ * 与纵向邻点 i−1 的最大高差/水平距比），再乘岩壁门控与 rockPatch 斑块噪声。
  * ⚠ V87（P1-2 · E_grid 陡坡露岩修复）：岩壁门控 `sstep(24,60,|col|)` → `sstep(60,140,|col|)`
  *   —— E_grid 把 lat24→60 横向坡度推到 11.89~26.15%（sstep(0.1,0.22) 满值），原 sstep(24,60)
  *   在 ax=60 满值使 lat60-120 整带顶点色被拉向 ROCK_NORM 灰岩壁（低空靠树冠/雾掩盖，减树/
@@ -198,25 +239,24 @@ export function landscapeRockMix(s: number, col: number): number {
     }
   }
   const ax = Math.abs(COLUMNS[ci]);
-  // 顶点 + 邻点（横向 c−1、纵向 i−1）算局部坡度（与构造 Pass-2 逐位同口径）
   const v = landscapeVertex(i * step, COLUMNS[ci], _rkA);
-  let slope = 0;
-  if (ci > 0) {
-    const vn = landscapeVertex(i * step, COLUMNS[ci - 1], _rkB);
-    const dx = v.x - vn.x;
-    const dz = v.z - vn.z;
-    const dh = Math.hypot(dx, dz);
-    slope = Math.max(slope, Math.abs(v.y - vn.y) / Math.max(0.5, dh));
-  }
-  if (i > 0) {
-    const vp = landscapeVertex((i - 1) * step, COLUMNS[ci], _rkB);
-    const dx = v.x - vp.x;
-    const dz = v.z - vp.z;
-    const dh = Math.hypot(dx, dz);
-    slope = Math.max(slope, Math.abs(v.y - vp.y) / Math.max(0.5, dh));
-  }
-  const rockPatch = 0.55 + 0.45 * Math.sin(v.x * 0.083 + 2.2) * Math.sin(v.z * 0.077 + 5.5);
-  return sstep(0.1, 0.22, slope) * sstep(60, 140, ax) * rockPatch * 0.8;
+  // 邻点用独立临时向量（vn/vp 不得共用 _rkB，rockMixFromNeighbors 需同时读两者）
+  let vn: THREE.Vector3 | null = null;
+  if (ci > 0) vn = landscapeVertex(i * step, COLUMNS[ci - 1], _rkB);
+  let vp: THREE.Vector3 | null = null;
+  if (i > 0) vp = landscapeVertex((i - 1) * step, COLUMNS[ci], _rkC);
+  return rockMixFromNeighbors(
+    ax,
+    v.x,
+    v.y,
+    v.z,
+    vn ? vn.x : null,
+    vn ? vn.y : null,
+    vn ? vn.z : null,
+    vp ? vp.x : null,
+    vp ? vp.y : null,
+    vp ? vp.z : null
+  );
 }
 
 /**
@@ -226,6 +266,8 @@ export function landscapeRockMix(s: number, col: number): number {
  *   · pos/uv/col：Float32Array（rings·cols 顶点）
  *   · index：number[]（l0,l1,r0,r0,l1,r1 绕序 + 翻折翻转后绕序）
  *   · flipped：翻折翻转三角数（V86 实测南环 2574、北环 5625，阈值 <0 后更多）
+ *   · rockMix：逐顶点陡坡露岩混合（V88 P1-2 · 构造 Pass-2 单源，供测试断言
+ *     「构造 rockMix == landscapeRockMix(i*step, COLUMNS[c])」；构造器不消费，零行为变化）
  * ⚠ V87 从 Landscape 构造器抽出：构造器直接消费本函数建 BufferGeometry（零行为差异）；
  *   测试 import 本函数替代「自复刻网格 + 自应用翻折翻转」（V86 自证假阳性根因 —— 测试
  *   自己复刻 index/翻折，删掉 Landscape.ts 修复仍全绿 ⇒ 本测试锁真源）。
@@ -238,6 +280,7 @@ export function buildLandscapeGeometryData(): {
   col: Float32Array;
   index: number[];
   flipped: number;
+  rockMix: Float64Array;
 } {
   const track = getTrack();
   const spacing = 8;
@@ -248,6 +291,10 @@ export function buildLandscapeGeometryData(): {
   const pos = new Float32Array(rings * cols * 3);
   const uv = new Float32Array(rings * cols * 2);
   const col = new Float32Array(rings * cols * 3);
+  // V88 P1-2 · 逐顶点 rockMix 记录（构造 Pass-2 单源，供「构造 == landscapeRockMix」断言；
+  //   构造器不消费 —— 仅测试读，零行为变化）。⚠ float64：rockMix 是 float64 纯函数结果，
+  //   用 Float32Array 会截断到 float32（~3e-8 残差）致断言非逐位一致 ⇒ 用 Float64Array。
+  const rockMixArr = new Float64Array(rings * cols);
   const index: number[] = [];
   const tmp = new THREE.Vector3();
   const vc = new THREE.Color();
@@ -256,6 +303,12 @@ export function buildLandscapeGeometryData(): {
   // 世界坐标缓存（第二遍算坡度用，避免重复 terrainPoint）
   const wx = new Float32Array(rings * cols);
   const wz = new Float32Array(rings * cols);
+  // V88 P1-2 · float64 顶点缓存（rockMix 同源锁）：pos/wx/wz 是 Float32Array（float32 截断），
+  //   rockMix 若用它们算坡度会与导出 landscapeRockMix（float64 重算 landscapeVertex）差 ~7e-5，
+  //   非逐位一致；float64 缓存 fx/fy/fz 与 landscapeVertex 重算**逐位相同** ⇒ 零行为变化。
+  const fx = new Float64Array(rings * cols);
+  const fy = new Float64Array(rings * cols);
+  const fz = new Float64Array(rings * cols);
   // Pass 1：位置 + UV（spec A1：UV 世界尺度 40m，大块色斑更连贯）
   for (let i = 0; i < rings; i++) {
     const s = i * step;
@@ -269,6 +322,9 @@ export function buildLandscapeGeometryData(): {
       pos[o + 2] = tmp.z;
       wx[idx] = tmp.x;
       wz[idx] = tmp.z;
+      fx[idx] = tmp.x;
+      fy[idx] = tmp.y;
+      fz[idx] = tmp.z;
       const t = idx * 2;
       uv[t] = tmp.x / 40;
       uv[t + 1] = tmp.z / 40;
@@ -286,7 +342,42 @@ export function buildLandscapeGeometryData(): {
       //   · 坡度（>10% 坡开始露岩，~22% 全露）；
       //   · × sstep(60,140,|x|) 门控：|x|≤60 完全无岩（E_grid 陡坡带保持绿坡），仅真远坡渐入；
       //   · × rockPatch（~75m 斑块噪声）把整面岩板打散成「露头」。
-      const rockMix = landscapeRockMix(i * step, COLUMNS[c]);
+      // V88 P1-2 · O(3N) 加固：Pass-2 不再每顶点调 landscapeRockMix（其内部再算 3 次
+      //   landscapeVertex → 南环 15,504 / 北环 39,060 顶点合计 46,512/117,180 次额外调用），
+      //   改读 Pass-1 缓存邻点坐标（wx/wz + pos y），经 rockMixFromNeighbors 同口径计算；
+      //   导出 landscapeRockMix 保留作测试单源、内部委托同一纯函数 ⇒ 顶点色**逐位一致**
+      //   （零行为变化）。rockMixArr 逐顶点记录供「构造 == landscapeRockMix 单源」断言。
+      let vnx: number | null = null;
+      let vny: number | null = null;
+      let vnz: number | null = null;
+      if (c > 0) {
+        const nIdx = idx - 1;
+        vnx = fx[nIdx];
+        vny = fy[nIdx];
+        vnz = fz[nIdx];
+      }
+      let vpx: number | null = null;
+      let vpy: number | null = null;
+      let vpz: number | null = null;
+      if (i > 0) {
+        const pIdx = idx - cols;
+        vpx = fx[pIdx];
+        vpy = fy[pIdx];
+        vpz = fz[pIdx];
+      }
+      const rockMix = rockMixFromNeighbors(
+        ax,
+        fx[idx],
+        fy[idx],
+        fz[idx],
+        vnx,
+        vny,
+        vnz,
+        vpx,
+        vpy,
+        vpz
+      );
+      rockMixArr[idx] = rockMix;
       if (rockMix > 0) vc.lerp(ROCK_NORM, rockMix);
       // 近路鲜草：路肩外 8..24m 草色更鲜更密（只调色），24→60m 渐隐回常态。
       const freshMix = sstep(9, 13, ax) * (1 - sstep(24, 40, ax));
@@ -339,7 +430,7 @@ export function buildLandscapeGeometryData(): {
       flipped++;
     }
   }
-  return { pos, uv, col, index, flipped };
+  return { pos, uv, col, index, flipped, rockMix: rockMixArr };
 }
 
 /** 草地/泥土混合贴图（1024²，偏灰绿；spec A1：升 1024、加大块低频色斑、UV 世界尺度 40m） */

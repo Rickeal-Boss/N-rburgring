@@ -59,7 +59,7 @@ import {
   SUED_MOUNTAIN as SECTIONS
 } from '../src/track/surface';
 import { getTrack, setTrackMode } from '../src/track/nordschleife';
-import { COLUMNS, landscapeMeshY, landscapeRockMix } from '../src/render/Landscape';
+import { COLUMNS, landscapeMeshY, landscapeRockMix, buildLandscapeGeometryData } from '../src/render/Landscape';
 import { generateSlopeForest } from '../src/render/Scenery';
 
 /** 南环山体段单一真源（V86 P1-D）：从 surface 导入 `SUED_MOUNTAIN as SECTIONS`（V85 9 段
@@ -309,22 +309,29 @@ describe('南环山体（V74 回归 · V79 远带衰减 + 函数-网格同源 ·
     expect(sampleS[sampleS.length - 1]).toBeLessThan(track.length - 8);
   });
 
-  it('V87 P1-2 · E_grid 陡坡露岩 rockMix：lat60~120 带低（<0.2）、真远坡（140~300）可露岩（>0.1）、|x|≤24 无岩', () => {
+  it('V88 P0-1 · E_grid 陡坡露岩 rockMix 门控分叉锁：ax=60 严格 0（旧 0.163→新 0）、真远坡可露岩、|x|≤24 无岩', () => {
     // V86 现状（P1-2 修复前）：rockMix = sstep(0.1,0.22,slope)·sstep(24,60,ax)·rockPatch·0.8。
     // E_grid 把 lat24→60 横向坡度推到 11.89/20.75/13.80/26.15%（sstep(0.1,0.22) 满值）、
     // sstep(24,60) 在 ax=60 满值 ⇒ lat60-120 整带顶点色被拉向 ROCK_NORM 灰岩壁（低空靠
     // 树冠/雾掩盖，减树/改光照会翻「灰岩墙贴脸」）。V87 改 sstep(60,140,ax)：岩壁只在
     // |x|>60 的真正远坡渐入，lat24-60 的 E_grid 陡坡带保持绿坡。⚠ 只改颜色不动高程。
-    // 用 `landscapeRockMix(s,col)` 纯函数（构造 Pass-2 单源，不读渲染网格）。
+    // ⚠ V88 P0-1 · **门控分叉锁**：V87 的 `<0.2` 断言阈值恰好高于 V86 在 lat=60 单列
+    //   0.16293 —— 回退 sstep(24,60) 时 ax=60 满值 0.16293 仍 <0.2，测试 20/20 全绿
+    //   （抓不住门控回退）。ax=60 是 sstep(24,60)→sstep(60,140) 的**唯一分叉列**：
+    //   旧口径 0.16293、新口径严格 0 ⇒ 改**严格 0** 硬断言。用 `landscapeRockMix(s,col)`
+    //   纯函数（构造 Pass-2 单源，不读渲染网格）。
     setTrackMode('suedschleife');
-    const eGridBand = [60, 120].map((lat) => landscapeRockMix(3000, lat));
-    console.log(
-      `[south] V87 rockMix E_grid band @s=3000：lat60=${eGridBand[0].toFixed(4)} lat120=${eGridBand[1].toFixed(4)}（须 <0.2）`
-    );
-    for (const v of eGridBand) expect(v).toBeLessThan(0.2);
-    // 真远坡（lat 140~300 高坡度处）：amp20 段（[3000,800,20]）窗口扫描，rockMix 可 >0.1
-    // （出现露头）。⚠ s=3000 单点实测仅 0.0202（低斑相位），宽扫 s∈[2600,3400] 实测
-    // max=0.6907 @ s=2890 lat=180 —— 岩壁门控 sstep(60,140) 开放后远坡确可露岩。
+    for (const s of [1200, 3000, 5700]) {
+      const v60 = landscapeRockMix(s, 60);
+      console.log(`[south] V88 rockMix ax=60 @s=${s} = ${v60.toFixed(4)}（新口径严格 0；旧口径 sstep(24,60) 0.16293）`);
+      expect(v60).toBe(0);
+    }
+    // 真远坡（lat 140~300 高坡度处）仍可露岩：s=2890 lat=180 单点 0.6907 露头
+    // （sstep(60,140) 开放后远坡确可露岩；保 0.6907 露头不被误杀）。
+    const farRock = landscapeRockMix(2890, 180);
+    console.log(`[south] V88 rockMix far（s=2890 lat=180）= ${farRock.toFixed(4)}（须 >0.5，保 0.6907 露头）`);
+    expect(farRock).toBeGreaterThan(0.5);
+    // 远坡宽扫保覆盖：amp20 段（[3000,800,20]）窗口扫描，rockMix 可 >0.1（出现露头）。
     let maxFar = 0;
     let maxFarLat = 0;
     let maxFarS = 0;
@@ -338,13 +345,42 @@ describe('南环山体（V74 回归 · V79 远带衰减 + 函数-网格同源 ·
         }
       }
     }
-    console.log(`[south] V87 rockMix far zone（amp20 段窗口）max=${maxFar.toFixed(4)} @s=${maxFarS} lat=${maxFarLat}（须 >0.1）`);
+    console.log(`[south] V88 rockMix far zone（amp20 段窗口）max=${maxFar.toFixed(4)} @s=${maxFarS} lat=${maxFarLat}（须 >0.1）`);
     expect(maxFar).toBeGreaterThan(0.1);
-    // |x|≤24 无岩（路肩/路面零影响；sstep(60,140) 在 ax≤24 恒 0）
-    for (const lat of [-24, -8, 0, 8, 24]) expect(landscapeRockMix(3000, lat)).toBe(0);
+    // |x|≤24 无岩（路肩/路面零影响；sstep(60,140) 在 ax≤24 恒 0）；ax=60 亦严格 0（门控分叉锁）
+    for (const lat of [-24, -8, 0, 8, 24, 60]) expect(landscapeRockMix(3000, lat)).toBe(0);
   });
 
-  it('V86 林带密度：generateSlopeForest(suedschleife) 分段 768/792 = 1560（渲染与测试共用纯函数）', () => {
+  it('V88 P1-2 · rockMix 单源锁：构造逐顶点 rockMix == landscapeRockMix(i*step, COLUMNS[c])', () => {
+    // V88 P1-2 · O(3N) 加固：Pass-2 改读 Pass-1 缓存邻点坐标（不再每顶点调 landscapeRockMix
+    //   → 其内部再算 3 次 landscapeVertex）。锁单源：构造器产出的逐顶点 rockMix（buildLandscape
+    //   GeometryData 返回的 rockMix 数组，构造 Pass-2 用缓存路径算出）必须与导出
+    //   landscapeRockMix(i*step, COLUMNS[c])（真实顶点路径）**逐位一致** —— 证明缓存路径
+    //   与真实顶点路径零行为差异（顶点色逐位一致）。
+    setTrackMode('suedschleife');
+    const { rockMix } = buildLandscapeGeometryData();
+    const track = getTrack();
+    const spacing = 8;
+    const n = Math.max(8, Math.round(track.length / spacing));
+    const step = track.length / n;
+    let maxDiff = 0;
+    let at = '';
+    for (let i = 0; i <= n; i++) {
+      for (let c = 0; c < COLUMNS.length; c++) {
+        const v = rockMix[i * COLUMNS.length + c];
+        const e = landscapeRockMix(i * step, COLUMNS[c]);
+        const d = Math.abs(v - e);
+        if (d > maxDiff) {
+          maxDiff = d;
+          at = `i=${i} col=${COLUMNS[c]}`;
+        }
+      }
+    }
+    console.log(`[south] V88 rockMix 单源 maxDiff = ${maxDiff.toExponential(2)} @ ${at}（须 <1e-12）`);
+    expect(maxDiff).toBeLessThan(1e-12);
+  });
+
+  it('V88 林带密度：generateSlopeForest(suedschleife) 分段 752/792 = 1544（渲染与测试共用纯函数）', () => {
     // V84 · 抽成纯函数 `generateSlopeForest`（Scenery 与测试共用，删测试两份 LCG 复刻）。
     // 两段：坡面带 0x5eedf00d lat60-300 step16+40%伴生（gate mountainRise(s,lat)>10，V86 9→10）；
     //      近路带 0xa11ce5 lat30-60 step30（gate mountainRise(s,220)>7，窗生效判据）。
@@ -356,24 +392,24 @@ describe('南环山体（V74 回归 · V79 远带衰减 + 函数-网格同源 ·
     //   （gate 9 会放行 ~943 超预算；10 收紧到可见山坡）；**近路 gate 7 不变但近路树 614→792** ——
     //   E_grid 把峰@220 从 0.741·amp 提到 1.0·amp，rise@220>7 的 s 窗**变宽**（+178 棵），
     //   系剖面改动的自然副作用（非近路 gate 改动；若需收紧可调近路 gate，见改动清单遗留项）。
-    //   总 1560×26tri≈40.6k tri（单棵 trunk12+canopy14=26，cone openEnded 无底盖），
-    //   场景 671k 的 ~6% 红线内；DC 无新增（并入既有 IM）。
-    //   V87 P2-3 · tri 口径统一：场景 tri 基准 = scene.traverse 逐 mesh（含 InstancedMesh×count）
-    //   = **442,290**；林带 40,560（=1560×26）= **9.2%**。⚠ 与提交口径 671k / ~2.5% / ~6% 的
-    //   差异：671k 为含多采样/阴影/后处理复算的**整帧口径**（transmission pass 整场景重绘等），
-    //   442,290 为场景图逐 mesh 一次性基准；林带 40,560 两口径均不变，占比随分母不同
-    //   （9.2% vs ~6%）—— 勿混用两分母。
+    // V88（P1-3 山体贴墙缓冲区 · lat60 0.40→0.26）：坡面带 gate>10 在 lat 60~120 缓坡
+    //   少放行 16 棵 ⇒ 768→752（近路带 792 不变，总 1560→1544）—— 系剖面改动的自然副作用，
+    //   非坡面/近路 gate 阈值改动（若需回 768 可调坡面 gate，见改动清单遗留项）。
+    //   V88 P1-1 · tri 口径统一：历史整帧口径 671k（含 transmission pass 重绘）≈6%；场景图
+    //   逐 mesh 一次性基准 442,290 ≈9.2%。两分母勿混用；林带 40,144（=1544×26）tri 两口径
+    //   均不变（占比随分母不同 9.1% vs ~6%）—— 勿混用两分母。
     setTrackMode('suedschleife');
     const trees = generateSlopeForest('suedschleife');
     const slope = trees.filter((t) => t.band === 'slope').length;
     const near = trees.filter((t) => t.band === 'near').length;
     console.log(
-      `[south] slope forest = ${slope}（V85 370，V85.1 → 289，V86 gate>10 → 768）/ near-road = ${near}（V85 606，V85.1 → 614，V86 E_grid → 792）/ total = ${trees.length}`
+      `[south] slope forest = ${slope}（V86 gate>10 → 768，V88 lat60 0.26 → 752）/ near-road = ${near}（V86 E_grid → 792）/ total = ${trees.length}`
     );
-    expect(slope).toBe(768);
+    expect(slope).toBe(752);
     expect(near).toBe(792);
-    expect(trees.length).toBe(1560);
-    // V84 近路树 own-lat mountainRise>0（起坡 lat 60→24：山脚 30~60 贴坡面长，不再全在平地）
+    expect(trees.length).toBe(1544);
+    // V84 近路树 own-lat mountainRise>0（起坡 lat 60→24：山脚 30~60 贴坡面长，不再全在平地；
+    //   V88 lat60 0.26 仍 >0 ⇒ 全近路树 own-lat rise>0）
     let risePos = 0;
     for (const t of trees) if (t.band === 'near' && mountainRise(t.s, t.lat) > 0) risePos++;
     expect(risePos).toBe(near);
@@ -402,8 +438,10 @@ describe('V85 南环全程山体化（lat60 起山体紧贴路旁，峰列 lat22
     const pct120 = (cover[120] / total) * 100;
     const pct30 = (cover[30] / total) * 100;
     // V86 E_grid 实测：lat60 97.7% / lat120 95.2% / lat220 95.2%（V85 峰列 88.1%，原 3 段仅 42.9%）
+    // V88（P1-3 贴墙缓冲区 · lat60 0.40→0.26）：lat60 97.7%→91.3%（仍 ≥90）、lat120/220 95.2% 不变
+    //   （峰位锚/90%+ 覆盖保持）；lat30 14.5%→~1%（记录用 —— lat24-60 缓冲带把起坡推到 lat60）。
     console.log(
-      `[south] V86 覆盖(净高>0.5)：lat30 ${pct30.toFixed(1)}%（记录用，真机 14.5%）/ lat60 ${pct60.toFixed(1)}%（须 ≥90）/ lat120 ${pct120.toFixed(1)}%（须 ≥90）/ lat220 ${pct220.toFixed(1)}%（须 ≥85）`
+      `[south] V88 覆盖(净高>0.5)：lat30 ${pct30.toFixed(1)}%（记录用，V86 14.5% → V88 ~1%，贴墙缓冲带）/ lat60 ${pct60.toFixed(1)}%（须 ≥90，V86 97.7%）/ lat120 ${pct120.toFixed(1)}%（须 ≥90）/ lat220 ${pct220.toFixed(1)}%（须 ≥85）`
     );
     expect(pct60).toBeGreaterThanOrEqual(90);
     expect(pct120).toBeGreaterThanOrEqual(90);

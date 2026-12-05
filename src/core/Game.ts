@@ -54,6 +54,8 @@ import { Postfx } from '../render/Postfx';
 import { createRenderer } from '../render/Renderer';
 import { createV800CarAdapter, type CarLike } from '../model/V800Adapter';
 import { createGlbCarAdapter } from '../model/GlbCarAdapter';
+// V88 P0-3：中止在途外部壳加载（切换模型时两套资产并发是「切模闪黑块」根因之一）
+import { cancelExternalShellLoad } from '../model/external/ExternalShell';
 import { ContactShadow } from '../render/scene/ContactShadow';
 import { Environment } from '../render/scene/Environment';
 import { Lighting } from '../render/scene/Lighting';
@@ -210,6 +212,15 @@ export class Game {
   }
   private readonly startedAt = performance.now();
   private loadGateDone = false;
+  /**
+   * V88 P0-3 · 模型切换进行中标志（幂等闸门）。toggleCarModel 在切模完成前连续触发会
+   * 反复 dispose/重建适配器（每 1.6s 一次 GLB 加载），真机「一辆车几十秒换 4 次外观」
+   * 正是连点+异步竞态。切模期间再次触发 → toast「模型切换中」+ return（幂等）。
+   * 完成清窗：切 GLB 取 1.6s 均值 + 2×余量 ≈ 2.8s 时间窗；程序化重建更快（同步）。
+   * ⚠ 时间窗非精确「加载完成」事件（CarLike 无 onReady 契约），仅防连点；GLB 失败
+   * 保留占位（车始终可见可辨识），窗尽后允许再次切换（无卡死）。
+   */
+  private modelSwitchInProgress = false;
   private onReadyCallback: (() => void) | null = null;
   /** QA 仅 DEV：下一帧 postfx.render 之后回吐 canvas dataURL（截图探针用，零常驻开销） */
   private captureCb: ((url: string) => void) | null = null;
@@ -264,6 +275,13 @@ export class Game {
     // ⚠ 同 track 修正逻辑：drive 必须在此（setTrackMode 之后）构造，否则 resetToStart
     //   把车放到默认北环起点；`#track=suedschleife` 时菜单背景车会错位。
     this.drive = new Drive(getDriveModel(this.carId));
+    // V88 · dev-phys 协作：贴墙判定车宽（CAR_HALF_WIDTH_MAX=1.20 保守上限，涵盖 V800
+    // 宽 2.006/2=1.003 与更窄 R7）。未落地时 no-op（类型守卫可选调用）；落地后按车宽钳位。
+    // V88 · dev-phys 协作（Drive.ts:637 setHalfWidth）：贴墙判定车宽。
+    // 1.20 = CAR_HALF_WIDTH_MAX 约定值（V800 高精壳半宽 1.1932 + 0.0068 余量；保守上限
+    // 涵盖程序化壳 1.006）。⚠ 不 import guardrail（dev-phys P0-1 正实时重构该域，
+    // 避免并发依赖其导出稳定性）；Drive 缺省/装配后按当前车半宽覆盖。
+    this.drive.setHalfWidth(1.20);
     // Hud 是字段初始化器（早于本构造体、按默认北环建图）⇒ 按实际模式重算小地图/标签
     this.hud.setTrack(this.mode);
     this.renderer = createRenderer(container, quality);
@@ -300,8 +318,10 @@ export class Game {
     this.rig.setInteriorViews(interiorViews);
     this.rig.setViewScale(this.profile.cameraScale ?? 1);
 
-    // 驾驶回调：撞击（震屏/FOV punch/音效/火花）与车身姿态（簧下轮跳）
+    // 驾驶回调：撞击（震屏/FOV punch/音效/火花）+ 刮擦（V88.1 轻震）+ 车身姿态（簧下轮跳）
     this.drive.onImpact = (strength, x, y, z) => this.onImpact(strength, x, y, z);
+    // V88.1 · dev-phys 刮擦回调（Drive.ts:671，av≤1.2 低速贴墙刮擦触发，s=scrapeFeedback 0..1）
+    this.drive.onScrape = (s) => this.onScrape(s);
     this.drive.onBodyPose = (roll, pitch) => this.car.applyWheelSuspension?.(roll, pitch);
 
     this.menu = new Menu(
@@ -418,7 +438,11 @@ export class Game {
     this.ensureModeForSwitch();
     // ④ 换 drive 模型（new Drive 构造已 resetToStart 到当前赛道起点）
     this.drive = new Drive(getDriveModel(carId));
+    // V88 · dev-phys 协作：换车（selectCar）重建 Drive，同样注入贴墙车宽（语义同构造）。
+    this.drive.setHalfWidth(1.20); // CAR_HALF_WIDTH_MAX 约定值（见构造处注释）
     this.drive.onImpact = (strength, x, y, z) => this.onImpact(strength, x, y, z);
+    // V88.1 · 换车重建 Drive 同样重绑刮擦回调（语义同构造）
+    this.drive.onScrape = (s) => this.onScrape(s);
     this.drive.onBodyPose = (roll, pitch) => this.car.applyWheelSuspension?.(roll, pitch);
     // ⑤ 更新 profile / 机位 / 内饰视角 / 可见性入口
     this.profile = getVehicleProfile(carId);
@@ -694,12 +718,24 @@ export class Game {
    *  ⑤ HUD toast 说明切换后的动画能力。
    */
   private toggleCarModel(): void {
+    // V88 P0-3 · 幂等闸门：切模进行中（GLB 加载 ~1.6s 时间窗）连续触发 → 反复
+    // dispose/重建适配器 = 「一辆车几十秒换 4 次外观」真机病根。切模完成前幂等 return。
+    if (this.modelSwitchInProgress) {
+      this.hud.showToast('模型切换中，请稍候…', false, 1200);
+      return;
+    }
     const forcedGlb = this.carHash === 'v800w';
     if (!canToggleCarModel(this.carId, forcedGlb)) {
       const msg = modelToggleToast(this.carId, forcedGlb);
       if (msg) this.hud.showToast(msg, false, 1600);
       return;
     }
+    // V88 P0-3 · 中止在途外部壳（ExternalShell.ts:48 re-export）：切换前取消当前车
+    // 未完成的壳加载（AbortController 全链路 abort），避免「旧壳加载中 + 新资产并发」
+    // 双套资产抢占（切模闪黑块根因之一）。取消后 loadExternalShell 走 null 回退（返回
+    // null ⇒ 适配器保持程序化外观），无泄漏、无新资产并发。
+    cancelExternalShellLoad('user');
+    this.modelSwitchInProgress = true;
     const next = toggleModelTarget(this.useGlb);
     // ① dispose 旧车（含 GLB 异步加载中：dispose 置 disposed 标志，加载回调早退零泄漏）
     this.car.dispose();
@@ -740,6 +776,13 @@ export class Game {
       false,
       2400
     );
+    // V88 P0-3 · 切模完成清窗（幂等闸门复位）：GLB 加载 ~1.6s 均值 + 2×余量 ≈ 2.8s
+    // （程序化同步重建更快，同窗覆盖）。窗尽后允许再次切换——GLB 失败保留占位
+    // （车始终可见可辨识，物理零影响），无卡死。⚠ 非精确「加载完成」事件（CarLike
+    // 无 onReady 契约），仅防连点，故用保守时间窗而非事件回调。
+    window.setTimeout(() => {
+      this.modelSwitchInProgress = false;
+    }, 2800);
   }
 
   /* ══ 物理 / 渲染 ═══════════════════════════════════════════════════════ */
@@ -807,7 +850,13 @@ export class Game {
     // ---- 车体视觉 ----
     this.car.body.rotation.x = st.pitch;
     this.car.body.rotation.z = st.roll;
-    this.car.spinWheels((driving ? st.speed : 0) * dt, dt);
+    // V88.1 · dev-phys 协作接口（Drive.ts:650 railContactTime / :662 scrapeFeedback）：
+    // dev-phys 已把「railContactTime>0.35 ⇒ speed=0 硬钳」改为「沿墙刮擦封顶 scrapeVMax=2.5
+    // + exp(−scrapeDragK·dt) 渐进摩擦」（Drive.ts:1199/1210，只钳速不断动力）。
+    // ⇒ Game 侧**不再硬钳轮速 0**：物理步进已把 st.speed 封顶到 2.5 m/s（≈9km/h），
+    // 刮擦时轮子应**慢转**（近停而非空转/硬停），直接读封顶后 st.speed 即可。
+    const wheelSpeed = st.speed;
+    this.car.spinWheels((driving ? wheelSpeed : 0) * dt, dt);
     this.car.setSteer(st.steer);
     this.car.setBrakeLights(braking || (driving && this.input.handbrake) ? 8 : 1.6);
     this.car.updateCluster(speedKmh, 0, Math.abs(st.accel) / 9.81, reverse ? 'R' : 'D');
@@ -930,6 +979,19 @@ export class Game {
     const spark = impactSparkParams('wall', strength);
     if (spark) this.fx.burstSparks(new THREE.Vector3(x, y, z), spark);
     this.hud.showToast('撞到护栏！', true, 1200);
+  }
+
+  /**
+   * V88.1 · dev-phys 刮擦回调（Drive.ts:671 onScrape；av≤1.2 低速贴墙刮擦触发，
+   * `s = scrapeFeedback` 0..1）。轻震**复用现有 rig.addShake 通道**（撞击 0.25×，
+   * 刮擦更轻 0.08×，持续贴墙 addShake 取大+衰减平衡在 0.08·s 附近、不累积）。
+   * ⚠ 禁 Edge 无法目检震屏：最小可验证 = 信号触发（onScrape 收到 s）+ 轻震通道复用，
+   * **不新开复杂震屏通道 / 不新增 UI**（team-lead 约束）。刮擦不触发撞击演出
+   * （onImpact 保留），无火花/音效/慢动作——只轻震，区分「蹭」与「撞」。
+   */
+  private onScrape(s: number): void {
+    if (this.phase !== 'running') return;
+    this.rig.addShake(0.08 * s);
   }
 
   /* ══ 加载 / 预热 / 生命周期 ════════════════════════════════════════════ */

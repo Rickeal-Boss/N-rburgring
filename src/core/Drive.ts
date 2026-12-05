@@ -17,7 +17,7 @@
  */
 import { BRAKE, DRIVE as DRIVE_POWER, GRAVITY, MS_TO_KMH, SHOULDER, TIRE, VEHICLE } from '../config/physics';
 import { getTrack } from '../track/nordschleife';
-import { gravelOuter, railLimitAt } from '../track/guardrail';
+import { CAR_HALF_WIDTH_MAX, gravelOuter, guardrailLateral, RAIL_BEAM, railLimitAt } from '../track/guardrail';
 import { surfaceHeight, gripAt } from '../track/surface';
 import { nextCornerAt } from '../track/cornerData';
 import { clamp, damp } from '../util/math';
@@ -203,6 +203,23 @@ export const DRIVE_MODEL = {
   railBounceMax: 3.5,
   /** 碰撞事件冷却 s（防 120Hz 每步触发） */
   impactCooldown: 0.35,
+  /**
+   * V88.1 栏杆体验细化 · 护栏梁内缘偏移（m）：护栏梁内缘 = guardrailLateral − railBeam。
+   * 真源 = guardrail 的 RAIL_BEAM（0.10，Track.ts 梁体 / railLimitAt 内缘收敛共用），
+   * 外审调优改 guardrail RAIL_BEAM 单值即可（此处引用保持一致）。
+   */
+  railBeam: RAIL_BEAM,
+  /** V88.1 沿墙刮擦速度封顶（m/s = 9 km/h）：贴墙刮擦时油门不能超（修 P0-2 沿墙加速 bug） */
+  scrapeVMax: 2.5,
+  /** V88.1 刮擦渐进摩擦（1/s）：贴墙刮擦 st.speed ×= exp(−scrapeDragK·dt)（速度平滑衰减，不硬停） */
+  scrapeDragK: 1.5,
+  /** V88.1 空气墙软区宽度（m）：护栏内缘前 softZone 区间渐进横向阻力 + 纵向微减速（防砸硬墙） */
+  softZone: 0.3,
+  /** V88.1 空气墙软区横向推回系数（m/s·满深度）：向路内渐进推回速度（速度加权：低速可贴 railInner） */
+  softWallK: 0.8,
+  /** V88.1 重撞阈值（m/s 法向撞击速度）：av>此值 = 重撞（强 latBounce + 强晃动 + onImpact 强）；
+   *  1.2<av≤此值 = 中撞（现 railKeep 0.9 + 二阶晃动）；av≤1.2 = 刮擦（onScrape，不触发撞击演出）。 */
+  impactStrong: 6,
   /** 起步位置（起终线前 40m） */
   startOffsetM: 40,
   /** 飞坡落地冲击（AC 式）：腾空落地后侧向抓地瞬降的时长 s / 系数（落地后须稳住重心） */
@@ -619,6 +636,39 @@ export class Drive {
   /** V73 物理撞击反弹：撞护栏沿右向（背离墙）注入的横向速度 m/s（指数衰减，向路内弹回） */
   private latBounce = 0;
   private impactCooldown = 0;
+  /**
+   * V88 P0-1 车宽单源：碰撞车体半宽 m。
+   * 缺省 CAR_HALF_WIDTH_MAX=1.20（高精壳 1.1932 + 余量）；Game 装配后按当前车半宽
+   * `setHalfWidth()` 覆盖（程序化壳 1.006 ⇒ railLimit 10.094、高精壳 1.1932 ⇒ 9.907）。
+   * 护栏碰撞用真实外缘（|lateral|+halfWidthM）判定/推回 —— 修复 V87 高精壳
+   * 「车宽错配 1.006 vs 1.1932」致车穿 0.518m 双梁横杆。
+   */
+  halfWidthM: number = CAR_HALF_WIDTH_MAX;
+  /** V88 P0-2 贴墙钳停：护栏持续接触累计 s（getter 只读，Game 读：>0.35 ⇒ 停轮） */
+  private _railContactTime = 0;
+  /** 护栏持续接触累计 s（只读；Game 用 railContactTime>0.35 ⇒ wheelSpeed=0 停轮） */
+  get railContactTime(): number {
+    return this._railContactTime;
+  }
+  /** V88 P0-1：按当前车半宽设置护栏碰撞外缘（Game 装配后调用；非正/非有限值忽略） */
+  setHalfWidth(w: number): void {
+    if (Number.isFinite(w) && w > 0) this.halfWidthM = w;
+  }
+  /**
+   * V88.1 刮擦反馈强度 0..1（只读；Game 读驱动贴墙振动/刮擦音效）。
+   * 软区=弱（×0.3）、硬钳刮擦=av/scrapeVMax 钳 0..1（贴墙越猛反馈越强）。
+   */
+  private _scrapeFeedback = 0;
+  get scrapeFeedback(): number {
+    return this._scrapeFeedback;
+  }
+  /** V88.1 最近一次撞击强度（只读，0..1；Game 读分级反馈：av>impactStrong 重撞/1.2<av 中撞） */
+  private _lastImpactStrength = 0;
+  get lastImpactStrength(): number {
+    return this._lastImpactStrength;
+  }
+  /** V88.1 刮擦回调（Game 接线：贴墙振动/音效；强度 0..1）。软区/低速刮擦触发。 */
+  onScrape: ((strength: number) => void) | null = null;
   /** A · GT3 胎温状态 °C（私有；placeAt 复位为 TIRE.tempAmbientC） */
   private tyreTempC: number = TIRE.tempAmbientC;
   /**
@@ -703,6 +753,9 @@ export class Drive {
     this.surfaceInit = false;
     this.vibDist = 0; // 传送重置振动相位（连续性对感知无碍，测试可复现）
     this.latBounce = 0; // V73 撞墙反弹复位
+    this._railContactTime = 0; // V88 P0-2 贴墙钳停复位（传送/R 复位后不残留停轮）
+    this._scrapeFeedback = 0; // V88.1 刮擦反馈复位
+    this._lastImpactStrength = 0; // V88.1 撞击强度复位
     this.tyreTempC = TIRE.tempAmbientC; // A · 胎温复位（冷胎 = 环境温）
     this.absPhase = 0; // D · ABS 相位复位
     this.landPitchKick = 0; // C · 落地悬挂余韵复位
@@ -1088,12 +1141,26 @@ export class Drive {
       this.lastSurfaceY = surfaceY;
     }
 
-    /* ── 8. 护栏碰撞（|lateral| > railLimit(s)）：推回 + 切向保速 + 撞击回调 ──── */
-    // 现代径流弯护栏外移（14.5）⇒ railLimit(s) 升到 12.0（车外缘 13.0、离护栏 1.5m）；
-    // 急弯保持 10.1（车外缘 11.1、离护栏 0.1m）。穿模红线 = railLimit(s)+车半宽 1.006。
+    /* ── 8. 护栏碰撞（空气墙软区 + 实体硬钳 + 分级撞击 + 柔化刮擦）────────── */
+    // V88.1 栏杆体验细化（用户「空气墙、实体边界细化、分级撞击反馈、柔化低速蹭栏杆」）：
+    //   · 空气墙软区：车外缘 ∈ [railInner−softZone, railInner] 渐进横向阻力（向路内推，
+    //     速度加权：高速先软减速防砸硬墙、低速可贴到 railInner）+ 纵向微减速。
+    //   · 实体硬钳：车外缘 > railInner（= guardrailLateral − railBeam）⇒ 推回 railLimit
+    //     （= min(现代弯设计上限, 护栏内缘−半宽)，P0-1 穿透≤0 保持）。
+    //   · 分级撞击反馈（按法向撞击速度 av）：av>impactStrong 重撞（强 latBounce ×1.5 +
+    //     强二阶晃动 ×1.5 + onImpact 强）；1.2<av≤impactStrong 中撞（现 railKeep 0.9 +
+    //     二阶晃动，保持）；av≤1.2 刮擦（onScrape，不触发撞击演出）。
+    //   · 柔化低速蹭栏杆：刮擦分支 scrapeVMax 封顶 + exp(−scrapeDragK·dt) 渐进摩擦
+    //     （替换 railContactTime>0.35 ⇒ speed=0 硬钳；高速单次撞击 railKeep 0.9 保速不封顶，
+    //     不破坏护栏 0 帧 / 100-0 / K-1）。
     this.impactCooldown = Math.max(0, this.impactCooldown - dt);
-    const railLimit = railLimitAt(s, D.railLimit);
-    if (Math.abs(lateral) > railLimit) {
+    const railLimit = railLimitAt(s, D.railLimit, this.halfWidthM);
+    const railInner = guardrailLateral(s) - D.railBeam; // 护栏梁内缘（guardrailLateral − railBeam）
+    const airStart = railInner - D.softZone; // 空气墙软区内缘（车外缘越过即进入软区）
+    const outerEdge = Math.abs(lateral) + this.halfWidthM; // 真实车外缘
+    if (outerEdge > railInner) {
+      // ── 实体硬钳（P0-1 穿透≤0：车外缘不越护栏内缘）──
+      this._railContactTime += dt;
       const sign = lateral > 0 ? 1 : -1;
       const lat = sign * railLimit;
       st.x = f.center.x + f.right.x * lat;
@@ -1106,21 +1173,76 @@ export class Drive {
       st.lateral = lat;
       st.slip *= 0.5;
       if (this.impactCooldown <= 0 && av > 1.2) {
+        // ── 中撞 / 重撞（分级撞击反馈）──
         this.impactCooldown = D.impactCooldown;
-        st.speed = vNext * D.railKeep;
+        st.speed = vNext * D.railKeep; // 高速单次撞击保速（不封顶，保留 railKeep 0.9）
         const strength = clamp(av / 25, 0.12, 1);
+        this._lastImpactStrength = strength;
         this.onImpact?.(strength, st.x, st.y + 0.7, st.z);
-        // V73 物理撞击反弹：沿右向背离墙注入横向速度（向路内弹回），指数衰减。
-        // railBounceK·av m/s（法向撞击速度加权），钳 railBounceMax 防高速瞬移。
-        this.latBounce = clamp(-sign * D.railBounceK * av, -D.railBounceMax, D.railBounceMax);
-        // R126 撞墙「被顶晃动」：一次性注入角速度（撞击法向速度 av 加权，pitch 负=车头朝墙点头），
-        // 下方二阶自由振荡过冲回摆一次。与旧仓 FREE_BODY_IMPACT_OSC 同源（ω8/ζ0.5），只叠视觉姿态。
-        this.impactRollOscVel += FREE_BODY_IMPACT_OSC.rollGain * av;
-        this.impactPitchOscVel -= FREE_BODY_IMPACT_OSC.pitchGain * av;
+        if (av > D.impactStrong) {
+          // V88.1 重撞（av>6）：强 latBounce（×1.5）+ 强二阶晃动（×1.5）—— 砸墙反馈更硬。
+          this.latBounce = clamp(-sign * D.railBounceK * av * 1.5, -D.railBounceMax, D.railBounceMax);
+          this.impactRollOscVel += FREE_BODY_IMPACT_OSC.rollGain * av * 1.5;
+          this.impactPitchOscVel -= FREE_BODY_IMPACT_OSC.pitchGain * av * 1.5;
+        } else {
+          // V88.1 中撞（1.2<av≤6）：现 railKeep 0.9 + 二阶晃动（保持 V73/V88 契约）。
+          this.latBounce = clamp(-sign * D.railBounceK * av, -D.railBounceMax, D.railBounceMax);
+          this.impactRollOscVel += FREE_BODY_IMPACT_OSC.rollGain * av;
+          this.impactPitchOscVel -= FREE_BODY_IMPACT_OSC.pitchGain * av;
+        }
+      } else if (av > 1.2) {
+        // 冷却中高速刮擦（撞后 0.35s 内）：轻微耗散，**不封顶**（保 0.9v 衰减，单次撞击演出）
+        st.speed = vNext * Math.exp(-D.scrapeDragK * 0.5 * dt);
       } else {
-        // 贴墙持续刮擦：轻微耗散（不重复触发撞击演出；V73 阻尼 1.5→0.8 减轻刮擦减速）
-        st.speed = vNext * Math.exp(-0.8 * dt);
+        // V88.1 低速刮擦（av≤1.2）：柔化 —— 渐进摩擦 + scrapeVMax 封顶（油门不能超，
+        // 修 P0-2 沿墙加速 bug「不再 101km/h」）。不硬停（替换 railContactTime>0.35⇒0）。
+        st.speed = vNext * Math.exp(-D.scrapeDragK * dt);
+        if (Math.abs(st.speed) > D.scrapeVMax) st.speed = Math.sign(st.speed) * D.scrapeVMax;
       }
+      // V88.1 刮擦反馈 0..1（贴墙刮擦强度；Game 读驱动振动/音效）
+      this._scrapeFeedback = clamp(av / D.scrapeVMax, 0, 1);
+      if (av <= 1.2) this.onScrape?.(this._scrapeFeedback);
+      // V88 低速持续顶墙不再一帧弹离（av<4 ⇒ 清除 latBounce，车贴墙顶住而非反复弹回）
+      if (av < 4) this.latBounce = 0;
+      // V88.1 持续贴墙封顶：railContactTime>0.35（持续顶墙）⇒ 沿墙速度封顶 scrapeVMax
+      // （油门不能超，修 P0-2 沿墙加速 bug「不再 101km/h」）。单次撞击（弹离 rc<0.35）
+      // 不封顶 —— 保留高速单次撞击 railKeep 0.9 切向保速（断言「av>6 后 speed≈0.9v」）。
+      if (this._railContactTime > 0.35 && Math.abs(st.speed) > D.scrapeVMax) {
+        st.speed = Math.sign(st.speed) * D.scrapeVMax;
+      }
+    } else if (outerEdge > airStart) {
+      // ── 空气墙软区（渐进横向阻力 + 纵向微减速）──
+      this._railContactTime = 0; // 软区非硬钳，不累计贴墙
+      const sign = lateral > 0 ? 1 : -1;
+      const t = (outerEdge - airStart) / D.softZone; // 0..1 渐进（软区深度）
+      // 纵向微减速（高速接近先软减速防砸硬墙；渐进 t，低速微乎其微可贴 railInner）
+      st.speed *= Math.exp(-D.scrapeDragK * 0.4 * t * dt);
+      // 横向渐进推回路内：位置修正（每帧小量，渐进 t × 速度加权）—— 高速强（先软减速）、
+      // 低速弱（可贴到 railInner 硬钳）。⚠ 用**位置修正**而非 latBounce（速度惯性）：软区
+      // 推回后 lat 变化 → surfaceHeight 变化，若走 latBounce 会 vGround 尖峰致短暂 airborne
+      // （实测 softZone=0.3 ⇒ G 块 airFrames 0→5）。同步 st.y/lastSurfaceY（同 V77 P1 硬钳口径）。
+      const push = D.softWallK * t * clamp(av / 5, 0, 1) * dt;
+      const newLat = lateral - sign * push;
+      st.x = f.center.x + f.right.x * newLat;
+      st.z = f.center.z + f.right.z * newLat;
+      // ⚠ 车高须用**左右轮迹平均**（同 step7 口径 surfaceHeight(newLat±HALF_TRACK)），
+      // 不能用单点 surfaceHeight(s,newLat)—— 路肩横坡下单点 vs 左右轮迹平均差 ~0.019m，
+      // lastSurfaceY 错位 ⇒ 下帧 vGround=(surfaceY−lastSurfaceY)/dt 尖峰 ⇒ vy 2.37 ⇒ 腾空
+      // （G 块 airFrames 0→23）。同步 st.y/lastSurfaceY（同 V77 P1 硬钳口径）。
+      const hL2 = surfaceHeight(s, newLat - HALF_TRACK_M);
+      const hR2 = surfaceHeight(s, newLat + HALF_TRACK_M);
+      st.y = (hL2 + hR2) / 2;
+      st.lateral = newLat; // ⚠ 同步 lateral（否则下帧 st.lateral 旧值 ≠ st.y 表面，车 y 与表面错位）
+      this.lastSurfaceY = st.y;
+      // ⚠ 软区推回是**横向**（路肩剖面表面随 lat 变化），非真实上坡 —— 钳 vy=0 + 贴地
+      // （airborne=false），车贴地横向推回；真实 s 前进上坡惯性由下帧 step7 重算。
+      this.vy = 0;
+      this.airborne = false;
+      // 软区弱刮擦反馈（×0.3，非贴墙刮擦）
+      this._scrapeFeedback = clamp(av / D.scrapeVMax, 0, 1) * 0.3;
+    } else {
+      this._railContactTime = 0; // 远离护栏重置贴墙累计
+      this._scrapeFeedback = 0;
     }
 
     /* ── 9. 视觉姿态（R156 二阶悬挂 + 路面坡度/横倾）─────────────────── */

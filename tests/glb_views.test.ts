@@ -20,6 +20,8 @@ import {
   nextViewFor,
   type CameraMode
 } from '../src/render/CameraRig';
+// V88 P0-3：切模占位「纯暗盒 → 带车身色+4轮近似车形」回归锁（真机「黑色方块」根因）
+import { buildLowPlaceholder, createGlbCarAdapter } from '../src/model/GlbCarAdapter';
 
 describe('V84 GLB 可循环机位表 glbCycleViews', () => {
   it('GLB 表不含 cabin 与 hood（两个穿帮机位都滤除）', () => {
@@ -100,5 +102,58 @@ describe('V84 切换机位回退判据 fallbackViewIndex', () => {
     expect(glb[nextAligned]).toBe('orbit');
     expect(glb[nextStale]).toBe('side'); // 卡一次（stale 首次 C 仍 side）
     expect(nextAligned).not.toBe(nextStale);
+  });
+});
+
+/* ═══════════ V88 P0-3 · 切模占位「非纯暗盒」回归锁 ═══════════
+ * 真机报障（P0-3）：暂停「切换车辆模型」→ GlbCarAdapter.buildLowPlaceholder() 旧实现
+ * 是 2 个纯暗盒（0x3a3f4a body + 0x23262e cabin，真机 afterToggle meshes=2 /
+ * blackMats=2 / wheels=[] = 用户图 4 黑色方块）。V88 改为车身主色 body + 4 深色圆柱轮
+ * + 深色座舱。本块锁：占位 mesh 数 ≥6、圆柱轮 =4、材质数 ≥3、不含纯暗盒色。
+ */
+describe('V88 P0-3 切模占位非纯暗盒', () => {
+  it('占位含车身主色 body + 深色座舱 + 4 圆柱轮（≥6 mesh、≥3 材质、非暗盒色）', () => {
+    const ph = buildLowPlaceholder();
+    let meshCount = 0;
+    let cylWheels = 0;
+    const colors = new Set<number>();
+    ph.traverse((o) => {
+      const m = o as {
+        isMesh?: boolean;
+        geometry?: { type?: string };
+        material?: { color?: { getHex?: () => number } };
+      };
+      if (!m.isMesh) return;
+      meshCount++;
+      if (m.geometry?.type === 'CylinderGeometry') cylWheels++;
+      const hex = m.material?.color?.getHex?.();
+      if (hex !== undefined) colors.add(hex);
+    });
+    expect(meshCount).toBeGreaterThanOrEqual(6); // body + cabin + 4 wheels
+    expect(cylWheels).toBe(4); // 4 深色圆柱轮（近似车形可辨认）
+    expect(colors.size).toBeGreaterThanOrEqual(3); // 车身/座舱/轮 三色
+    // 不再用纯暗盒色（真机「黑色方块」根因）
+    expect(colors.has(0x3a3f4a)).toBe(false);
+    expect(colors.has(0x23262e)).toBe(false);
+  });
+
+  it('createGlbCarAdapter 占位期 body 同步挂占位（车始终可见可辨识，非空窗）', () => {
+    const adapter = createGlbCarAdapter('http://127.0.0.1:1/__nope__.glb');
+    expect(adapter.body.children.length).toBeGreaterThan(0); // 占位同步存在
+    let meshCount = 0;
+    adapter.body.traverse((o) => {
+      if ((o as { isMesh?: boolean }).isMesh) meshCount++;
+    });
+    expect(meshCount).toBeGreaterThanOrEqual(6);
+    adapter.dispose();
+  });
+
+  it('GLB 单 mesh 契约 wheels=[]（显式标注静态；wheelRadiusM 回吐程序化真源 0.382）', () => {
+    const adapter = createGlbCarAdapter('http://127.0.0.1:1/__nope__.glb');
+    // 契约：单 mesh 整车无法分离轮子 ⇒ wheels=[] 是设计（非缺轮 bug）
+    expect(adapter.wheels.length).toBe(0);
+    // P1-2：GLB 无滚动语义，但回吐 VEHICLE.wheelRadiusM（切模读数一致、不突变）
+    expect(adapter.wheelRadiusM).toBeCloseTo(0.382, 4);
+    adapter.dispose();
   });
 });

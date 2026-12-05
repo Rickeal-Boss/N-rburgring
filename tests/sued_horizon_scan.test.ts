@@ -15,7 +15,7 @@
  *
  * ⚠ setTrackMode('suedschleife')；vitest 下运行（零 canvas / 零 DOM）。
  */
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { getTrack, setTrackMode } from '../src/track/nordschleife';
 import { surfaceHeight } from '../src/track/surface';
 import { buildLandscapeGeometryData } from '../src/render/Landscape';
@@ -67,7 +67,11 @@ function rayTriCulled(ro: V3, rd: V3, v0: V3, v1: V3, v2: V3): number {
 }
 
 describe('V87 P0-A 南环黑天（翻折翻转）回归 —— 真源消费', () => {
-  it('flipped>100、down-facing=0、s∈[3700,3950] 上向射线不命中 <50m', () => {
+  // V88 P2 · mode 泄漏收口：本测试 setTrackMode('suedschleife')，不复原会污染同进程后续
+  //   测试（如 south_mountain 的北环用例）→ afterEach 强制回 nordschleife 默认。
+  afterEach(() => setTrackMode('nordschleife'));
+
+  it('flipped>2000（基线挂钩）、down-facing=0、s∈[3700,3950] 上向射线不命中 <50m', () => {
     setTrackMode('suedschleife');
     const track = getTrack();
     // ⚠ 真源：Landscape 构造器同一纯函数（含 index 生成 + 翻折翻转）。不再自复刻。
@@ -77,9 +81,12 @@ describe('V87 P0-A 南环黑天（翻折翻转）回归 —— 真源消费', ()
     for (let i = 0; i < pos.length; i += 3) {
       P[i / 3] = { x: pos[i], y: pos[i + 1], z: pos[i + 2] };
     }
-    // 断言一：修复在工作（flipped > 100；删掉 Landscape 翻折 ⇒ 0 ⇒ 立刻红）
-    console.log(`[sued_horizon] flipped = ${flipped}（须 >100；V86 实测南环 2574 / 北环 5625，阈值 <0 后更多）`);
-    expect(flipped).toBeGreaterThan(100);
+    // 断言一：修复在工作。⚠ V88 P2 · 阈值 >100 → >2000（与南环基线挂钩：V86 实测 2574、
+    //   V88 lat60 0.26 剖面改动后实测 2583 —— 阈值 >2000 既锁「翻折逻辑在工作」（删掉翻折 ⇒ 0
+    //   ⇒ 立刻红），又收紧到不随剖面小改漂移到 <100 的弱断言；若未来剖面大改使 flipped 剧降，
+    //   应复核是真降还是翻折失效。downs===0 保持硬断言（真实网格无朝下面）。
+    console.log(`[sued_horizon] flipped = ${flipped}（须 >2000；V86 南环 2574 / V88 lat60 0.26 实测 2583，阈值 <0 后更多）`);
+    expect(flipped).toBeGreaterThan(2000);
     // 断言二：真实网格无朝下面（判据与实现一致：归一化法线 y<0，V87 P2-1 从 <-0.05 收紧）
     let downs = 0;
     for (let i = 0; i < index.length; i += 3) {

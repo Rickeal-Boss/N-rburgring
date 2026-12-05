@@ -73,17 +73,17 @@ export interface SlopeTreePlacement {
  * V86（P1-B 山体剖面 E_grid）：profile [60,0.035]→[60,0.40]（lat60 覆盖 0%→97.7%）山体更高，
  *   gate 9 会放行 ~943 棵（超预算 ~1000 红线）；坡面 gate 阈值 9→10 ⇒ 768（实算；近路 gate 7
  *   不变但近路树 614→792 —— E_grid 峰@220 从 0.741·amp 提到 1.0·amp，rise@220>7 的 s 窗变宽，
- *   剖面改动自然副作用，非近路 gate 改动）；总 1560（+17k tri，场景 671k 的 ~2.5%，红线内，
- *   无 DC 增）；坡面树分布到可见山坡（lat<120 比例上升，读作路旁可见林坡）。
- * V87 P2-3 · tri 口径统一：场景 tri 基准 = scene.traverse 逐 mesh（含 InstancedMesh×count）
- *   = **442,290**；林带 40,560（=1560×26）= **9.2%**。⚠ 与提交口径 671k / ~2.5% / ~6% 的差异：
- *   671k 为含多采样/阴影/后处理复算的**整帧口径**（transmission pass 整场景重绘等），
- *   442,290 为场景图逐 mesh 一次性基准；林带 40,560 两口径均不变，占比随分母不同
- *   （9.2% vs ~6%）—— 勿混用两分母（对应 tests/south_mountain.test.ts 林带用例注释）。
+ *   剖面改动自然副作用，非近路 gate 改动）；坡面树分布到可见山坡（lat<120 比例上升，
+ *   读作路旁可见林坡）。
+ * V88（P1-3 山体贴墙缓冲区 · lat60 0.40→0.26）：坡面 gate>10 在 lat 60~120 缓坡少放行
+ *   16 棵（768→752，近路 792 不变，总 1560→1544）—— 系剖面改动的自然副作用，非 gate 阈值改动。
+ * V88 P1-1 · tri 口径统一：历史整帧口径 671k（含 transmission pass 重绘）≈6%；场景图逐 mesh
+ *   一次性基准 442,290 ≈9.2%。两分母勿混用；林带 40,144（=1544×26）tri 两口径均不变。
  * ⚠ tri 口径（V85 外审 D 确认，勿再读成 ×40/39k）：单棵 = trunk 12（CylinderGeometry
  *   openEnded）+ canopy 14（coneA/B 各 7，ConeGeometry openEnded=true 无底盖）= **26 tri**；
  *   976×26 = 25,376 ≈ 25.4k（V85）→ V85.1 amp18+gate9 903×26 = 23,478 ≈ 23.5k
- *   → V86 E_grid+gate10 1560×26 ≈ 40.6k（近路 792×26 ≈ 20.6k，坡面 768×26 ≈ 20k，红线内）。
+ *   → V86 E_grid+gate10 1560×26 ≈ 40.6k（近路 792×26 ≈ 20.6k，坡面 768×26 ≈ 20k，红线内）
+ *   → V88 lat60 0.26（贴墙缓冲区）1544×26 ≈ 40.1k（近路 792×26 ≈ 20.6k，坡面 752×26 ≈ 19.6k）。
  *   LCG 种子/序列/放置参数不变（仅 gate 过滤更严 —— 任务书允许微调 gate 阈值）。
  * 独立 LCG 保证互不扰动（坡面带序列与 V82/V83 逐点不变）；gate 失败不消费 rnd（与 V83 一致）。
  * 返回 `{s,lat,rotY,scale,scaleY,h,sat,l}[]`（纯数据）：Scenery 用它构建 InstancedMesh
@@ -194,8 +194,8 @@ function createChevronTexture(): THREE.CanvasTexture {
 }
 
 /* ── V14 起点直道氛围：广告牌 + 发车信号灯架 ────────────────────────────────
- * 铁律：任何可碰撞地面物体 |lateral| ≥ 13（drive 走廊半宽 11.106 + 1.9 余量）。
- * 广告牌全部 ≥13（13.5/15）；发车灯架立柱 ±11.5（跨路结构，内缘 11.325 > 11.106
+ * 铁律：任何可碰撞地面物体 |lateral| ≥ 13（drive 走廊半宽 11.100 + 1.9 余量）。
+ * 广告牌全部 ≥13（13.5/15）；发车灯架立柱 ±11.5（跨路结构，内缘 11.325 > 11.100
  * clip-free，横梁 23m）——既有龙门架 ±7.45 仍留走廊内，V6 遗留项待后续修复。 */
 
 /** V14 广告牌 4 块（交错两侧）：[s, lateral, 顶点色明度] —— 正侧 +13.5（看台 +17 内侧）、
@@ -207,8 +207,8 @@ const START_BOARDS: ReadonlyArray<readonly [number, number, number]> = [
   [115, -15, 0.9]
 ];
 
-/** V14 发车信号灯架：s=−10（龙门架 s=0 前 10m），立柱 ±11.5（**drive 走廊半宽 11.106 之外**，
- *  穿模红线铁律：|lateral| ≥ 13 才 clip-free，但灯架需跨路 ⇒ 立柱取 11.5（内缘 11.325 > 11.106，
+/** V14 发车信号灯架：s=−10（龙门架 s=0 前 10m），立柱 ±11.5（**drive 走廊半宽 11.100 之外**，
+ *  穿模红线铁律：|lateral| ≥ 13 才 clip-free，但灯架需跨路 ⇒ 立柱取 11.5（内缘 11.325 > 11.100，
  *  车体够不到；横梁随之加长到 23m）。5 盏红灯悬于梁下 y≈5.425（远高于车高 1.5m，无平面穿模）。
  *  ⚠ 既有龙门架（Track.ts buildGate，立柱 ±7.45）**仍落在走廊内**——V6 已登记"门柱穿模"遗留项，
  *  本轮不扩病（V14 新结构 clip-free），该遗留项单独待后续修复。 */
@@ -414,24 +414,29 @@ function createPitLaneTexture(): THREE.CanvasTexture {
  * CanvasTexture flipY=true ⇒ v=1（近路面侧）映射画布**顶**、v=0（远草地侧）映射画布**底**；
  * u 沿弧长（u=(s−(apex−15))/30）⇒ 画布左→右 = 低 u→高 u = s 增加方向。
  * 轻描 shadowBlur 读作喷漆边缘雾化；字号 72px，仅当超宽时 measureText 自适应缩放防裁切。
+ *
+ * ⚠ V88 P2 · 低机位读作「竖排发光大字」收口：近距/低机位下 30m×2.5m 长条 + 0.85 alpha +
+ *   shadowBlur 8 使喷字读作发光白墙。降 alpha 0.85→0.6、shadowBlur 8→3（读作**喷漆**非发光
+ *   标志），字号 72→56（字母不占满长条、低机位不读作整面发光字）。仅调排版/对比，不改几何
+ *   （位置/贴地/UV 均不动，远处观感仍为草地喷字）。
  */
 function createGroundAdTexture(): THREE.CanvasTexture {
   const W = 512;
   const H = 128;
   const [canvas, ctx] = makeCanvas(W, H);
   // 画布初始透明（alpha=0）⇒ 透明处露草地；不 fillRect 打底（与 V23 柏油底不同）。
-  ctx.font = 'bold 72px Arial, sans-serif';
+  ctx.font = 'bold 56px Arial, sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  // 防御：11 字符 × 72px ≈ 550px > 512 会裁切，measureText 自适应缩到画布内（保最大字号）
+  // 防御：11 字符 × 56px ≈ 430px < 512 不裁切；仍保留 measureText 自适应（保最大字号）
   const tw = ctx.measureText('GELLHORN').width;
   if (tw > W - 16) {
-    ctx.font = `bold ${Math.floor((72 * (W - 16)) / tw)}px Arial, sans-serif`;
+    ctx.font = `bold ${Math.floor((56 * (W - 16)) / tw)}px Arial, sans-serif`;
   }
   ctx.fillStyle = '#f5f5f0'; // 暖白喷漆（米白，与里程牌 plateMat 同族观感）
   ctx.shadowColor = '#f5f5f0';
-  ctx.shadowBlur = 8; // 边缘雾化，读作草地喷漆
-  ctx.globalAlpha = 0.85;
+  ctx.shadowBlur = 3; // 边缘雾化（V88 P2 8→3，读作草地喷漆非发光标志）
+  ctx.globalAlpha = 0.6; // V88 P2 0.85→0.6，低机位不读作「竖排发光大字」
   ctx.fillText('GELLHORN', W / 2, H / 2);
   ctx.globalAlpha = 1;
   ctx.shadowBlur = 0;
@@ -1011,8 +1016,8 @@ export class Scenery {
     startParts.push(paintGeo(boxAt(23, 0.35, 0.35, START_LIGHT_S, 0, START_LIGHT_BEAM_Y - 0.175), 0.07, 0.07, 0.07));
     // V18 维修区车库：4 间排式车库（s 45..111，lateral −17..−25，与维修墙同侧、广告牌之后）。
     // 全部并入 startParts（stone + 顶点色）→ startGeo 合并网格，0 新增 mesh/材质/DC。
-    // 穿模红线（铁律）：可碰撞地面物体内缘 > 11.106 —— 车库前脸 −17、门洞外缘 −16.9、
-    // 檐口外缘 −16.8，均 |lateral| ≥ 14（> 11.106）clip-free。
+    // 穿模红线（铁律）：可碰撞地面物体内缘 > 11.100 —— 车库前脸 −17、门洞外缘 −16.9、
+    // 檐口外缘 −16.8，均 |lateral| ≥ 14（> 11.100）clip-free。
     // 每间 = 1 主盒（8 深 × 7 高 × 15 宽，中心 −21 ⇒ 前脸 −17 / 背面 −25）
     //       + 1 门洞暗面板（0.2 厚 × 5.5 高 × 5 宽，中心 −17.0 ⇒ 外缘 −16.9，凸出前脸 0.1m 读作黑洞）
     //       + 2 檐口压顶（s 两端各一，8.4 宽 × 0.4 高 × 0.5 深，坐顶 7m，暖灰读作压顶）。
@@ -1090,10 +1095,10 @@ export class Scenery {
       this.buildGrandstand(group, ruinParts, rnd, 3505);
     }
     // V30 弯道外侧草地观众：apex 外侧（护栏后）散布人群，读作「弯道旁草地挤满观众」。
-    // 独立种子、lateral ∈ [15,18] > 11.106 ⇒ 护栏后草地 clip-free（+1 DC/+1 材质/+0 贴图）。
+    // 独立种子、lateral ∈ [15,18] > 11.100 ⇒ 护栏后草地 clip-free（+1 DC/+1 材质/+0 贴图）。
     this.buildCornerCrowd(group);
     // V33 弯心 apex 板：弯道内侧（弯心侧）红/黄 marker 板，与 V30 观众/V31 喷绘同弯配套。
-    // 板 lateral 内侧 12.5、内缘 12.2 > 11.106 ⇒ 护栏后草地 clip-free（+1 DC/+1 材质/+0 贴图）。
+    // 板 lateral 内侧 12.5、内缘 12.2 > 11.100 ⇒ 护栏后草地 clip-free（+1 DC/+1 材质/+0 贴图）。
     this.buildCornerApexBoards(group);
     // V31 弯道旁草地赞助商喷字：apex 外侧草地大号「GELLHORN」喷字，与 V30 观众同弯配套
     // （喷绘 lateral ∈ [13,15.5] 在观众 [15,18] 内侧）。+1 mesh/+1 材质/+1 贴图（1 DC）。
@@ -1214,7 +1219,7 @@ export class Scenery {
    *  穿模红线（铁律）：
    *  - 桥面 y5.2m 悬空（车 1.4m 从下过、桥面底距赛道面 ~5m）⇒ 零碰撞；
    *  - 桥墩内缘 11.6（lateral ±12、墩厚 0.8 ⇒ 12−0.4=11.6）、桥台内缘 11.6
-   *    （lateral ±12.2、厚 1.2 ⇒ 12.2−0.6=11.6），均 > 11.106（走廊半宽 10.1+车半宽 1.006）
+   *    （lateral ±12.2、厚 1.2 ⇒ 12.2−0.6=11.6），均 > 11.100（走廊半宽 9.907+车半宽 1.1932）
    *    ⇒ clip-free；
    *  - 全部横向部件（桥面/桥墩/栏杆/桥台）在 lateral ±11.6~12.2 之外或悬空 y5.2m；
    *  - 桥与 V24 广告墙（s 17980/18020）纵向差 ≥11m 无重叠；与观赛点（18250）距 250m 无重叠。
@@ -1257,7 +1262,7 @@ export class Scenery {
     deck.applyMatrix4(new THREE.Matrix4().compose(deckC, q, one));
     ruinParts.push(paintGeo(deck, STONE[0], STONE[1], STONE[2]));
 
-    // ② 桥墩 ×2（lateral ±12、墩厚 0.8 ⇒ 内缘 11.6 > 11.106）：terrainPoint 落地 + up*(H/2)
+    // ② 桥墩 ×2（lateral ±12、墩厚 0.8 ⇒ 内缘 11.6 > 11.100）：terrainPoint 落地 + up*(H/2)
     //    H = 桥面底 y − 地形 y（bank≈0° ⇒ uy≈1，沿 up 近似世界竖直，桥墩顶对齐桥面底）
     const pierBase = new THREE.Vector3();
     for (const side of [-1, 1]) {
@@ -1289,7 +1294,7 @@ export class Scenery {
       ruinParts.push(paintGeo(rail, RAIL[0], RAIL[1], RAIL[2]));
     }
 
-    // ④ 桥台 ×2（两端支撑基座，lateral ±12.2、厚 1.2 ⇒ 内缘 11.6 > 11.106）：terrainPoint 落地
+    // ④ 桥台 ×2（两端支撑基座，lateral ±12.2、厚 1.2 ⇒ 内缘 11.6 > 11.100）：terrainPoint 落地
     const abutBase = new THREE.Vector3();
     for (const side of [-1, 1]) {
       const lat = side * 12.2;
@@ -1348,7 +1353,7 @@ export class Scenery {
    *  穿模红线（铁律）：
    *  - 顶梁 y5.2m 悬空（车 1.4m 从下过、净空 ~3.8m）⇒ 零碰撞；
    *  - 侧墙内缘 11.3（lateral ±11.5、厚 0.4 ⇒ 11.5−0.2=11.3）、洞口内缘 11.3
-   *    （lateral ±11.9、厚 1.2 ⇒ 11.9−0.6=11.3），均 > 11.106（走廊半宽 10.1+车半宽 1.006）
+   *    （lateral ±11.9、厚 1.2 ⇒ 11.9−0.6=11.3），均 > 11.100（走廊半宽 9.907+车半宽 1.1932）
    *    ⇒ clip-free；
    *  - 全部横向部件（顶梁/侧墙/洞口/压顶）在 lateral ±11.5~11.9 之外或悬空 y5.2m；
    *  - 隧道 s=13515..13535（20m），与 V24 广告墙（起点 16100）差 ≥2500m、与观赛点
@@ -1381,9 +1386,9 @@ export class Scenery {
     const BEAM_W = 24; // 顶梁宽（沿 right，横跨 ±12）
     const BEAM_T = 0.4; // 顶梁厚（沿 up）
     const BEAM_L = 2 * HALF_L; // 顶梁长（沿 tangent，20m）
-    const WALL_LAT = 11.5; // 侧墙 lateral（厚 0.4 ⇒ 内缘 11.3 > 11.106）
+    const WALL_LAT = 11.5; // 侧墙 lateral（厚 0.4 ⇒ 内缘 11.3 > 11.100）
     const WALL_T = 0.4; // 侧墙厚（沿 right）
-    const PORTAL_LAT = 11.9; // 洞口拱框 lateral（厚 1.2 ⇒ 内缘 11.3 > 11.106）
+    const PORTAL_LAT = 11.9; // 洞口拱框 lateral（厚 1.2 ⇒ 内缘 11.3 > 11.100）
     const PORTAL_T = 1.2; // 拱框厚（沿 right）
     const PORTAL_H = 3.2; // 拱框高（沿 up，落地 + up*1.6）
     const PORTAL_D = 1.2; // 拱框深（沿 tangent）
@@ -1401,7 +1406,7 @@ export class Scenery {
     beam.applyMatrix4(new THREE.Matrix4().compose(beamC, q, one));
     ruinParts.push(paintGeo(beam, STONE[0], STONE[1], STONE[2]));
 
-    // ② 侧墙 ×2（lateral ±11.5、厚 0.4 ⇒ 内缘 11.3 > 11.106）：terrainPoint 落地 + up*(H/2)
+    // ② 侧墙 ×2（lateral ±11.5、厚 0.4 ⇒ 内缘 11.3 > 11.100）：terrainPoint 落地 + up*(H/2)
     //    H = 顶梁底 y − 地形 y（bank≈0° ⇒ uy≈1，侧墙顶对齐顶梁底）
     const wallBase = new THREE.Vector3();
     for (const side of [-1, 1]) {
@@ -1419,7 +1424,7 @@ export class Scenery {
       ruinParts.push(paintGeo(wall, STONE[0], STONE[1], STONE[2]));
     }
 
-    // ③ 洞口拱框 ×4（两端 s=13525±10 × 两侧 lateral ±11.9，厚 1.2 ⇒ 内缘 11.3 > 11.106）：
+    // ③ 洞口拱框 ×4（两端 s=13525±10 × 两侧 lateral ±11.9，厚 1.2 ⇒ 内缘 11.3 > 11.100）：
     //    terrainPoint 落地 + up*1.6（读作隧道入口门柱，深灰）
     const portalBase = new THREE.Vector3();
     for (const end of [-1, 1]) {
@@ -1509,7 +1514,7 @@ export class Scenery {
    *  候选 {s, c}，按 |c| 降序取前 8、且与已选 apex 间距 >700m（北环 6 / 南环 6，符合密度）。
    *  南环 curvature 序列与北环不同，apex 数少（≈4），无需 L>15000 门控。
    *
-   *  穿模红线（铁律）：观众 lateral ∈ [15,18] > 11.106（走廊半宽 railLimit 10.1 + 车半宽 1.006）
+   *  穿模红线（铁律）：观众 lateral ∈ [15,18] > 11.100（走廊半宽 railLimit 9.907 + 车半宽 1.1932）
    *  ⇒ 护栏后草地、clip-free；与轮胎墙(12.4)/制动牌(12.8)/岗亭(14.5) 天然避让（均 ≤14.5 < 15）；
    *  龙门架/广告墙在直道、弯道 apex 不同 s，无冲突。castShadow/receiveShadow=false（装饰小盒不投影）。
    *  独立种子 0x3a6e9b 不扰既有 rnd/RND2..4（植被/碎石/看台观众布局逐点不变）。
@@ -1581,8 +1586,8 @@ export class Scenery {
    *  收集 |curv|>0.006 候选，按 |c| 降序取前 8、间距 >700），保证 apex 板与观众/喷绘/
    *  轮胎墙/制动牌同弯配套。南环 curvature 序列不同、apex 数少（≈4），无 L>15000 门控。
    *
-   *  穿模红线（铁律）：板 lateral 内侧 12.5、宽（right）0.6 ⇒ 内缘 12.5−0.3=12.2 > 11.106
-   *  （走廊半宽 10.1 + 车半宽 1.006）⇒ 护栏后草地 clip-free。板在弯道**内侧**（弯心侧，
+   *  穿模红线（铁律）：板 lateral 内侧 12.5、宽（right）0.6 ⇒ 内缘 12.5−0.3=12.2 > 11.100
+   *  （走廊半宽 9.907 + 车半宽 1.1932）⇒ 护栏后草地 clip-free。板在弯道**内侧**（弯心侧，
    *  inside=−outside），内侧无设施（轮胎墙 12.4/制动牌 12.8/喷绘 13-15.5/岗亭 14.5 全在
    *  **外侧**）⇒ 天然避让。⚠ 板必须放**内侧**（inside=−outside），非外侧（外侧与轮胎墙/
    *  喷绘冲突）。
@@ -1608,7 +1613,7 @@ export class Scenery {
       const apex = apexes[i];
       // 内侧 = −外侧 = 弯心侧：c>0 左弯弯心在 −right ⇒ inside=−1；c<0 右弯弯心在 +right ⇒ inside=+1
       const inside = apex.c > 0 ? -1 : 1;
-      const lat = inside * 12.5; // 板 lateral 内侧 12.5，内缘 12.5−0.3=12.2 > 11.106 clip-free
+      const lat = inside * 12.5; // 板 lateral 内侧 12.5，内缘 12.5−0.3=12.2 > 11.100 clip-free
       const s = apex.s;
       const f = track.at(s);
       // 拷出 right/up/tangent（at() 返回复用对象，terrainPoint 内部再调 at 会覆写 f —— 铁律#11）
@@ -1634,7 +1639,7 @@ export class Scenery {
       parts.push(geo);
       // P3 分块细节：板面下部白色横条（marker 带），读作赛车 apex 板的分块涂装。
       // 条中心 = 板中心 p + up*0.10（板高 0.5 ⇒ 下部）；宽 0.62/厚 0.115 微凸板面。
-      // 内缘 12.5−0.31=12.19 > 11.106 clip-free；零 RND。
+      // 内缘 12.5−0.31=12.19 > 11.100 clip-free；零 RND。
       const stripe = new THREE.BoxGeometry(0.62, 0.08, 0.115);
       const sp = new THREE.Vector3(p.x + ux * 0.1, p.y + uy * 0.1, p.z + uz * 0.1);
       stripe.applyMatrix4(new THREE.Matrix4().compose(sp, q, one));
@@ -1663,7 +1668,7 @@ export class Scenery {
    *  候选，按 |c| 降序取前 8、间距 >700），保证喷绘与观众/刹车痕/轮胎墙/制动牌同弯配套。
    *  南环 curvature 序列不同、apex 数少（≈4），无 L>15000 门控。
    *
-   *  穿模红线（铁律）：喷绘 lateral ∈ [13,15.5] > 11.106（走廊半宽 10.1 + 车半宽 1.006）；
+   *  穿模红线（铁律）：喷绘 lateral ∈ [13,15.5] > 11.100（走廊半宽 9.907 + 车半宽 1.1932）；
    *  贴地平面抬升 up*0.03、无 3D 碰撞 ⇒ 零穿模。避让：制动牌（apex−100/−50/−25，lateral 12.8）
    *  在喷绘区（apex±15）外；岗亭（apex+30，14.5）在 +15 外；轮胎墙（12.4，跨 apex±1.9）在喷绘
    *  前可共存；观众（15-18）在喷绘后。
@@ -1771,7 +1776,7 @@ export class Scenery {
    *  级顶 = 0.8/1.6/2.4、沿 s 59..81（看台 22m 长，留 1m 边 ⇒ 落位钳 [60,80]）、
    *  每 2.6m 一格、22% 空位、30% 双人。
    *  → +1 crowd InstancedMesh / +1 材质 / +0 纹理（1 DC，小盒 12 tri × 27 ≈ 324 tri）。
-   *  观众 lateral 钳 ≥17 > 11.106 ⇒ clip-free；不投影不接收阴影（V9 同款）。
+   *  观众 lateral 钳 ≥17 > 11.100 ⇒ clip-free；不投影不接收阴影（V9 同款）。
    *  独立 LCG（START_CROWD_RND）不扰动主 rnd 序列 —— 既有弯道观赛点/树/石布局逐点不变。 */
   private buildStartCrowd(group: THREE.Group): void {
     const track = getTrack();
@@ -2053,7 +2058,7 @@ export class Scenery {
    *  「维修墙顶部招牌带」（观众/车队视角可见）。面板仍贴墙（远面 −13.32 嵌入墙面 0.02m，
    *  无 z-fight；上缘 0.3m 贴墙伸出，薄板读作墙顶招牌，非独立悬空）。
    *  → +1 mesh / +1 材质 / +1 纹理（1 DC，4×12=48 tri）。
-   *  穿模红线：面板内缘 lateral −13.24（|−13.24| > 11.106）⇒ clip-free；
+   *  穿模红线：面板内缘 lateral −13.24（|−13.24| > 11.100）⇒ clip-free；
    *  不投影（薄板，投影白烧）只接收。 */
   private buildStartWallSign(group: THREE.Group): void {
     const tex = createStartWallTexture();

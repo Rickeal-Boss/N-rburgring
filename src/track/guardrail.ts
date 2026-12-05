@@ -29,6 +29,13 @@ export const GRAVEL_OUTER_BASE = 11.1;
 export const GRAVEL_OUTER_MODERN = 13.5;
 /** 现代弯护栏外移后 railLimit 目标（m）：车外缘 13.0、护栏内缘 14.5 余 1.5m */
 export const RAIL_LIMIT_MODERN = 12.0;
+/**
+ * V88 P0-1 车宽单源：碰撞车体半宽上限（m）。
+ * V800 高精壳 manifest.scale=4.75 / bodyBBox.min.x=−0.251205 ⇒ 半宽 1.1932m，
+ * +0.0068 安全余量 ⇒ 1.20。Drive 缺省用此值（未装配半宽前的保守口径），
+ * Game 装配后按当前车半宽 `setHalfWidth()` 覆盖。
+ */
+export const CAR_HALF_WIDTH_MAX = 1.20;
 /** 现代弯窗口半宽（m）：|s−center|≤50 满值 */
 const PLATEAU = 50;
 /** cos² 过渡带宽（m）：50→110 平滑降到基准 */
@@ -99,10 +106,26 @@ export function isModernAt(s: number): boolean {
 }
 
 /**
- * 护栏碰撞横向极限（m）：车中线钳制。
- * 基准 = base（Drive model railLimit 10.1，车外缘 11.1 < 11.2 余 0.1m）；
- * 现代弯线性升到 RAIL_LIMIT_MODERN（12.0，车外缘 13.0 < 14.5 余 1.5m）。
+ * V88.1 护栏梁半厚/内缘偏移（m）：护栏梁内缘 = guardrailLateral − RAIL_BEAM。
+ * 几何真源（Track.ts 梁体 / Drive.ts 硬钳 railInner / railLimitAt 内缘收敛共用），
+ * 外审调优可改此单值（V87 高精壳穿 0.518m 的根因之一即此 0.10 余量不足）。
  */
-export function railLimitAt(s: number, base: number): number {
-  return base + (RAIL_LIMIT_MODERN - base) * modernWeight(s);
+export const RAIL_BEAM = 0.10;
+
+/**
+ * 护栏碰撞横向极限（m）：车中线钳制（收敛值）。
+ * 基准 = base（Drive model railLimit 10.1）；现代弯线性升到 RAIL_LIMIT_MODERN（12.0）。
+ * V88 P0-1 车宽单源：再与「护栏内缘 − 车半宽」取 min —— 车外缘（|lat|+halfWidth）
+ * 不得越过护栏内缘（guardrailLateral − RAIL_BEAM）：
+ *   · 基准段（11.2）：11.2 − halfWidth − RAIL_BEAM（halfWidth 1.20 ⇒ 9.90，外缘 11.10 = 内缘，
+ *     不穿 0.10 梁；高精壳 1.1932 ⇒ 9.907，与报告口径一致）；
+ *   · 现代弯满值（14.5）：min(12.0 设计上限, 14.5 − halfWidth − RAIL_BEAM) = 12.0
+ *     （外缘 13.20 < 内缘 14.40，余 1.2m，保持设计）。
+ * @param s        弧长
+ * @param base     基准 railLimit（车中线，无现代弯处）
+ * @param halfWidth 车体半宽 m（缺省 CAR_HALF_WIDTH_MAX；Game 装配后按当前车半宽）
+ */
+export function railLimitAt(s: number, base: number, halfWidth: number = CAR_HALF_WIDTH_MAX): number {
+  const modern = base + (RAIL_LIMIT_MODERN - base) * modernWeight(s);
+  return Math.min(modern, guardrailLateral(s) - halfWidth - RAIL_BEAM);
 }
