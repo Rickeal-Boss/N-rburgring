@@ -57,9 +57,9 @@ export interface SlopeTreePlacement {
  *
  * 两段（均只在 `mode==='suedschleife'` 非空；`band` 区分归属）：
  *   · **坡面带** lat∈[60,300]、step 16 + 40% 伴生树（±3m s / ±4m lat，读作自然簇状林），
- *     独立 LCG **0x5eedf00d**，gate `mountainRise(s,lat)>9`（山体坡面才种）；
+ *     独立 LCG **0x5eedf00d**，gate `mountainRise(s,lat)>10`（山体坡面才种；V86 起 9→10）；
  *   · **近路带** lat∈[30,60]、step 30，独立 LCG **0xa11ce5**，gate `mountainRise(s,220)>7`
- *     （山体**窗生效**判据：峰值列 0.741·amp 处 >7 当且仅当 s 落在山体段窗内 —— V83 分析
+ *     （山体**窗生效**判据：峰值列 1.0·amp 处 >7 当且仅当 s 落在山体段窗内 —— V83 分析
  *     发现 `mountainRise(s,lat)` 在 |lat|≤60 恒 0；V84 起 profile [24,0]→[60,0.035] 使
  *     lat 30~60 own-lat rise>0（坡脚），但保留窗生效判据语义不变，勿改回）。
  * V85（南环 3 段→9 段连续覆盖）：gate 阈值 2→8（坡面）/2→7（近路）—— 9 段窗重叠使
@@ -70,13 +70,20 @@ export interface SlopeTreePlacement {
  *   gate 8 ⇒ 坡面树数增（gate 8 时 370→398、总 976→1012 超红线）；gate 阈值 8→9（坡面）
  *   使 903（坡面 289 / 近路 614，红线内且 ≥900 不暴跌；近路 gate 7 不动，
  *   近路树 606→614 系 amp 放大使 rise@220>7 的 s 窗略宽 —— 实算确认、无需改近路 gate）。
+ * V86（P1-B 山体剖面 E_grid）：profile [60,0.035]→[60,0.40]（lat60 覆盖 0%→97.7%）山体更高，
+ *   gate 9 会放行 ~943 棵（超预算 ~1000 红线）；坡面 gate 阈值 9→10 ⇒ 768（实算；近路 gate 7
+ *   不变但近路树 614→792 —— E_grid 峰@220 从 0.741·amp 提到 1.0·amp，rise@220>7 的 s 窗变宽，
+ *   剖面改动自然副作用，非近路 gate 改动）；总 1560（+17k tri，场景 671k 的 ~2.5%，红线内，
+ *   无 DC 增）；坡面树分布到可见山坡（lat<120 比例上升，读作路旁可见林坡）。
  * ⚠ tri 口径（V85 外审 D 确认，勿再读成 ×40/39k）：单棵 = trunk 12（CylinderGeometry
  *   openEnded）+ canopy 14（coneA/B 各 7，ConeGeometry openEnded=true 无底盖）= **26 tri**；
- *   976×26 = 25,376 ≈ 25.4k（V85）→ V85.1 amp18+gate9 903×26 = 23,478 ≈ 23.5k。
+ *   976×26 = 25,376 ≈ 25.4k（V85）→ V85.1 amp18+gate9 903×26 = 23,478 ≈ 23.5k
+ *   → V86 E_grid+gate10 1560×26 ≈ 40.6k（近路 792×26 ≈ 20.6k，坡面 768×26 ≈ 20k，红线内）。
  *   LCG 种子/序列/放置参数不变（仅 gate 过滤更严 —— 任务书允许微调 gate 阈值）。
  * 独立 LCG 保证互不扰动（坡面带序列与 V82/V83 逐点不变）；gate 失败不消费 rnd（与 V83 一致）。
  * 返回 `{s,lat,rotY,scale,scaleY,h,sat,l}[]`（纯数据）：Scenery 用它构建 InstancedMesh
- * （terrainPoint 落地 + compose），测试用它断言密度（V85 段 370/606=976 → V85.1 289/614=903）。
+ * （terrainPoint 落地 + compose），测试用它断言密度（V85 段 370/606=976 → V85.1 289/614=903
+ * → V86 768/792=1560）。
  * 纯函数（无 canvas / 无 DOM），Node 可复算。
  */
 export function generateSlopeForest(mode: string): SlopeTreePlacement[] {
@@ -95,10 +102,11 @@ export function generateSlopeForest(mode: string): SlopeTreePlacement[] {
       l: 0.14 + rnd() * 0.1
     });
   };
-  // 坡面带（lat 60~300，step 16，40% 伴生树，独立 LCG 0x5eedf00d；V85 gate >8 控预算，V85.1 amp18 后 >9）
+  // 坡面带（lat 60~300，step 16，40% 伴生树，独立 LCG 0x5eedf00d；V85 gate >8 控预算，
+  // V85.1 amp18 后 >9，V86 E_grid 山体更高后 >10 控预算）
   const rndS = makeLcg(0x5eedf00d);
   const placeSlope = (s: number, lat: number): void => {
-    if (mountainRise(s, lat) < 9) return; // 不在山体坡面（窗缘/谷地不种），不消费 rndS
+    if (mountainRise(s, lat) < 10) return; // 不在山体坡面（窗缘/谷地不种），不消费 rndS
     place('slope', s, lat, rndS);
   };
   for (const [sc, hw] of SUED_MOUNTAIN) {

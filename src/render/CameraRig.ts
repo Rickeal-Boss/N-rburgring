@@ -48,7 +48,10 @@ export function isInteriorMode(mode: CameraMode): boolean {
   return INTERIOR_MODES.has(mode);
 }
 
-/** 按车型生成 V 键循环表：V800 5 档（含 orbit）；R7 7 档（三内饰机位） */
+/** 按车型生成 V 键循环表：V800 5 档（含 orbit）；R7 7 档（三内饰机位）。
+ *  ⚠ 未启用/历史保留（V84 P1-A 起 CYCLE_VIEWS/glbCycleViews 为真源）：本函数无调用方
+ *  （Game.views getter 直接读 CYCLE_VIEWS / glbCycleViews），仅保留作回滚通道参考；
+ *  若要改机位表请改 CYCLE_VIEWS / glbCycleViews，勿改本函数（游离死代码）。 */
 export function cycleViewsFor(hasInteriorViews: boolean): readonly CameraMode[] {
   return hasInteriorViews
     ? ['chase', 'hood', 'cabinDriver', 'cabinPassenger', 'cabinRear', 'orbit', 'side']

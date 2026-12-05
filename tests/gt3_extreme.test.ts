@@ -872,6 +872,24 @@ describe('J · GT3 极端工况代码计算分析（V82 · 压路缘/压路肩�
       expect(maxLat).toBeGreaterThan(0); // 确实在路肩/路缘区行驶
     }
   });
+
+  it('(6) V86 P0-B 压缘窗口 F(c) 镜像恒等（删 sign 后恢复）：lat/steer 严格镜像，slip/finalLat 镜像', () => {
+    // V86 P0-B（影子已验证）：原 −sign(lateral)·K·kerbAsymEff 在 lateral→−lateral 时
+    //   sign 与 kerbAsymEff 同时反号 ⇒ 乘积不变，slip 项不随镜像反号 ⇒ F(c) 镜像恒等被破坏
+    //   （mirrorSlipErr 0.01453）。删 sign 后 kerbAsymEff 反号 ⇒ slip 镜像恒等成立
+    //   （mirrorSlipErr 0.000398，36×）。本断言压在**压缘窗口内**（lat=±8.0，现有 J 块只测
+    //   窗口外 9.5 —— 9.5 处 kerbAsymEff 恒 0 无镜像敏感；±8.0 处 kerbAsymEff 非零才触发）。
+    // ⚠ steer 也反号（+0.5/−0.5）才是严格镜像；brake 同号（不镜像）。secs 用 J 块口径 0.6。
+    const a = kerbProbe(+8.0, 140, +0.5, 0.3, 0.6);
+    const b = kerbProbe(-8.0, 140, -0.5, 0.3, 0.6);
+    console.log(
+      `[J-6] 压缘窗口 F(c) 镜像：a(+8,+0.5) maxSlip=${a.maxSlip.toFixed(6)} finalLat=${a.finalLat.toFixed(4)}` +
+        ` | b(−8,−0.5) maxSlip=${b.maxSlip.toFixed(6)} finalLat=${b.finalLat.toFixed(4)}` +
+        ` | |Δslip|=${Math.abs(a.maxSlip - b.maxSlip).toFixed(6)}（<1e-3） |finalLat 和|=${Math.abs(a.finalLat + b.finalLat).toFixed(4)}（<0.15）`
+    );
+    expect(Math.abs(a.maxSlip - b.maxSlip)).toBeLessThan(1e-3); // 影子 0.000398
+    expect(Math.abs(a.finalLat + b.finalLat)).toBeLessThan(0.15); // 影子 0.1211
+  });
 });
 
 /**

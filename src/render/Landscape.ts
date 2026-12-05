@@ -332,6 +332,35 @@ export class Landscape {
       }
     }
 
+    // ══ V86 P0-A · 翻折三角形绕序翻转（黑天根因修复）══════════════════════════
+    // 根因：s≈3750-3875 地形网格环放样在急弯内侧自交，产生法线朝下（normal.y<0）的三角形
+    // 翻折到相机上方 ~1.1m —— 前向面（front-face）剔除后仍朝上可见 ⇒ 渲染纯黑。
+    // heightfield 网格是单值高度场（无悬垂面），应**全部三角形一致朝上**：把 down-facing
+    // （归一化法线 y<-0.05）三角形绕序翻转（swap 后两顶点 B↔C，法线翻转 180°），
+    // 使整张网格一致朝上；从相机下方看折叠三角被**背面剔除** ⇒ 不再纯黑。
+    // ⚠ 必须在 computeVertexNormals 之前完成（normals 会按新绕序正确重算）。
+    for (let i = 0; i < index.length; i += 3) {
+      const ia = index[i] * 3;
+      const ib = index[i + 1] * 3;
+      const ic = index[i + 2] * 3;
+      const abx = pos[ib] - pos[ia];
+      const aby = pos[ib + 1] - pos[ia + 1];
+      const abz = pos[ib + 2] - pos[ia + 2];
+      const acx = pos[ic] - pos[ia];
+      const acy = pos[ic + 1] - pos[ia + 1];
+      const acz = pos[ic + 2] - pos[ia + 2];
+      // 法线 = (B−A)×(C−A)，归一化后取 y 分量（nl 恒 >0，非退化三角形）
+      const nx = aby * acz - abz * acy;
+      const ny = abz * acx - abx * acz;
+      const nz = abx * acy - aby * acx;
+      const nl = Math.hypot(nx, ny, nz);
+      if (nl > 0 && ny / nl < -0.05) {
+        const t = index[i + 1];
+        index[i + 1] = index[i + 2];
+        index[i + 2] = t;
+      }
+    }
+
     this.geometry = new THREE.BufferGeometry();
     this.geometry.setAttribute('position', new THREE.BufferAttribute(pos, 3));
     this.geometry.setAttribute('uv', new THREE.BufferAttribute(uv, 2));

@@ -393,11 +393,11 @@ function strip(x0: number, y0: number, x1: number, y1: number, u0 = 0, u1 = 1): 
 const RAIL_END_CENTERS: ReadonlyArray<number> = [4300, 5875, 9500, 12310];
 /** 端头所在 = 窗口满值边缘（m）：与 guardrail.ts PLATEAU 一致（|s−center|≤50 满值） */
 const RAIL_END_PLATEAU = 50;
-/** 端头下压外移（m）：梁高 0.40m（0.43→0.83）× tan(30°) ≈ 0.231 ⇒ 下压角 ≈30° ≤30°。
- * ⚠ 下压角口径（V85 外审 C 澄清）：定义 = 端面相对**竖直平面**的倾角
- *   = atan(RAIL_END_FOLD/梁高) = atan(0.23/0.40) = **29.90°** ≤ 30°；若按**水平面**口径
- *   则 = 90° − 29.90° = **60.10°** 超 30° 上限。本实现采用**竖直平面**口径（标准 Armco
- *   turned-down 读法，端头向下折而非向水平），30° 上限按竖直平面判 —— 勿改几何/常量。 */
+/** 端头外移（m）：梁高 0.40m（0.43→0.83），端头 C/D 下压到 ly=0.05（V86 P1-C 真下压）。
+ * ⚠ 下压角口径（V85 外审 C 澄清 vs V86 P1-C 纠正）：原「29.90° 竖直平面 / 60.10° 水平面」
+ *   是概念混淆（原几何 C/D ly=0.43 是**水平外折楔**非下压，无真实向下弯折）。V86 起 C/D
+ *   ly=0.05 是**真向下弯折**（梁底 0.43→0.05，下压 0.38m）—— 读作 Armco turned-down end；
+ *   RAIL_END_FOLD 0.23 为端头外移（内缘 lat−0 = 14.5 ≫ 11.106 穿模红线保持，勿内移）。 */
 const RAIL_END_FOLD = 0.23;
 /** 端头沿 tangent 收尾（m）：下压楔的弧长展开 */
 const RAIL_END_RUNOUT = 0.23;
@@ -416,6 +416,9 @@ export interface RailEndSpec {
  * lat = guardrailLateral(s)（满值 14.5）。内缘 = lat − 0（端头只下压外折、不内移）
  * ≫ 11.106 穿模红线。 */
 export function computeRailEndSpecs(): RailEndSpec[] {
+  // V86 P1-C · 北环专用：RAIL_END_CENTERS 是北环现代径流弯特征，南环无现代弯、不生成端头
+  // （否则南环模式下 9500/12310 被 %L 折回 1703/4513 错位）。
+  if (getCurrentMode() !== 'nordschleife') return [];
   const track = getTrack();
   const L = track.length;
   const specs: RailEndSpec[] = [];
@@ -460,13 +463,15 @@ export function buildRailEndTriangles(): THREE.BufferGeometry {
       pos.push(c.x + r.x * lx + u.x * ly, c.y + r.y * lx + u.y * ly, c.z + r.z * lx + u.z * ly);
     };
     // A 梁顶、B 梁底、C 端头下压外折点（先推完再取 f2，防 at() 覆写）
+    // V86 P1-C · C/D ly 0.43→0.05：真下压（端头从梁底 0.43 下压到 0.05，relY 变
+    // [0.83,0.43,0.05,0.05]，出现第三高度层 —— 读作 Armco turned-down end 的向下弯折）。
     P(fc, fr, fu, lat, 0.83);
     P(fc, fr, fu, lat, 0.43);
-    P(fc, fr, fu, latOut, 0.43);
+    P(fc, fr, fu, latOut, 0.05);
     // D 沿 tangent 收尾点
     const sD = ((sp.s + sp.foldDir * RAIL_END_RUNOUT) % L + L) % L;
     const f2 = track.at(sD);
-    P(f2.center, f2.right, f2.up, latOut, 0.43);
+    P(f2.center, f2.right, f2.up, latOut, 0.05);
     // uv：u = 梁高分数（0 底 / 1 顶）、v = s/4（与 beam vScale 4 同口径）
     uv.push(1, sp.s / 4); // A 顶
     uv.push(0, sp.s / 4); // B 底

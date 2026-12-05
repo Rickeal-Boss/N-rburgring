@@ -201,10 +201,12 @@ export class Game {
    */
   private ensureModeForSwitch(): void {
     const ci = fallbackViewIndex(this.views, this.rig.mode);
-    if (ci >= 0) {
-      this.rig.setMode('chase');
-      this.cycleIndex = ci;
-    }
+    if (ci >= 0) this.rig.setMode('chase');
+    // V86 P1-A · 无条件对齐 cycleIndex：原只在 ci>=0（回退发生）时同步，程序化 side(idx3)→GLB 时
+    // mode 仍 side（在 GLB 表内，ci=-1 不回退）但 cycleIndex 残留 3（GLB views 仅 3 档）⇒
+    // 首次 C 键 (3+1)%3=1 → 仍 side（卡一次）。无条件 `max(0, views.indexOf(mode))` 把
+    // cycleIndex 对齐到当前机位在**当前 views 表**的下标（side 在 GLB 表 idx1 ⇒ 首 C 换档）。
+    this.cycleIndex = Math.max(0, this.views.indexOf(this.rig.mode)); // 无条件
   }
   private readonly startedAt = performance.now();
   private loadGateDone = false;

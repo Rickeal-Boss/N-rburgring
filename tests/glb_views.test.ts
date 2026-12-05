@@ -17,6 +17,7 @@ import {
   CYCLE_VIEWS,
   fallbackViewIndex,
   glbCycleViews,
+  nextViewFor,
   type CameraMode
 } from '../src/render/CameraRig';
 
@@ -81,5 +82,23 @@ describe('V84 切换机位回退判据 fallbackViewIndex', () => {
       expect(views[idx]).not.toBe('cabin');
       expect(views[idx]).not.toBe('hood');
     }
+  });
+
+  it('V86 P1-A 程序化 side(idx3) → GLB views 后 cycleIndex 对齐：首次 C 换档（非卡一次）', () => {
+    // 根因：程序化 CYCLE_VIEWS=['chase','hood','cabin','side'] 下 side 是 idx3；切 GLB 后 mode
+    //   仍 side（在 glb=['chase','side','orbit'] 表内，fallbackViewIndex=-1 不回退），但
+    //   cycleIndex 残留 3（GLB 表仅 3 档）⇒ 首次 C (3+1)%3=1 → 仍 side（卡一次）。
+    // 修复（Game.ensureModeForSwitch 无条件对齐）：cycleIndex = max(0, views.indexOf(mode))。
+    const glb = glbCycleViews();
+    const staleCi = CYCLE_VIEWS.indexOf('side'); // 程序化残留 idx3
+    expect(staleCi).toBe(3);
+    const alignedCi = Math.max(0, glb.indexOf('side')); // 无条件对齐 → idx1
+    expect(alignedCi).toBe(1);
+    // 首次 C：aligned 从 idx1 前进到 idx2（orbit），changed=true；stale 从 idx3 前进 (3+1)%3=1 → side 不变
+    const nextAligned = nextViewFor(alignedCi, glb.length);
+    const nextStale = nextViewFor(staleCi, glb.length);
+    expect(glb[nextAligned]).toBe('orbit');
+    expect(glb[nextStale]).toBe('side'); // 卡一次（stale 首次 C 仍 side）
+    expect(nextAligned).not.toBe(nextStale);
   });
 });

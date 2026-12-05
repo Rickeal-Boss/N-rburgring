@@ -977,14 +977,18 @@ export class Drive {
           // V84 压缘脱附滑移注入（K-1 根因修复）：单侧压缘（kerbAsymEff≠0）该侧前轮
           // Fz 卸载 ⇒ 有效侧向抓地不对称 ⇒ 该侧滑移（脱附），直接注入 slipTarget
           // （原 slip 通道不读 curbYaw —— 这是 K-1 maxSlip 只涨 0.0014 的根因）。
-          //   · −sign(lateral)·K·kerbAsymEff：单侧压缘非零、双侧对称（diff=0）归零、
-          //     镜像反号（lateral→−lateral 时 sign·kerbAsym 不变）⇒ F(c) 镜像恒等不破坏；
+          // V86 P0-B（影子已验证）：删 `Math.sign(lateral)` —— 原 −sign·K·kerbAsymEff 在
+          //   lateral→−lateral 时 sign 与 kerbAsymEff（=(curbMagR−curbMagL)·kerbWin，R/L 交换）
+          //   同时反号 ⇒ 乘积**不变**，slip 项不随镜像反号 ⇒ F(c) 镜像恒等被破坏
+          //   （mirrorSlipErr 0.01453）。删 sign 后 lateral→−lateral 时 kerbAsymEff 反号
+          //   ⇒ slip 镜像恒等成立，F(c) 恢复（mirrorSlipErr 0.000398，36×；K-1 3/3 保持）。
+          //   · −K·kerbAsymEff：单侧压缘非零、双侧对称（diff=0）归零，镜像反号 ⇒ F(c) 恒等；
           //   · 随深度单调（kerbAsym ∝ depthR·tierR·speedK）⇒ slip 单调递增可测；
           //   · 窗口 [7.5,8.8] 外恒 0（路肩 ≥8.8 / 路面 ≤7.5 逐位不变）；
           //   · slip 被 clamp ±0.35 有界（maxSlip<0.6 断言兼容）。
           -st.steer * (1 - st.rearGrip) * 0.9 -
             st.steer * oversteer * SLIP_OVERSTEER_GAIN -
-            Math.sign(lateral) * D.kerbSlipGain * kerbAsymEff,
+            D.kerbSlipGain * kerbAsymEff,
           -0.35,
           0.35
         );
