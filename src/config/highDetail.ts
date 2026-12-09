@@ -39,7 +39,8 @@ import type { GpuClass } from './quality';
  *   字节」，可能略高于本常量（含 glTF 容器 header/JSON chunk/贴图 PNG 头等冗余），
  *   且若 `#r83wheelhub=on` / `#r91steermaster=on` 会再叠加大约 +19M（wheel-hub-hi）/
  *   +45M（master 方向盘）——两者默认 OFF，不并进基础常量。
- *   故 HUD 进度条「已接收 MB」略超 100% 属正常，不视为错误。
+ *   （V90 · 删除「进度条略超 100% 属正常」误导句：真机 45.28 vs 45.7 并未超，
+ *   且该句会误导下一轮把「未超」误判成「口径失真」。）
  *
  * r7 ≈47M（body 27M + 双轮 15.1M + …）、yangwang 单 GLB ≈40M 保持原值（本波未实测，
  * 属 r7/yangwang 线路，不在 V88 修复范围）。
@@ -134,9 +135,20 @@ export function onShellCancel(listener: CancelListener): () => void {
 /**
  * 发布取消。幂等：重复调用只是重复通知订阅者（AbortController.abort 本身幂等）。
  * `reason='user'` = 菜单点「停止下载」；`reason='preference'` = 落盘的默认普通车模。
+ *
+ * V90 · `persist` 语义：
+ *   · `persist=true`（默认）：写 `lastCancelReason`（会话取消偏好，`loadExternalShell`
+ *     开头 `isShellLoadCancelled()` 使新适配器**本会话不再下载**高精壳）+ 通知订阅者；
+ *     —— 菜单「停止下载」/ 偏好落盘用此。
+ *   · `persist=false`：只**通知订阅者**（abort 在途 AbortController），**不写**
+ *     `lastCancelReason` —— 语义 = 「中止在途请求」，不是「用户停止下载」。
+ *     Game.toggleCarModel 切模取消用此（审计 §3.1 P0：切一次模后高精壳会话内永久
+ *     不再加载，只能刷新页面恢复；`persist=false` 让新适配器仍可加载高精壳）。
  */
-export function cancelExternalShellLoad(reason: ShellCancelReason = 'user'): void {
-  lastCancelReason = reason;
+export function cancelExternalShellLoad(reason: ShellCancelReason = 'user', persist = true): void {
+  // V90：persist=false 只通知订阅者（abort 在途 AbortController），不写 lastCancelReason
+  //（切模取消是「中止在途请求」，不是「用户停止下载」——后者才落会话偏好）。
+  if (persist) lastCancelReason = reason;
   for (const fn of [...cancelListeners]) {
     try {
       fn(reason);

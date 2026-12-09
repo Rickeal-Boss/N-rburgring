@@ -24,7 +24,7 @@ import {
   type DriveInput
 } from '../src/core/Drive';
 import { autopilotInput } from '../src/core/AutoPilot';
-import { guardrailLateral, railCurveMargin, railInnerAt, railLimitAt } from '../src/track/guardrail';
+import { CAR_HALF_LENGTH, guardrailLateral, railCurveMargin, railInnerAt, railLimitAt, RAIL_SEG, REFLECTOR_OFFSET } from '../src/track/guardrail';
 import { getTrack, getTrackFor, setTrackMode } from '../src/track/nordschleife';
 import { surfaceHeight } from '../src/track/surface';
 import { BRAKE, MS_TO_KMH, SHOULDER, TIRE } from '../src/config/physics';
@@ -690,19 +690,26 @@ describe('V88.1 · 栏杆碰撞体验细化（空气墙软区 / 分级撞击 / �
     input.steer = 1; // 持续压墙
     let maxDv = 0;
     let prev = Math.abs(d.state.speed);
+    let maxSf = 0; // 刮擦阶段峰值反馈（V90：贴墙锁死后 av→0，反馈自然归 0）
     for (let i = 0; i < HZ; i++) {
       d.step(DT, input);
       const cur = Math.abs(d.state.speed);
       maxDv = Math.max(maxDv, Math.abs(cur - prev));
       prev = cur;
+      maxSf = Math.max(maxSf, d.scrapeFeedback);
     }
     // 无硬零突变：最大单帧 Δspeed < 0.3 m/s（旧硬钳 2.0→0 单帧跳变会被此断言抓住）
     expect(maxDv).toBeLessThan(0.3);
-    // 刮擦保持贴墙滑行（非锁死非爆表）
+    // 刮擦阶段反馈激活（V90 契约：滑行刮擦中 av>0 ⇒ sf>0；锁死后停稳 ⇒ sf 归 0 属正确）
+    expect(maxSf).toBeGreaterThan(0);
+    // 速度 ≤ scrapeVMax（柔化刮擦封顶；不爆表）
     expect(Math.abs(d.state.speed)).toBeLessThanOrEqual(DRIVE_MODEL.scrapeVMax + 1e-6);
-    expect(d.scrapeFeedback).toBeGreaterThan(0);
+    // V90 · 持续顶墙（rc>0.35）锁死契约：车真正停住（不再恒 9km/h 滑行）+ wallLocked
+    expect(d.railContactTime).toBeGreaterThan(0.35);
+    expect(d.wallLocked).toBe(true);
+    expect(Math.abs(d.state.speed)).toBeLessThan(0.06);
     console.log(
-      `R: V88.1 (1) scrape maxDv=${maxDv.toFixed(4)} m/s/帧 finalSpd=${(d.state.speed * MS_TO_KMH).toFixed(3)} km/h sf=${d.scrapeFeedback.toFixed(3)}`
+      `R: V88.1 (1) scrape maxDv=${maxDv.toFixed(4)} m/s/帧 maxSf=${maxSf.toFixed(3)} finalSpd=${(d.state.speed * MS_TO_KMH).toFixed(3)} km/h rc=${d.railContactTime.toFixed(3)} locked=${d.wallLocked}`
     );
   });
 
@@ -747,10 +754,8 @@ describe('V88.2 · 全场景穿模/边界/空气墙验证完备性（双模式�
   const HALF = 1.1932; // 高精壳半宽（P0-1 真源；V87 manifest.scale 4.75 / bodyBBox.min.x）
   /** 现代径流弯中心（guardrail.ts MODERN_CENTERS.nordschleife —— 含 4300，共 5 个） */
   const MODERN_NORTH: ReadonlyArray<number> = [4300, 5875, 9500, 12310, 18250];
-  /** 反光片内缘偏移（m）：内缘 = guardrailLateral − 0.085（中心 guardrail−0.05，Box 厚 0.07；
-   *  11.2−0.085=11.115，Track.ts:1417/1450 反光片几何真源）。始终最紧障碍（横幅 guardrail−0.025、
-   *  轮胎墙 12.08+shift、制动牌 12.2+shift 均更外；挡墙 12.425/立柱 11.25 在 base 段 > 反光片）。 */
-  const REFLECTOR_OFFSET = 0.085;
+  // V90 · 反光片内缘偏移（m）：单一真源 = guardrail.ts REFLECTOR_OFFSET（0.05 放置 + 0.035 半厚
+  // = 0.085）。原散写 `const REFLECTOR_OFFSET = 0.085` 与本处移除（从 guardrail 导入，渲染/测试共用）。
 
   afterEach(() => setTrackMode('nordschleife')); // 复原 mode（防污染同文件后续/其他测试）
 
@@ -872,6 +877,28 @@ describe('V88.2 · 全场景穿模/边界/空气墙验证完备性（双模式�
       monoOk++;
     }
     console.log(`R: V88.2 (3c) 现代弯过渡 min() 连续：railLimitAt 过 ${monoOk} 窗单调不降/不升（cos² 无折返）`);
+  });
+
+  it('(4) OBB 穿透 ≤0 对任意 heading（车斜置角点不越护栏内缘，审计 §3.4.3 渲染 bbox 真源）', () => {
+    // V90 · railLimitAt 的 heading 参数把「车斜置时车身 OBB 角点横向投影」计入钳位；
+    // 断言 railLimitAt(s,base,HALF,off) + projHalfWidth(off) ≤ railInnerAt(s)（穿透≤0 对任意
+    // heading）。off=0 走原口径逐位一致（回归兼容），±0.1/±0.25/±0.5 覆盖真实斜置。
+    // ⚠ 现代弯段（railLimitAt=modern 12.0 设计上限）：proj(0.5)=2.364 < 2.4（14.4−12.0），
+    // 车 OBB 角点仍 ≤ 梁内缘（余 0.036m），断言成立。
+    const offsets: ReadonlyArray<number> = [0, 0.1, -0.1, 0.25, -0.25, 0.5, -0.5];
+    const projHalf = (off: number): number =>
+      HALF * Math.abs(Math.cos(off)) + CAR_HALF_LENGTH * Math.abs(Math.sin(off));
+    for (const mode of ['nordschleife', 'suedschleife'] as const) {
+      setTrackMode(mode);
+      const L = getTrackFor(mode).length;
+      for (let s = 0; s <= L; s += 50) {
+        for (const off of offsets) {
+          const pen = railLimitAt(s, DRIVE_MODEL.railLimit, HALF, off) + projHalf(off) - railInnerAt(s);
+          expect(pen).toBeLessThanOrEqual(1e-9); // OBB 角点不越护栏内缘（穿透≤0 对任意 heading）
+        }
+      }
+      console.log(`R: V90 (4) ${mode} OBB 穿透≤0 对 heading∈{0,±0.1,±0.25,±0.5}（全 s 步 50 扫描）`);
+    }
   });
 });
 
@@ -1477,10 +1504,12 @@ describe('V89 · 护栏弯道弦切曲率余量（防车穿梁，审计实测 Ka
     }
     // 连续：R 大时 margin→0、cos² 平滑，无跳变（防 V88.2 空气墙无跳变契约破坏）
     expect(maxStep).toBeLessThanOrEqual(0.03);
-    // 弯道内移：Karussell R=30.8（审计实测 86.6mm，解析 88.5mm）
+    // 弯道内移：Karussell R≈30.8（审计实测 86.6mm，旧公式解析 88.5mm；V90 内半径口径解析 ~102mm）
     const karr = railCurveMargin(20675);
     expect(karr).toBeGreaterThan(0.07);
-    expect(karr).toBeLessThan(0.10);
+    // V90 · 内弯侧最小半径（r = R − rl）口径：Karussell 解析 ~102mm（> 旧公式 88.5mm，
+    // 更保守，审计 §3.2 P1「内弯侧仍欠 13~18mm」修复）。上限放宽到 0.12 容纳 R 波动。
+    expect(karr).toBeLessThan(0.12);
     // railInnerAt ≤ guardrailLateral − RAIL_BEAM（弯道内移非负；直道 =0）
     for (const s of [0, 4300, 5875, 9500, 12310, 18250, 20675]) {
       expect(railInnerAt(s)).toBeLessThanOrEqual(guardrailLateral(s) - 0.10 + 1e-9);
@@ -1502,5 +1531,78 @@ describe('V89 · 护栏弯道弦切曲率余量（防车穿梁，审计实测 Ka
     // 物理余量 RAIL_BEAM=0.10 恒被曲率余量精确补偿 ⇒ 渲染净空 ≈ RAIL_BEAM（非压到 20mm 脆弱）
     expect(minClear).toBeGreaterThanOrEqual(0.05);
     console.log(`R: V89 (2) renderClear min=${minClear.toFixed(4)}m（≥0.05，梁薄带下不穿，余量恢复 ~RAIL_BEAM）`);
+  });
+});
+
+describe('V90 · wallLocked 真实转向路径可触发（审计 §3.0/§五.2 P0）+ 弦切内半径口径（§3.2/§五.4 P1）', () => {
+  afterEach(() => setTrackMode('nordschleife'));
+
+  it('(1) steer=+0.30 持续顶墙 3s ⇒ wallLocked=true、|speed|·3.6<0.1 km/h、rc>0.35', () => {
+    // 审计 W7 变体：真实向墙打方向（非人为每步外推 0.05m）。V89.1 实测 steer=+0.30 顶墙 3s
+    // 只降到 5.18 km/h、lockFrames=0、wallLocked 恒 false（软区反复清零 rc）。
+    // V90 修复：硬钳判据加 wallHysteresis 迟滞 + 软区不清零 rc ⇒ rc 连续累计 >0.35 ⇒ wallLocked。
+    setTrackMode('nordschleife');
+    const d = new Drive();
+    d.teleportTo(STRAIGHT_S);
+    const f = getTrack().at(STRAIGHT_S);
+    // 注入贴近护栏（lat=10.0，外缘 11.2 > railInner 11.10 硬钳区）+ 中速前进，steer=+0.30 持续向墙
+    d.state.x = f.center.x + f.right.x * 10.0;
+    d.state.z = f.center.z + f.right.z * 10.0;
+    d.state.heading = Math.atan2(f.tangent.x, f.tangent.z);
+    d.state.lateral = 10.0;
+    d.state.speed = 15 / MS_TO_KMH;
+    const input = makeInput();
+    input.throttle = 1;
+    input.steer = 0.3; // 真实向墙打方向（非人为每步外推）
+    let lockFrames = 0;
+    for (let i = 0; i < HZ * 3; i++) {
+      d.step(DT, input);
+      if (d.wallLocked) lockFrames++;
+    }
+    // 真实操作路径：wallLocked 必须触发（审计 W7 steer=+0.30 曾恒 false、lockFrames=0）
+    expect(d.wallLocked).toBe(true);
+    expect(lockFrames).toBeGreaterThan(0);
+    expect(Math.abs(d.state.speed) * MS_TO_KMH).toBeLessThan(0.1);
+    expect(d.railContactTime).toBeGreaterThan(0.35);
+    console.log(
+      `R: V90 (1) wallLocked steer=+0.30 wallLocked=${d.wallLocked} lockFrames=${lockFrames}` +
+        ` rc=${d.railContactTime.toFixed(3)} speed=${(d.state.speed * MS_TO_KMH).toFixed(3)} km/h`
+    );
+  });
+
+  it('(2) 弦切内半径口径：南环 s=0/7740 + 北环 Karussell 20675（railCurveMargin = r·(1−cos(Δs/2r))）', () => {
+    // V90 · railCurveMargin 用内弯侧最小半径 r = R − rl（最保守）；断言与生产公式逐位一致，
+    // 且 > 旧外半径公式（V89 内弯侧低估 13~18mm，审计 §3.2 P1）。
+    // 南环（近距 Armco 全程）：s=0 / s=7740（起终点发夹，审计实测 88.34/80.59mm）
+    setTrackMode('suedschleife');
+    const Ls = getTrackFor('suedschleife').length;
+    for (const s of [0, Ls]) {
+      const f = getTrack().at(s);
+      const k = Math.abs(f.curvature);
+      const rl = guardrailLateral(s);
+      if (k < 1e-6) {
+        expect(railCurveMargin(s)).toBe(0);
+        continue;
+      }
+      const r = Math.max(1, 1 / k - rl); // 内弯侧最小半径（最保守）
+      const expectVal = r * (1 - Math.cos(RAIL_SEG / (2 * r)));
+      expect(railCurveMargin(s)).toBeCloseTo(expectVal, 9);
+      expect(railInnerAt(s)).toBeLessThanOrEqual(rl - 0.10 + 1e-9);
+    }
+    // 北环 Karussell 20675：内半径口径 > 旧外半径公式 0.0885（Karussell R≈30.8 解析 ~102mm）
+    setTrackMode('nordschleife');
+    const f = getTrack().at(20675);
+    const k = Math.abs(f.curvature);
+    const rl = guardrailLateral(20675);
+    expect(k).toBeGreaterThan(1e-6);
+    const r = Math.max(1, 1 / k - rl);
+    const expectVal = r * (1 - Math.cos(RAIL_SEG / (2 * r)));
+    expect(railCurveMargin(20675)).toBeCloseTo(expectVal, 9);
+    expect(railCurveMargin(20675)).toBeGreaterThan(0.095); // 内半径口径 > 旧 0.0885
+    expect(railInnerAt(20675)).toBeLessThanOrEqual(rl - 0.10 + 1e-9);
+    console.log(
+      `R: V90 (2) Karussell@20675 margin=${railCurveMargin(20675).toFixed(4)}m` +
+        `（内半径口径 > 旧外半径 0.0885） railInner=${railInnerAt(20675).toFixed(4)}`
+    );
   });
 });

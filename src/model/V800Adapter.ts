@@ -103,6 +103,14 @@ export interface CarLike {
    * 未实现（可选）⇒ Game 读 `car.wheelRadiusM ?? lastWheelRadiusM` 兜底。
    */
   readonly wheelRadiusM?: number;
+  /**
+   * V90 · 当前车体半宽（米，可选）。V800 返回闭包 halfWidthM：程序化真源 = 护栏碰撞
+   * 高度带 [0.5,0.9]m 实测（前轮拱内衬最宽 ≈1.15，非车门标称 VEHICLE.widthM/2=1.006），
+   * 外部壳装配后 = shell.manifest.scale × |shell.manifest.bodyBBox.min.x|（1.1932）；GLB 单 mesh 返回
+   * 测量值×GLB_SCALE（异步加载完成前回退 VEHICLE.widthM/2）；R7/Yangwang 未实现（可选）
+   * ⇒ Game 读 `car.halfWidthM ?? CAR_HALF_WIDTH_MAX` 兜底。
+   */
+  readonly halfWidthM?: number;
   spinWheels(dist: number, dt: number): void;
   /** R157-C 簧下轮跳（可选）：车轮不随车身侧倾/俯仰（簧下贴地）。仅 V800 实现（R7/Yangwang 无）。 */
   applyWheelSuspension?(roll: number, pitch: number): void;
@@ -5348,6 +5356,33 @@ const R48_LAMP_TONE: boolean =
   // ⚠ 显式 `: number`：VEHICLE 是 `as const` ⇒ VEHICLE.wheelRadiusM 为字面量 0.382 类型，
   // 不标注会推断成字面量，装配后赋 shell.wheelRadius（number）报 TS2322。
   let wheelRadiusM: number = VEHICLE.wheelRadiusM;
+  /**
+   * V90 · 当前车体半宽（**单一真源**，Game 碰撞注入）。
+   * 初值 = 程序化车身在**护栏碰撞高度带**的实测半宽：遍历 body 可见 mesh，取「bbox 与
+   * 护栏梁高度带 [0.5, 0.9]m 相交」者的 max(|x|)（镜像对称取正侧）。审计「程序化 1.006」
+   * 是车门标称宽（VEHICLE.widthM/2），但前轮拱内衬 `r22-arch-liner-*` 实测 1.15 才是
+   * 碰撞最宽点（车体绕 Y 轴 π 对称）；高后视镜（min.y≈1.08+，在梁顶 0.845 上方穿过、
+   * 不与低梁碰撞）被 bbox 下缘 > 0.9 排除。⚠ 若用审计 1.006 会致轮拱内衬穿梁 0.144m
+   * （穿透>0，违背 P0-1 契约）；用 1.15 是碰撞真实半宽（比旧 1.20 上限更贴车、更安全）。
+   * 外部壳装配成功（shellMounted）后更新为 `shell.manifest.scale × |bodyBBox.min[0]|`
+   * （=4.75×0.251205≈1.1932，高精壳真实半宽）；装配失败/回滚保持程序化半宽。
+   * ⚠ 用 `manifest.scale × bodyBBox`（世界尺度）非组件坐标；wheelRadiusM 同款 getter 模式。
+   */
+  let halfWidthM: number = (() => {
+    body.updateMatrixWorld(true);
+    let w = 0;
+    body.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (!m.isMesh || !m.visible) return;
+      const b = new THREE.Box3().setFromObject(m);
+      // 护栏梁高度带（梁 y≈0.78、顶≈0.845）：与带相交的 mesh 才可能碰梁；后视镜（min.y>0.9）
+      // 在梁上方穿过、不碰。兜底 VEHICLE.widthM/2（理论不可达）。
+      if (b.max.y < 0.5 || b.min.y > 0.9) return;
+      const hw = Math.max(Math.abs(b.min.x), Math.abs(b.max.x));
+      if (hw > w) w = hw;
+    });
+    return w || VEHICLE.widthM / 2;
+  })();
 
   /* ══════════════ W1 · 幂等可见性状态表（收敛旧 ①②③④⑤ 五套显隐系统）══════════════
    * 病根（同 R74 R7，见 R7Adapter.ts 同名块 + 《致主理人_车内视角穿帮结构性结论》§3.2）：
@@ -5956,6 +5991,10 @@ const R48_LAMP_TONE: boolean =
     // 已早退）⇒ 置 shellMounted=true，exteriorShellReady 才成立，程序化外观交由壳接管。
     shellMounted = true;
     wheelRadiusM = shell.wheelRadius; // P1-2：外部轮接管，滚动半径切到 manifest 口径
+    // V90 · 外部壳装配成功 ⇒ 半宽切到世界尺度真源（manifest.scale × |bodyBBox.min[0]|
+    // = 4.75×0.251205 ≈ 1.1932，高精壳真实半宽）。⚠ 用 manifest.scale×bodyBBox 非组件坐标；
+    // 装配失败/回滚保持程序化半宽（程序化外观仍全权，碰撞口径不突变）。
+    halfWidthM = shell.manifest.scale * Math.abs(shell.manifest.bodyBBox.min[0]);
     setFxWheelOffsets(wheelOffsetsWorldXZ(shell.manifest));
     console.info(
       `[V800Adapter] R44 外部壳就绪：body ${shell.manifest.tri.body} tri + 4 轮，` +
@@ -6083,6 +6122,14 @@ const R48_LAMP_TONE: boolean =
      */
     get wheelRadiusM() {
       return wheelRadiusM;
+    },
+    /**
+     * V90 · 当前车体半宽（程序化 body bbox 实测 / 外部壳装配后 manifest.scale×bodyBBox）。
+     * Game 切换模型/选车时按它注入 Drive 半宽（程序化 1.006 vs 高精壳 1.1932，窄车不再被
+     * 1.20 保守上限提前钳位）；QA 探针 / 测试锁单一真源。
+     */
+    get halfWidthM() {
+      return halfWidthM;
     },
     spinWheels(dist: number, _dt: number): void {
       const raw = (dist / wheelRadiusM) * MS_TO_RPM_SCALE;

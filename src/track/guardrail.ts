@@ -113,10 +113,27 @@ export function isModernAt(s: number): boolean {
 export const RAIL_BEAM = 0.10;
 
 /**
+ * V90 · 反光片横向放置偏移（m，梁内侧）：Track.ts 放置用，单一真源。
+ * 原散写 `guardrailLateral(s) - 0.05`（Track.ts:1450）与 `REFLECTOR_OFFSET=0.085`
+ * （tests/gt3_extreme.test.ts:753）两处不共享；本常量把放置偏移提出，渲染/测试共用。
+ */
+export const REFLECTOR_LAT_OFFSET = 0.05;
+/** V90 · 反光片内缘相对 guardrailLateral 的偏移（m）= 放置偏移 + 半厚 0.035（Box 厚 0.07）；
+ *  测试「障碍净空」用此内缘，单一真源（原散写 tests/gt3_extreme.test.ts:753）。 */
+export const REFLECTOR_OFFSET = REFLECTOR_LAT_OFFSET + 0.035; // 0.085
+
+/**
+ * V90 · 车体半长（m，OBB 横向投影用）= VEHICLE.lengthM/2 = 5.495/2 = 2.7475。
+ * R7/Yangwang 未细化，统一保守（取 V800 最长）；`railLimitAt` heading 参数用它把
+ * 车斜置时的车长纵向投影计入横向包络（审计 §3.4.3 渲染 bbox 真源）。
+ */
+export const CAR_HALF_LENGTH = 2.7475;
+
+/**
  * V89 · 护栏梁段长（m）：梁体 `buildRibbon` 段长 ≈ track.length/round(L/4) ≈ 4m
  * （Track.ts:1304-1307；审计复核：立柱 5m、梁体 4m 采样）。
  */
-const RAIL_SEG = 4;
+export const RAIL_SEG = 4;
 
 /**
  * V89 · 弯道弦切曲率余量（m）：护栏梁沿弧长按 4m 段直线采样，弯道处弦线中点相对
@@ -125,14 +142,19 @@ const RAIL_SEG = 4;
  * RAIL_BEAM=0.10 薄带下仅余 20mm（脆弱，R<40m 或梁加厚即真穿）。railLimitAt 减此项把车在
  * 弯道钳得更靠内（防 R<40m 弯道车穿梁）。R 大时 (1−cos(Δs/(2R)))→0 **连续**（无跳变，保
  * V88.2 空气墙无跳变契约）。纯函数（getTrack().at() 复用对象，读 f.curvature 标量后即弃）。
+ *
+ * V90 · 改用**内弯侧最小半径**（最保守）：梁实际内缘沿弧线向圆心偏移，其半径 = R − rl
+ * （非中心线 R，也非外半径 R+rl —— V89 混用外半径 (R+rl)·(1−cos(Δs/(2R))) 在内弯侧
+ * 低估 13.4~17.5mm，Karussell 仍可能穿梁；审计 §3.2 P1）。
  */
 export function railCurveMargin(s: number): number {
   const f = getTrack().at(s);
   const k = Math.abs(f.curvature); // 曲率（带符号，取绝对值；单位 1/m）
   if (k < 1e-6) return 0;
-  const R = 1 / k;
-  const rl = guardrailLateral(s);
-  return (R + rl) * (1 - Math.cos(RAIL_SEG / (2 * R)));
+  // V90 · 用内弯侧最小半径（最保守）：梁实际内缘沿弧线向圆心偏移，r = R − rl；
+  // 修复 V89 混用外半径 (R+rl) 导致内弯侧低估 13~18mm（Karussell 穿梁风险）。
+  const r = Math.max(1, 1 / k - guardrailLateral(s));
+  return r * (1 - Math.cos(RAIL_SEG / (2 * r)));
 }
 
 /**
@@ -157,10 +179,20 @@ export function railInnerAt(s: number): number {
  * @param s        弧长
  * @param base     基准 railLimit（车中线，无现代弯处）
  * @param halfWidth 车体半宽 m（缺省 CAR_HALF_WIDTH_MAX；Game 装配后按当前车半宽）
+ * @param headingOffset 车 heading 与道路切向夹角（rad）；0 = 车与墙平行（缺省，与原行为逐位一致）
  */
-export function railLimitAt(s: number, base: number, halfWidth: number = CAR_HALF_WIDTH_MAX): number {
+export function railLimitAt(
+  s: number,
+  base: number,
+  halfWidth: number = CAR_HALF_WIDTH_MAX,
+  headingOffset = 0 // V90 · 车 heading 与道路切向夹角（rad）；0 = 车与墙平行
+): number {
   const modern = base + (RAIL_LIMIT_MODERN - base) * modernWeight(s);
+  // V90 · OBB 横向半宽（含车长投影项）：车斜置（heading≠road tangent）时外接半宽 =
+  // halfWidth·|cos| + halfLength·|sin|（车身局部 OBB 在道路右向的投影）。
+  // ⚠ headingOffset=0 时 proj=halfWidth（与原行为逐位一致，不破坏既有断言）。
+  const proj = halfWidth * Math.abs(Math.cos(headingOffset)) + CAR_HALF_LENGTH * Math.abs(Math.sin(headingOffset));
   // V89 弯道弦切曲率余量（护栏梁 4m 采样内切 ⇒ 弯道钳更靠内，防车穿梁；R 大时连续 →0）。
   // ⚠ 判定/钳位同源：railInnerAt 同减 railCurveMargin（车外缘=护栏实际内缘，贴墙判定可触发）。
-  return Math.min(modern, railInnerAt(s) - halfWidth);
+  return Math.min(modern, railInnerAt(s) - proj);
 }

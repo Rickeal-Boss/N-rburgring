@@ -279,8 +279,12 @@ export class Game {
     // V88 · dev-phys 协作：贴墙判定车宽（CAR_HALF_WIDTH_MAX=1.20 保守上限，涵盖 V800
     // 宽 2.006/2=1.003 与更窄 R7）。未落地时 no-op（类型守卫可选调用）；落地后按车宽钳位。
     // V88 · dev-phys 协作（Drive.ts:637 setHalfWidth）：贴墙判定车宽。
-    // V89 D-2：单一真源 CAR_HALF_WIDTH_MAX（1.20，V800 高精壳半宽 1.1932 + 余量；保守上限
-    // 涵盖程序化壳 1.006）。Drive 装配后按当前车半宽覆盖（setHalfWidth 由 selectCar 注入）。
+    // V89 D-2：单一真源 CAR_HALF_WIDTH_MAX（1.20，V800 高精壳半宽 1.1932 + 0.0068 余量）。
+    // V90 · 构造时 `this.car` 尚未 build（见下方 308 行），此处只能先落保守上限；待
+    // `this.car` build 完成后（309 行后）按当前车 `halfWidthM`（CarLike getter）覆盖注入
+    // —— 程序化 V800 实测 1.1500（护栏碰撞高度带 [0.5,0.9]m 轮拱内衬最宽，非车门标称
+    // 1.006；旧口径恒注入 1.20 上限，窄车被提前钳位/软区提前触发）。
+    // 无 `halfWidthM` 的车型（R7/Yangwang）回落 CAR_HALF_WIDTH_MAX。
     this.drive.setHalfWidth(CAR_HALF_WIDTH_MAX);
     // Hud 是字段初始化器（早于本构造体、按默认北环建图）⇒ 按实际模式重算小地图/标签
     this.hud.setTrack(this.mode);
@@ -307,6 +311,9 @@ export class Game {
     //   车只是视觉，Drive 物理不受影响。selectCar 换车时重建本适配器）
     this.car = this.buildCarAdapter(this.carId, this.carHash);
     this.scene.add(this.car.root);
+    // V90 · 构造后按当前车半宽重注入（`this.car` 此时已 build，程序化半宽可用；
+    // 详见 284 行注释 —— 旧口径恒注入 CAR_HALF_WIDTH_MAX 1.20，窄车被提前钳位）。
+    this.drive.setHalfWidth(this.car.halfWidthM ?? CAR_HALF_WIDTH_MAX);
     this.fx = new FxSystems(this.scene, quality.tier);
     this.postfx = new Postfx(this.renderer, this.scene, this.rig.camera, quality);
 
@@ -439,7 +446,10 @@ export class Game {
     // ④ 换 drive 模型（new Drive 构造已 resetToStart 到当前赛道起点）
     this.drive = new Drive(getDriveModel(carId));
     // V88 · dev-phys 协作：换车（selectCar）重建 Drive，同样注入贴墙车宽（语义同构造）。
-    this.drive.setHalfWidth(CAR_HALF_WIDTH_MAX); // V89 D-2：车宽单一真源（见构造处注释）
+    // V90 · 按当前车 `halfWidthM`（CarLike getter）注入；无则回落 CAR_HALF_WIDTH_MAX。
+    // 旧口径恒注入 1.20 保守上限，窄车（程序化 1.006 / R7 更窄）被提前约 0.2m 钳位、
+    // 空气墙软区提前触发（审计 §3.3 P1）。
+    this.drive.setHalfWidth(this.car.halfWidthM ?? CAR_HALF_WIDTH_MAX);
     this.drive.onImpact = (strength, x, y, z) => this.onImpact(strength, x, y, z);
     // V88.1 · 换车重建 Drive 同样重绑刮擦回调（语义同构造）
     this.drive.onScrape = (s) => this.onScrape(s);
@@ -734,7 +744,11 @@ export class Game {
     // 未完成的壳加载（AbortController 全链路 abort），避免「旧壳加载中 + 新资产并发」
     // 双套资产抢占（切模闪黑块根因之一）。取消后 loadExternalShell 走 null 回退（返回
     // null ⇒ 适配器保持程序化外观），无泄漏、无新资产并发。
-    cancelExternalShellLoad('user');
+    // V90 · persist=false：只中止当前在途外部壳加载，**不清除会话取消偏好**（新适配器
+    // 仍可加载高精壳）—— 审计 §3.1 P0：此前 `persist=true` 把 lastCancelReason 写成
+    // 会话级锁，切一次模后高精壳本会话永久不再加载（只能刷新页面恢复）。菜单「停止
+    // 下载」仍用 `persist=true`（那是用户真实取消偏好）。
+    cancelExternalShellLoad('user', false); // V90：abort 在途，但不落会话取消锁（新适配器仍可加载高精壳）
     this.modelSwitchInProgress = true;
     const next = toggleModelTarget(this.useGlb);
     // ① dispose 旧车（含 GLB 异步加载中：dispose 置 disposed 标志，加载回调早退零泄漏）
@@ -761,6 +775,10 @@ export class Game {
               : undefined) ?? undefined
         );
     this.scene.add(this.car.root);
+    // V90 · 切模后按新适配器半宽重注入（切模只换视觉，Drive 物理零影响；但车宽是
+    // 碰撞口径，程序化↔高精壳半宽不同（1.006 vs 1.1932）⇒ 重建适配器后必须按当前
+    // car.halfWidthM 覆盖 Drive 半宽，否则旧半宽残留（审计 §3.3 P1）。
+    this.drive.setHalfWidth(this.car.halfWidthM ?? CAR_HALF_WIDTH_MAX);
     // ③ 重绑 interiorViews / applyVisibility / rig 内饰机位（profile/cameraScale 不变）
     const interiorViews = (this.car as CarLike & { interiorViews?: InteriorViews }).interiorViews ?? null;
     this.applyVisibility = (

@@ -17,7 +17,7 @@
  */
 import * as THREE from 'three';
 import { getTrack, getCurrentMode, selectApexes, KARUSSELL_S } from '../track/nordschleife';
-import { guardrailLateral, gravelOuter, guardrailShiftAt } from '../track/guardrail';
+import { guardrailLateral, gravelOuter, guardrailShiftAt, REFLECTOR_LAT_OFFSET } from '../track/guardrail';
 import { KERB_LIP, SHOULDER_OUTER, SHOULDER_Y_OUTER, crownHeightAt, shoulderSurfaceY, terrainHeight } from '../track/surface';
 import { mergeSafe } from '../util/geo';
 import { makeLcg } from '../util/math';
@@ -1440,14 +1440,15 @@ export class Track {
       const f = track.at(s);
       const heading = Math.atan2(f.tangent.x, f.tangent.z);
       rq.setFromAxisAngle(up, heading);
-      // 反光片贴上梁内侧（guardrailLateral − 0.05），随护栏分段外移（现代弯 14.5）。
+      // 反光片贴上梁内侧（guardrailLateral − REFLECTOR_LAT_OFFSET），随护栏分段外移（现代弯 14.5）。
       // R-BUG（可选）内缘侵入修复：原偏移 −0.1 ⇒ reflLat=11.1、Box 厚 0.05 ⇒ 内缘
       // 11.075 < 车走廊红线 11.100（railLimit 9.907 + 车半宽 1.1932）→ 侵入 3.1cm。
       // P1-3 改 −0.06（厚 0.05）⇒ 内缘 11.14−0.025=11.115 > 11.100（余 9mm）。
       // P1-4 反光片加厚 0.05→0.07 但**只能向外加厚**（内缘 ≤11.115 穿红线）⇒ 偏移再收
       // 至 −0.05 ⇒ reflLat=11.15、内缘 11.15−0.035=11.115（9mm 余量不变）、外缘
       // 11.185<11.2 不穿梁；现代弯 reflLat=14.45、内缘 14.415 > 走廊 13.006（余 1.41m）。
-      const reflLat = guardrailLateral(s) - 0.05;
+      // V90 · −0.05 用 REFLECTOR_LAT_OFFSET 单一真源（guardrail.ts 导出，测试共用）。
+      const reflLat = guardrailLateral(s) - REFLECTOR_LAT_OFFSET;
       for (const side of [-1, 1]) {
         p.set(
           f.center.x + f.right.x * side * reflLat + f.up.x * 0.78,

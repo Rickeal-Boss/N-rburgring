@@ -178,6 +178,16 @@ export function createGlbCarAdapter(url: string, opts?: { scale?: number }): Car
     get wheelRadiusM() {
       return VEHICLE.wheelRadiusM;
     },
+    // V90 · 当前车体半宽（GLB 单 mesh）：异步加载完成前回退 VEHICLE.widthM/2（=1.003，
+    // config/physics 真源）；加载完成后用 Box3.setFromObject(model) 世界 bbox 测 max.x
+    // （model 已带 GLB_SCALE 挂 body 树，setFromObject 经 world matrix 含 scale，无需再乘）。
+    // ⚠ 车体绕 Y 轴 π 对称（body.rotation.y=π ⇒ x→−x），世界 AABB 半宽 = max(|min.x|,|max.x|)。
+    get halfWidthM() {
+      if (!model || model === placeholder) return VEHICLE.widthM / 2;
+      model.updateWorldMatrix(true, true);
+      const b = new THREE.Box3().setFromObject(model);
+      return Math.max(Math.abs(b.min.x), Math.abs(b.max.x));
+    },
     // 单 mesh 整车：以下均为空操作（无法分离轮子/灯/内饰/仪表）
     spinWheels() {},
     applyWheelSuspension() {},

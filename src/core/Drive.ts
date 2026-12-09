@@ -17,7 +17,7 @@
  */
 import { BRAKE, DRIVE as DRIVE_POWER, GRAVITY, MS_TO_KMH, SHOULDER, TIRE, VEHICLE } from '../config/physics';
 import { getTrack } from '../track/nordschleife';
-import { CAR_HALF_WIDTH_MAX, gravelOuter, RAIL_BEAM, railInnerAt, railLimitAt } from '../track/guardrail';
+import { CAR_HALF_LENGTH, CAR_HALF_WIDTH_MAX, gravelOuter, RAIL_BEAM, railInnerAt, railLimitAt } from '../track/guardrail';
 import { surfaceHeight, gripAt } from '../track/surface';
 import { nextCornerAt } from '../track/cornerData';
 import { clamp, damp } from '../util/math';
@@ -224,6 +224,13 @@ export const DRIVE_MODEL = {
   softZone: 0.3,
   /** V88.1 空气墙软区横向推回系数（m/s·满深度）：向路内渐进推回速度（速度加权：低速可贴 railInner） */
   softWallK: 0.8,
+  /**
+   * V90 · 贴墙硬钳迟滞（m）：railLimitAt 钳位后 outerEdge=railInner，`outerEdge > railInner`
+   * 判据在浮点/软区推回下不稳（审计 §3.0 P0：真实转向顶墙时 wallLocked 一次都不触发）。
+   * 用 −wallHysteresis 迟滞让硬钳判据可靠触发（真实转向顶墙 ⇒ rc 连续累计 ⇒ wallLocked）。
+   * 不影响穿透≤0（钳位仍 ≤ railInner，车被更早 5mm 钳住，更保守）。
+   */
+  wallHysteresis: 0.005,
   /** V88.1 重撞阈值（m/s 法向撞击速度）：av>此值 = 重撞（强 latBounce + 强晃动 + onImpact 强）；
    *  1.2<av≤此值 = 中撞（现 railKeep 0.9 + 二阶晃动）；av≤1.2 = 刮擦（onScrape，不触发撞击演出）。 */
   impactStrong: 6,
@@ -646,9 +653,11 @@ export class Drive {
   /**
    * V88 P0-1 车宽单源：碰撞车体半宽 m。
    * 缺省 CAR_HALF_WIDTH_MAX=1.20（高精壳 1.1932 + 余量）；Game 装配后按当前车半宽
-   * `setHalfWidth()` 覆盖（程序化壳 1.006 ⇒ railLimit 10.094、高精壳 1.1932 ⇒ 9.907）。
+   * `setHalfWidth()` 覆盖（V90 程序化壳实测 **1.15** ⇒ railLimit ~9.95、高精壳 1.1932 ⇒ 9.907，
+   * 均按护栏内缘 11.10 反推；原 V88 注释「程序化 1.006」是车门标称，已由 V90 实测 1.15
+   * 取代——轮拱内衬才是碰撞最宽点）。
    * 护栏碰撞用真实外缘（|lateral|+halfWidthM）判定/推回 —— 修复 V87 高精壳
-   * 「车宽错配 1.006 vs 1.1932」致车穿 0.518m 双梁横杆。
+   * 「车宽错配（程序化 vs 1.1932）」致车穿 0.518m 双梁横杆。
    */
   halfWidthM: number = CAR_HALF_WIDTH_MAX;
   /** V88 P0-2 贴墙钳停：护栏持续接触累计 s（getter 只读，Game 读：>0.35 ⇒ 停轮） */
@@ -1170,17 +1179,30 @@ export class Drive {
     //   · 柔化低速蹭栏杆：刮擦分支 scrapeVMax 封顶 + exp(−scrapeDragK·dt) 渐进摩擦
     //     （替换 railContactTime>0.35 ⇒ speed=0 硬钳；高速单次撞击 railKeep 0.9 保速不封顶，
     //     不破坏护栏 0 帧 / 100-0 / K-1）。
+    // V90 · ①硬钳判据带 wallHysteresis 迟滞（railLimitAt 钳位后 OBB 外缘=railInner，`>` 在
+    //   浮点/软区推回下不稳 ⇒ 真实转向顶墙 wallLocked 一次都不触发，审计 §3.0 P0）；
+    //   ②软区**不清零** rc（仅远离护栏的 else 分支才清零）——真实顶墙 rc 连续累计 >0.35；
+    //   ③判据/钳位用 OBB 外接横向半宽（含车长投影项，车斜置时角点才是真正贴墙点），
+    //   与 railLimitAt 的 heading 参数同源（审计 §3.4.3 渲染 bbox 真源）。
     this.impactCooldown = Math.max(0, this.impactCooldown - dt);
-    const railLimit = railLimitAt(s, D.railLimit, this.halfWidthM);
+    // V90 · 车 heading 与道路切向夹角（rad），钳 ±0.6（34°）防大角度甩尾过钳（OBB 投影
+    // 在半长 2.7475 时过紧）；headingOffset=0（车平行墙）走原口径逐位一致。
+    const roadHeading = Math.atan2(f.tangent.x, f.tangent.z);
+    const headingOffset = clamp(wrapAngle(st.heading - roadHeading), -0.6, 0.6);
+    const railLimit = railLimitAt(s, D.railLimit, this.halfWidthM, headingOffset);
     // V89 · 护栏**实际**梁内缘（弯道弦切内移后，guardrail.ts 单源 railInnerAt）。
     // ⚠ 必须与 railLimitAt 同源（同减 railCurveMargin）：车被钳到 railLimit 时外缘 = 梁实际
     // 内缘（贴墙判定 `outerEdge>railInner` 可靠触发，否则 railLimit 钳到判定内侧 0.3mm ⇒
     // 贴墙累计/刮擦静默失效 —— V89 实测 railInner 用 guardrailLateral−railBeam 时 rc 0.12s）。
     const railInner = railInnerAt(s); // 护栏梁内缘（guardrailLateral − railBeam − 曲率余量）
     const airStart = railInner - D.softZone; // 空气墙软区内缘（车外缘越过即进入软区）
-    const outerEdge = Math.abs(lateral) + this.halfWidthM; // 真实车外缘
-    if (outerEdge > railInner) {
-      // ── 实体硬钳（P0-1 穿透≤0：车外缘不越护栏内缘）──
+    // V90 · OBB 外接横向半宽（含车长投影项）：车斜置时角点才是真正贴墙点，判据/钳位同源。
+    const obbHalfWidth =
+      this.halfWidthM * Math.abs(Math.cos(headingOffset)) +
+      CAR_HALF_LENGTH * Math.abs(Math.sin(headingOffset));
+    const outerEdge = Math.abs(lateral) + obbHalfWidth; // OBB 角点横向投影（真实车外缘）
+    if (outerEdge > railInner - D.wallHysteresis) {
+      // ── 实体硬钳（P0-1 穿透≤0：车 OBB 角点不越护栏内缘）──
       this._railContactTime += dt;
       const sign = lateral > 0 ? 1 : -1;
       const lat = sign * railLimit;
@@ -1225,23 +1247,14 @@ export class Drive {
       if (av <= 1.2) this.onScrape?.(this._scrapeFeedback);
       // V88 低速持续顶墙不再一帧弹离（av<4 ⇒ 清除 latBounce，车贴墙顶住而非反复弹回）
       if (av < 4) this.latBounce = 0;
-      // V89 · 持续贴墙锁死：railContactTime>0.35（持续顶墙）⇒ 沿墙速度**先封顶 scrapeVMax**
-      // （油门不能超，修 P0-2 沿墙加速 bug），再按**墙摩擦恒定减速度 scrapeStopDecel**削到 0
-      // （替代 V88.1「恒 9km/h 滑行」—— 用户真机报障「撞栏杆速度不会停止、车轮依旧滚动」）。
-      // 到达 ≈0 后保持 0 且置 wallLocked（Game 据此钳轮速 0，车停轮停）；倒车/转向离开
-      // （不再贴墙，rc 复位）自动解除。单次撞击（弹离 rc<0.35）不触发 —— 保留高速单次
-      // 撞击 railKeep 0.9 切向保速（断言「av>6 后 speed≈0.9v」）。
-      if (this._railContactTime > 0.35) {
-        if (Math.abs(st.speed) > D.scrapeVMax) st.speed = Math.sign(st.speed) * D.scrapeVMax;
-        const sgn = Math.sign(st.speed);
-        const next = sgn * Math.max(0, Math.abs(st.speed) - D.scrapeStopDecel * dt);
-        st.speed = Math.abs(next) < 0.06 ? 0 : next;
-      }
-      this._wallLocked = this._railContactTime > 0.35 && Math.abs(st.speed) < 0.06;
+      // V90 · 持续贴墙锁死（rc>0.35）速度削到 0 统一在分支外应用（见下方注释）——
+      // 原实现放本分支 ⇒ 软区帧油门重加速、平衡 ~1.7km/h，wallLocked 永不触发。
     } else if (outerEdge > airStart) {
       // ── 空气墙软区（渐进横向阻力 + 纵向微减速）──
-      this._railContactTime = 0; // 软区非硬钳，不累计贴墙
-      this._wallLocked = false; // 离开硬钳区 ⇒ 解除贴墙锁死
+      // V90 · 软区**不清零** rc（审计 §3.0 P0：软区无条件 `_railContactTime=0` 使真实转向
+      // 顶墙时 rc 被反复清零，连续 0.35s 永远凑不满 ⇒ wallLocked 恒 false、Game 轮速钳 0
+      // 永不执行）。仅远离护栏的 else 分支（outerEdge ≤ airStart）才清零。软区其余逻辑
+      // （横向 push、纵向微减速）保持；_wallLocked 在分支外统一计算。
       const sign = lateral > 0 ? 1 : -1;
       const t = (outerEdge - airStart) / D.softZone; // 0..1 渐进（软区深度）
       // 纵向微减速（高速接近先软减速防砸硬墙；渐进 t，低速微乎其微可贴 railInner）
@@ -1270,10 +1283,38 @@ export class Drive {
       // 软区弱刮擦反馈（×0.3，非贴墙刮擦）
       this._scrapeFeedback = clamp(av / D.scrapeVMax, 0, 1) * 0.3;
     } else {
+      // V90 · 仅**远离护栏**（outerEdge ≤ airStart）才清零 rc / wallLocked —— 软区不清零、
+      // 硬钳累计（见上方软区注释），真实转向顶墙 rc 才能连续累计凑满 0.35s。
       this._railContactTime = 0; // 远离护栏重置贴墙累计
       this._wallLocked = false; // 远离护栏解除贴墙锁死
       this._scrapeFeedback = 0;
     }
+
+    // V90 · 持续贴墙锁死（统一在硬钳/软区分支外应用）：railContactTime>0.35（持续顶墙，
+    // OBB 角点仍贴梁，无论当帧落硬钳还是软区）⇒ 沿墙速度**先封顶 scrapeVMax**（油门不能超，
+    // 修 P0-2 沿墙加速 bug），再按**墙摩擦恒定减速度 scrapeStopDecel**削到 0（替代 V88.1
+    // 「恒 9km/h 滑行」—— 用户真机报障「撞栏杆速度不会停止、车轮依旧滚动」）。
+    // ⚠ 原实现只在硬钳分支 ⇒ 软区帧油门重加速，真实转向顶墙平衡 ~1.7km/h、wallLocked 恒
+    // false（审计 §2.4 W7）；现移出统一应用（rc>0.35 才进，远离护栏 else 分支已把 rc 清零）。
+    // 到达 ≈0 后保持 0 且置 wallLocked（Game 据此钳轮速 0，车停轮停）；倒车/转向离开
+    // （不再贴墙，rc 复位）自动解除。单次撞击（弹离 rc<0.35）不触发 —— 保留高速单次
+    // 撞击 railKeep 0.9 切向保速（断言「av>6 后 speed≈0.9v」）。
+    if (this._railContactTime > 0.35) {
+      if (st.speed > 0) {
+        // 前进：油门被墙摩擦**中和**（用步进前速度 v 作基线，油门不能超 scrapeVMax）——
+        // 否则 V800 低速牵引 ~6m/s² 与 scrapeStopDecel=7 平衡在 ~0.3m/s，车永不真停
+        // （审计 §2.4 W7「速度不会停止」残留根因）。
+        const base = Math.min(v, D.scrapeVMax);
+        st.speed = Math.max(0, base - D.scrapeStopDecel * dt);
+        if (st.speed < 0.06) st.speed = 0;
+      } else if (st.speed < 0) {
+        // 倒车：允许离开（墙不阻倒退 —— 倒车驱动 2.5m/s² < scrapeStopDecel 7，若也削
+        // 会困车；只封顶 scrapeVMax，不额外摩擦，玩家倒车/转向离开自动解除 wallLocked）。
+        st.speed = Math.max(-D.scrapeVMax, st.speed);
+      }
+      // st.speed === 0：保持 0（wallLocked，油门被墙中和；倒车输入下一步走 <0 分支逃逸）
+    }
+    this._wallLocked = this._railContactTime > 0.35 && Math.abs(st.speed) < 0.06;
 
     /* ── 9. 视觉姿态（R156 二阶悬挂 + 路面坡度/横倾）─────────────────── */
     const latAccel = st.yawRate * vAvg; // 正 = 左转（与旧仓 roll 目标同号）
