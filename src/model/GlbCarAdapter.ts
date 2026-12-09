@@ -72,6 +72,13 @@ export function buildLowPlaceholder(): THREE.Group {
   cabinBox.castShadow = true;
   cabinBox.receiveShadow = true;
   g.add(cabinBox);
+  // V89 D-5 · 腰线色带（审查建议：side 机位贴太近只见车身侧面大色块，加一条深色横带提升
+  // 低模辨识度）。复用座舱深色材质（+0 新材质）；占位仅在加载期/失败回退显示，GLB 就绪即移除。
+  const belt = new THREE.Mesh(new THREE.BoxGeometry(w * 1.01, 0.10, len * 1.01), cabinMat);
+  belt.position.y = 0.72; // 腰线高度（车身 0.62±0.5 中部）
+  belt.castShadow = true;
+  belt.receiveShadow = true;
+  g.add(belt);
   // 4 深色圆柱轮（深色橡胶）：轴向 X（CylinderGeometry 默认 Y，绕 Z 转 π/2）
   const wheelR = 0.36; // 轮胎 255/55 R19 → 0.382，占位略小 0.36（视觉圆柱）
   const wheelMat = new THREE.MeshStandardMaterial({
