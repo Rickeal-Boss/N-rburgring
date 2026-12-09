@@ -102,6 +102,40 @@ export function buildLowPlaceholder(): THREE.Group {
   return g;
 }
 
+/**
+ * V91 · 车体米制半宽（审计 §3.0 P0 修复）：**body 局部系** AABB 半宽。
+ *
+ * ⚠ 旧实现用 `Box3.setFromObject(model)` 取**世界 AABB**，把车 root 世界平移当半宽
+ * （实测 239.47m）——车挂任意世界坐标即爆表，手动重注入 railLimit=-228.4m 车被钳出赛道。
+ *
+ * 修法：**逐 mesh** 把几何 bbox 反变换回 body 局部系（`bodyInv × mesh.matrixWorld`）再取并。
+ * 等价于 `setFromObject` 但相对 body，**与 root 世界位置/heading 完全无关**（mesh.matrixWorld
+ * 中 root 平移/旋转被 bodyInv 精确抵消，mesh 相对 body 的变换恒定）——挂任意世界坐标/任意
+ * heading 都返回同一车体米制半宽 max(|min.x|,|max.x|)（rotY π 只翻转 X 符号，量值不变）。
+ *
+ * ⚠ 不采用「世界 AABB 整体反变换」（`b.applyMatrix4(bodyInv)`）：车斜置时世界 AABB 含旋转
+ * 放大，反变换回 body 系会**高估**半宽（45° 时 1.0 → ~2.65），非车体真宽；逐 mesh 反变换
+ * 才得到 body 局部系真实 AABB。
+ *
+ * 纯函数（无闭包、无 DOM）：供单测「挂任意世界位置/heading 不爆表 + 加载后同量级」，
+ * 也供 GlbCarAdapter.halfWidthM getter 与加载完成回调共用（T1/T4）。
+ */
+export function measureCollisionHalfWidth(body: THREE.Group, model: THREE.Object3D): number {
+  model.updateWorldMatrix(true, true);
+  const bodyInv = new THREE.Matrix4().copy(body.matrixWorld).invert();
+  const b = new THREE.Box3();
+  model.traverse((o) => {
+    const mesh = o as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    mesh.geometry.computeBoundingBox();
+    const gb = mesh.geometry.boundingBox;
+    if (!gb) return;
+    const m = new THREE.Matrix4().copy(bodyInv).multiply(mesh.matrixWorld);
+    b.union(gb.clone().applyMatrix4(m));
+  });
+  return Math.max(Math.abs(b.min.x), Math.abs(b.max.x));
+}
+
 /** V74：遍历释放占位/模型（几何+材质，零泄漏）。 */
 function disposeObject(obj: THREE.Object3D): void {
   obj.traverse((o) => {
@@ -126,6 +160,9 @@ export function createGlbCarAdapter(url: string, opts?: { scale?: number }): Car
   body.add(placeholder);
   let model: THREE.Object3D | null = placeholder;
   let disposed = false;
+  // V91 · 外部壳/模型加载完成后半宽从占位回退切到实测 ⇒ 通知 Game 重注入 Drive
+  //（T2：CarLike.onHalfWidthChanged，异步半宽不靠轮询）。占位加载期间不通知（回退分支稳定）。
+  let onHalfWidthChanged: ((w: number) => void) | undefined;
   const loader = new GLTFLoader();
   // V73：加载失败重试一次（1.2s 后）——R7/Ding 切换时大 GLB（~50MB）运行时加载偶发
   // 瞬态失败（网络/显存/竞态）会直接落占位灰盒（「高模无自动下载」）。重试兜底，
@@ -152,6 +189,8 @@ export function createGlbCarAdapter(url: string, opts?: { scale?: number }): Car
         });
         body.add(m);
         model = m;
+        // V91 · 模型加载完成：半宽切到实测（body 局部系，非世界污染），通知 Game 重注入 Drive
+        onHalfWidthChanged?.(measureCollisionHalfWidth(body, m));
       },
       undefined,
       (err) => {
@@ -179,14 +218,18 @@ export function createGlbCarAdapter(url: string, opts?: { scale?: number }): Car
       return VEHICLE.wheelRadiusM;
     },
     // V90 · 当前车体半宽（GLB 单 mesh）：异步加载完成前回退 VEHICLE.widthM/2（=1.003，
-    // config/physics 真源）；加载完成后用 Box3.setFromObject(model) 世界 bbox 测 max.x
-    // （model 已带 GLB_SCALE 挂 body 树，setFromObject 经 world matrix 含 scale，无需再乘）。
-    // ⚠ 车体绕 Y 轴 π 对称（body.rotation.y=π ⇒ x→−x），世界 AABB 半宽 = max(|min.x|,|max.x|)。
+    // config/physics 真源）；加载完成后用 body 局部系 AABB 半宽（V91 修世界污染：
+    // `measureCollisionHalfWidth`，审计 §3.0 P0 —— 旧世界 AABB 把 root 平移当半宽 239.47m）。
     get halfWidthM() {
       if (!model || model === placeholder) return VEHICLE.widthM / 2;
-      model.updateWorldMatrix(true, true);
-      const b = new THREE.Box3().setFromObject(model);
-      return Math.max(Math.abs(b.min.x), Math.abs(b.max.x));
+      return measureCollisionHalfWidth(body, model);
+    },
+    // V91 · 半宽异步变化回调（模型加载完成切实测时触发；Game 订阅重注入 Drive.setHalfWidth）
+    set onHalfWidthChanged(fn: ((w: number) => void) | undefined) {
+      onHalfWidthChanged = fn;
+    },
+    get onHalfWidthChanged(): ((w: number) => void) | undefined {
+      return onHalfWidthChanged;
     },
     // 单 mesh 整车：以下均为空操作（无法分离轮子/灯/内饰/仪表）
     spinWheels() {},

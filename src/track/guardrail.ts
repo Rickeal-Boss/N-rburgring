@@ -18,6 +18,7 @@
  * （<2000）。南环无现代径流弯（保留近距 Armco）。
  */
 import { getCurrentMode, getTrack } from './nordschleife';
+import { VEHICLE } from '../config/physics';
 
 /** 护栏基准横向（m）——急弯近距 Armco */
 export const GUARDRAIL_BASE = 11.2;
@@ -106,11 +107,14 @@ export function isModernAt(s: number): boolean {
 }
 
 /**
- * V88.1 护栏梁半厚/内缘偏移（m）：护栏梁内缘 = guardrailLateral − RAIL_BEAM。
+ * V88.1 · 护栏梁半厚/内缘偏移（m）：护栏梁内缘 = guardrailLateral − RAIL_CLEARANCE。
  * 几何真源（Track.ts 梁体 / Drive.ts 硬钳 railInner / railLimitAt 内缘收敛共用），
  * 外审调优可改此单值（V87 高精壳穿 0.518m 的根因之一即此 0.10 余量不足）。
+ * V91 · 改名 `RAIL_CLEARANCE`（审计 §3.7：RAIL_CLEARANCE=0.10 是**物理安全余量**（梁内缘与
+ * 车外缘的最小净空），非梁半厚 —— 原名 BEAM 语义误导为「梁几何厚度」，改 CLEARANCE 表达
+ * 「护栏内缘安全余量」。数值不变 0.10，纯改名零行为差异。
  */
-export const RAIL_BEAM = 0.10;
+export const RAIL_CLEARANCE = 0.10;
 
 /**
  * V90 · 反光片横向放置偏移（m，梁内侧）：Track.ts 放置用，单一真源。
@@ -126,8 +130,10 @@ export const REFLECTOR_OFFSET = REFLECTOR_LAT_OFFSET + 0.035; // 0.085
  * V90 · 车体半长（m，OBB 横向投影用）= VEHICLE.lengthM/2 = 5.495/2 = 2.7475。
  * R7/Yangwang 未细化，统一保守（取 V800 最长）；`railLimitAt` heading 参数用它把
  * 车斜置时的车长纵向投影计入横向包络（审计 §3.4.3 渲染 bbox 真源）。
+ * V91 · 改 `VEHICLE.lengthM/2`（config/physics 可 import）替代写死 2.7475 —— 车长真源化，
+ * 与 VEHICLE.widthM/2 半宽同族（审计 §3.7 P2/P3）。
  */
-export const CAR_HALF_LENGTH = 2.7475;
+export const CAR_HALF_LENGTH = VEHICLE.lengthM / 2;
 
 /**
  * V89 · 护栏梁段长（m）：梁体 `buildRibbon` 段长 ≈ track.length/round(L/4) ≈ 4m
@@ -139,7 +145,7 @@ export const RAIL_SEG = 4;
  * V89 · 弯道弦切曲率余量（m）：护栏梁沿弧长按 4m 段直线采样，弯道处弦线中点相对
  * 弧线**向内偏移**（梁实际内缘比公式更靠内），内切量 ≈ (R+guardrailLateral)·(1−cos(Δs/(2R)))
  * （R=曲率半径，弦线中点近似）。审计实测：Karussell R=30.8m 内切 86.6mm > 车宽余量 6.8mm，
- * RAIL_BEAM=0.10 薄带下仅余 20mm（脆弱，R<40m 或梁加厚即真穿）。railLimitAt 减此项把车在
+ * RAIL_CLEARANCE=0.10 薄带下仅余 20mm（脆弱，R<40m 或梁加厚即真穿）。railLimitAt 减此项把车在
  * 弯道钳得更靠内（防 R<40m 弯道车穿梁）。R 大时 (1−cos(Δs/(2R)))→0 **连续**（无跳变，保
  * V88.2 空气墙无跳变契约）。纯函数（getTrack().at() 复用对象，读 f.curvature 标量后即弃）。
  *
@@ -158,34 +164,37 @@ export function railCurveMargin(s: number): number {
 }
 
 /**
- * V89 · 护栏**实际**梁内缘（m）：弯道弦切内移后，梁渲染/物理内缘 = guardrailLateral − RAIL_BEAM − railCurveMargin。
+ * V89 · 护栏**实际**梁内缘（m）：弯道弦切内移后，梁渲染/物理内缘 = guardrailLateral − RAIL_CLEARANCE − railCurveMargin。
  * ⚠ 与 `railLimitAt` **必须同源**（同减 railCurveMargin），否则车被 railLimitAt 钳到 railInner 内侧
  * （V89 实测：外缘 11.0997 < 判定 11.10 ⇒ `outerEdge>railInner` 永假 ⇒ 贴墙累计/刮擦失效）。
  * Drive 碰撞判定用本函数（护栏实际内缘），railLimitAt = min(modern, railInnerAt − halfWidth)。
  */
 export function railInnerAt(s: number): number {
-  return guardrailLateral(s) - RAIL_BEAM - railCurveMargin(s);
+  return guardrailLateral(s) - RAIL_CLEARANCE - railCurveMargin(s);
 }
 
 /**
  * 护栏碰撞横向极限（m）：车中线钳制（收敛值）。
  * 基准 = base（Drive model railLimit 10.1）；现代弯线性升到 RAIL_LIMIT_MODERN（12.0）。
  * V88 P0-1 车宽单源：再与「护栏内缘 − 车半宽」取 min —— 车外缘（|lat|+halfWidth）
- * 不得越过护栏内缘（guardrailLateral − RAIL_BEAM）：
- *   · 基准段（11.2）：11.2 − halfWidth − RAIL_BEAM（halfWidth 1.20 ⇒ 9.90，外缘 11.10 = 内缘，
+ * 不得越过护栏内缘（guardrailLateral − RAIL_CLEARANCE）：
+ *   · 基准段（11.2）：11.2 − halfWidth − RAIL_CLEARANCE（halfWidth 1.20 ⇒ 9.90，外缘 11.10 = 内缘，
  *     不穿 0.10 梁；高精壳 1.1932 ⇒ 9.907，与报告口径一致）；
- *   · 现代弯满值（14.5）：min(12.0 设计上限, 14.5 − halfWidth − RAIL_BEAM) = 12.0
+ *   · 现代弯满值（14.5）：min(12.0 设计上限, 14.5 − halfWidth − RAIL_CLEARANCE) = 12.0
  *     （外缘 13.20 < 内缘 14.40，余 1.2m，保持设计）。
  * @param s        弧长
  * @param base     基准 railLimit（车中线，无现代弯处）
  * @param halfWidth 车体半宽 m（缺省 CAR_HALF_WIDTH_MAX；Game 装配后按当前车半宽）
  * @param headingOffset 车 heading 与道路切向夹角（rad）；0 = 车与墙平行（缺省，与原行为逐位一致）
+ * @param innerOverride V91 · 本帧已算的 `railInnerAt(s)`（Drive 每帧只算一次复传，避免
+ *    railLimitAt/railInnerAt 各自 getTrack().at(s) 重复采样）；缺省则内部算（行为逐位一致）。
  */
 export function railLimitAt(
   s: number,
   base: number,
   halfWidth: number = CAR_HALF_WIDTH_MAX,
-  headingOffset = 0 // V90 · 车 heading 与道路切向夹角（rad）；0 = 车与墙平行
+  headingOffset = 0, // V90 · 车 heading 与道路切向夹角（rad）；0 = 车与墙平行
+  innerOverride?: number // V91 · Drive 复传本帧 railInnerAt(s)，避免重复采样
 ): number {
   const modern = base + (RAIL_LIMIT_MODERN - base) * modernWeight(s);
   // V90 · OBB 横向半宽（含车长投影项）：车斜置（heading≠road tangent）时外接半宽 =
@@ -194,5 +203,6 @@ export function railLimitAt(
   const proj = halfWidth * Math.abs(Math.cos(headingOffset)) + CAR_HALF_LENGTH * Math.abs(Math.sin(headingOffset));
   // V89 弯道弦切曲率余量（护栏梁 4m 采样内切 ⇒ 弯道钳更靠内，防车穿梁；R 大时连续 →0）。
   // ⚠ 判定/钳位同源：railInnerAt 同减 railCurveMargin（车外缘=护栏实际内缘，贴墙判定可触发）。
-  return Math.min(modern, railInnerAt(s) - proj);
+  const inner = innerOverride ?? railInnerAt(s);
+  return Math.min(modern, inner - proj);
 }

@@ -55,7 +55,7 @@ import { createRenderer } from '../render/Renderer';
 import { createV800CarAdapter, type CarLike } from '../model/V800Adapter';
 import { createGlbCarAdapter } from '../model/GlbCarAdapter';
 // V88 P0-3：中止在途外部壳加载（切换模型时两套资产并发是「切模闪黑块」根因之一）
-import { cancelExternalShellLoad } from '../model/external/ExternalShell';
+import { cancelExternalShellLoad, r44ShellStatus } from '../model/external/ExternalShell';
 import { ContactShadow } from '../render/scene/ContactShadow';
 import { Environment } from '../render/scene/Environment';
 import { Lighting } from '../render/scene/Lighting';
@@ -314,6 +314,8 @@ export class Game {
     // V90 · 构造后按当前车半宽重注入（`this.car` 此时已 build，程序化半宽可用；
     // 详见 284 行注释 —— 旧口径恒注入 CAR_HALF_WIDTH_MAX 1.20，窄车被提前钳位）。
     this.drive.setHalfWidth(this.car.halfWidthM ?? CAR_HALF_WIDTH_MAX);
+    // V91 · 订阅半宽异步变化（外部壳装配/GLB 加载完成 → 重注入 Drive，审计 §3.1 P1）
+    this.bindHalfWidthChange();
     this.fx = new FxSystems(this.scene, quality.tier);
     this.postfx = new Postfx(this.renderer, this.scene, this.rig.camera, quality);
 
@@ -414,6 +416,17 @@ export class Game {
   }
 
   /**
+   * V91 · 半宽异步变化订阅（审计 §3.1 P1 修复）：外部壳装配完成 / GLB 模型加载完成后
+   * `halfWidthM` 切实测值，CarLike 触发 `onHalfWidthChanged` ⇒ 重注入 Drive 贴墙半宽。
+   * 旧口径只在外壳装配成功改 `halfWidthM`、无回调通知 Game ⇒ 默认高精态 car=1.1932 /
+   * drive=1.15，碰撞低估 4.32cm，高精壳贴墙穿梁 ~4cm。三处建车点（构造/selectCar/
+   * toggleCarModel）后调用；Drive 在 selectCar 重建时同步重绑（this.drive 已更新）。
+   */
+  private bindHalfWidthChange(): void {
+    this.car.onHalfWidthChanged = (w) => this.drive.setHalfWidth(w);
+  }
+
+  /**
    * 首屏选车（主线①）：点卡片即时重建车 + 换 drive 模型 + 换 profile/机位。
    *
    * 只在**菜单相位**由选择器触发（卡片仅首屏可见）；若恰在驾驶/暂停/倒计时中调用则
@@ -447,11 +460,12 @@ export class Game {
     this.drive = new Drive(getDriveModel(carId));
     // V88 · dev-phys 协作：换车（selectCar）重建 Drive，同样注入贴墙车宽（语义同构造）。
     // V90 · 按当前车 `halfWidthM`（CarLike getter）注入；无则回落 CAR_HALF_WIDTH_MAX。
-    // 旧口径恒注入 1.20 保守上限，窄车（程序化 1.006 / R7 更窄）被提前约 0.2m 钳位、
+    // 旧口径恒注入 1.20 保守上限，窄车（程序化 1.15 / R7 更窄）被提前钳位、
     // 空气墙软区提前触发（审计 §3.3 P1）。
     this.drive.setHalfWidth(this.car.halfWidthM ?? CAR_HALF_WIDTH_MAX);
+    // V91 · 订阅半宽异步变化（新 Drive 已重建，重绑到新 drive；审计 §3.1 P1）
+    this.bindHalfWidthChange();
     this.drive.onImpact = (strength, x, y, z) => this.onImpact(strength, x, y, z);
-    // V88.1 · 换车重建 Drive 同样重绑刮擦回调（语义同构造）
     this.drive.onScrape = (s) => this.onScrape(s);
     this.drive.onBodyPose = (roll, pitch) => this.car.applyWheelSuspension?.(roll, pitch);
     // ⑤ 更新 profile / 机位 / 内饰视角 / 可见性入口
@@ -756,6 +770,14 @@ export class Game {
     // ② 重建目标适配器（视觉不变；Drive 物理零影响）。V74 泛化到三车：GLB 按车选资产，
     //    程序化用 createV800CarAdapter（r7 取其涂装，ding/v800 用默认）。
     this.useGlb = next;
+    // V91 · 切到 GLB（单 mesh 整车，不加载外部壳）：r44ShellStatus[car] 若残留上一程序化壳
+    // 的 'ready'，HUD/QA 会误读「外部壳已就绪」而当前适配器装配态无关（审计 §3.5 P2 口径失真）。
+    // 显式 reset 为 'idle'（初始态）：GLB 车无外部壳装配，QA 台账回到「无活动」而非陈旧 'ready'。
+    // ⚠ R51 加载 gate 读 status：'idle' 下 `failed=false/ready=false` ⇒ 仍走 6s 超时放行（与
+    // GLB 车 hasMountedShell()=false 时原行为逐位一致，不提前/不推迟放行）。
+    if ((this.carId === 'v800' || this.carId === 'r7') && r44ShellStatus[this.carId]) {
+      r44ShellStatus[this.carId] = { state: 'idle' };
+    }
     // V84 P1-A · GLB 机位回退（cabin+hood 均已滤除）：切到 GLB 时若正处 cabin/hood 系机位
     // （含程序化车看内饰/机盖），立即回退 chase（V83 回退到 hood 但 hood 在 GLB 下也穿帮），
     // 并同步 cycleIndex；ensureModeForSwitch 同时兜住 GLB→程序化时 orbit 不在 CYCLE_VIEWS 的情形。
@@ -776,9 +798,11 @@ export class Game {
         );
     this.scene.add(this.car.root);
     // V90 · 切模后按新适配器半宽重注入（切模只换视觉，Drive 物理零影响；但车宽是
-    // 碰撞口径，程序化↔高精壳半宽不同（1.006 vs 1.1932）⇒ 重建适配器后必须按当前
+    // 碰撞口径，程序化↔高精壳半宽不同（1.15 vs 1.1932）⇒ 重建适配器后必须按当前
     // car.halfWidthM 覆盖 Drive 半宽，否则旧半宽残留（审计 §3.3 P1）。
     this.drive.setHalfWidth(this.car.halfWidthM ?? CAR_HALF_WIDTH_MAX);
+    // V91 · 订阅半宽异步变化（切模只换视觉、Drive 不重建 ⇒ 重绑到既有 drive；审计 §3.1 P1）
+    this.bindHalfWidthChange();
     // ③ 重绑 interiorViews / applyVisibility / rig 内饰机位（profile/cameraScale 不变）
     const interiorViews = (this.car as CarLike & { interiorViews?: InteriorViews }).interiorViews ?? null;
     this.applyVisibility = (

@@ -18,7 +18,8 @@
  *   （本环境无网络资产），由运行时装配回调真源 + 审计交叉核验覆盖，不在本文件断言。
  */
 import { beforeAll, describe, expect, it, vi } from 'vitest';
-import { createGlbCarAdapter } from '../src/model/GlbCarAdapter';
+import * as THREE from 'three';
+import { createGlbCarAdapter, measureCollisionHalfWidth } from '../src/model/GlbCarAdapter';
 import { VEHICLE } from '../src/config/physics';
 
 // ── V800 模型在 Node 需 canvas 2D：最小 stub（只用于 bbox 测量，几何与纹理无关）──
@@ -104,6 +105,9 @@ describe('V90 · CarLike.halfWidthM 车宽真源', () => {
     // ⚠ 第三参 timeout=20000ms（V90 root cause）：V800Adapter 程序化整车构建 ~4.5s 较重，
     // 全量 fork 池并行争 CPU 时曾跨过 5000ms 默认 testTimeout 线（tester 复跑 2/2 触发
     // ~5.15s 超时；孤立单跑 4.2~4.6s 通过、值恒 1.1500 正确）。显式提超时治**超时**根因。
+    // V91 · timeout 提至 60000ms（审计 §3.2 P2）：全量并行争 CPU 时整车构建+整场景可跨
+    // 20s（单跑 17.8s 余量 2.2s 口径），60s 覆盖 fork 池最坏争用（不抽纯函数拆整车 ——
+    // V800 程序化半宽是「护栏高度带实测」，纯函数无法等价，保留整车 + 宽超时）。
     const { createV800CarAdapter } = await import('../src/model/V800Adapter');
     const car = createV800CarAdapter('high', 'v800');
     expect(typeof car.halfWidthM).toBe('number');
@@ -117,5 +121,51 @@ describe('V90 · CarLike.halfWidthM 车宽真源', () => {
     expect(hw).toBeGreaterThanOrEqual(VEHICLE.widthM / 2); // ≥ 车门标称宽（安全）
     console.log(`[V90 halfWidth] programmatic halfWidthM=${hw.toFixed(4)} (rail band, expect ≈1.15)`);
     car.dispose();
-  }, 20000);
+  }, 60000);
+
+  // V91 · T1 Node 断言（审计 §3.0 P0 最小修补）：**纯函数** measureCollisionHalfWidth
+  // 挂任意世界位置/heading 不爆表 + 与 root 变换无关（body 局部系真宽）。
+  // 旧实现 Box3.setFromObject 世界 AABB 把 root 平移当半宽（实测 239.47m）；纯函数可
+  // 单测不建整车，规避 V800 整车 4.5s 构建（审计 §3.2 建议抽纯函数）。
+  it('measureCollisionHalfWidth：挂任意世界位置/heading 不爆表（body 局部系，非世界平移污染）', () => {
+    const root = new THREE.Group();
+    root.position.set(500, 0, -300); // 任意世界坐标（旧实现会把它当半宽 → 239m 爆表）
+    root.rotation.y = 0.7; // 任意 heading
+    const body = new THREE.Group();
+    body.rotation.y = Math.PI; // 契约：body 恒 rotY(π)
+    root.add(body);
+    const model = new THREE.Mesh(new THREE.BoxGeometry(2, 1, 5)); // 局部 x[-1,1] ⇒ 半宽 1.0
+    body.add(model);
+    root.updateMatrixWorld(true);
+    const hw = measureCollisionHalfWidth(body, model);
+    expect(hw).toBeCloseTo(1.0, 6); // 与 root 平移/heading 无关（非 239 / 非 ~2.65 旋转放大）
+    // 换另一组世界位置/heading：结果逐位一致（与 root 变换无关）
+    root.position.set(-1234.5, 88, 9999);
+    root.rotation.y = -2.3;
+    root.updateMatrixWorld(true);
+    expect(measureCollisionHalfWidth(body, model)).toBeCloseTo(1.0, 6);
+    // 非对称模型（x 偏置）：max(|min.x|,|max.x|)
+    const model2 = new THREE.Mesh(new THREE.BoxGeometry(2, 1, 5));
+    model2.position.x = 0.5; // 局部 x[-0.5,1.5] ⇒ 半宽 max(0.5,1.5)=1.5
+    body.add(model2);
+    root.updateMatrixWorld(true);
+    expect(measureCollisionHalfWidth(body, model2)).toBeCloseTo(1.5, 6);
+    // 高精壳量级（V800 manifest 口径半宽 1.1932）：与 V800Adapter 外部壳同真源族
+    console.log(`[V91 halfWidth pure] measureCollisionHalfWidth root@(500,-300) hw=${hw.toFixed(4)}m（≈1.0 真宽，非 239 平移污染）`);
+  });
+
+  // V91 · T2 注入链机制锁（审计 §3.1 P1）：onHalfWidthChanged 属性可写、占位路径不触发回调
+  //（半宽保持回退；真实触发需 GLB 就绪，Node 无网络资产 → 由运行时装配回调 + 审计交叉核验）。
+  // 锁「回调可写 + 占位不误触发」（占位期间 Game 已按回退半宽注入，不重复重注入）。
+  it('GlbCarAdapter.onHalfWidthChanged：可写、占位(加载失败)不触发回调（半宽保持回退）', () => {
+    const adapter = createGlbCarAdapter('http://127.0.0.1:1/__nope__.glb');
+    let fired = 0;
+    adapter.onHalfWidthChanged = () => {
+      fired++;
+    };
+    // 占位路径（fetch 失败 model 恒 placeholder）：getter 回退 1.003，回调不触发
+    expect(adapter.halfWidthM).toBe(VEHICLE.widthM / 2);
+    expect(fired).toBe(0);
+    adapter.dispose();
+  });
 });

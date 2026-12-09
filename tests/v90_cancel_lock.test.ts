@@ -33,13 +33,16 @@ describe('V90 · 切模取消不落会话锁（persist 语义）', () => {
     cancelExternalShellLoad('user', false);
     expect(isShellLoadCancelled()).toBe(false); // 会话锁未落（新适配器仍可加载高精壳）
     expect(shellCancelReason()).toBeNull();
-    // 订阅者仍被通知（abort 在途请求语义保留）
+    // 订阅者仍被通知（abort 在途请求语义保留），且收到 persist=false（V91 · CancelListener 收 persist）
     let heard: ShellCancelReason | null = null;
-    const un = onShellCancel((r) => {
+    let heardPersist: boolean | null = null;
+    const un = onShellCancel((r, p) => {
       heard = r;
+      heardPersist = p;
     });
     cancelExternalShellLoad('user', false);
     expect(heard).toBe('user');
+    expect(heardPersist).toBe(false);
     un();
   });
 
@@ -49,5 +52,17 @@ describe('V90 · 切模取消不落会话锁（persist 语义）', () => {
     cancelExternalShellLoad('user'); // persist=true（默认）：用户真实取消偏好
     expect(isShellLoadCancelled()).toBe(true);
     expect(shellCancelReason()).toBe('user');
+  });
+
+  // V91 · T3 分流锁（审计 §3.3 P1）：CancelListener 收 (reason,persist)，persist=true 订阅者
+  // 收到 true（HUD 才显示「已停止下载」）；persist=false 收到 false（切模中止，HUD 静默）。
+  it('订阅者收到 persist（persist=true → true，persist=false → false）', () => {
+    let heard: boolean | null = null;
+    const un = onShellCancel((_r, p) => {
+      heard = p;
+    });
+    cancelExternalShellLoad('user', true); // 菜单「停止下载」
+    expect(heard).toBe(true);
+    un();
   });
 });

@@ -17,7 +17,7 @@
  */
 import { BRAKE, DRIVE as DRIVE_POWER, GRAVITY, MS_TO_KMH, SHOULDER, TIRE, VEHICLE } from '../config/physics';
 import { getTrack } from '../track/nordschleife';
-import { CAR_HALF_LENGTH, CAR_HALF_WIDTH_MAX, gravelOuter, RAIL_BEAM, railInnerAt, railLimitAt } from '../track/guardrail';
+import { CAR_HALF_LENGTH, CAR_HALF_WIDTH_MAX, gravelOuter, RAIL_CLEARANCE, railInnerAt, railLimitAt } from '../track/guardrail';
 import { surfaceHeight, gripAt } from '../track/surface';
 import { nextCornerAt } from '../track/cornerData';
 import { clamp, damp } from '../util/math';
@@ -204,11 +204,11 @@ export const DRIVE_MODEL = {
   /** 碰撞事件冷却 s（防 120Hz 每步触发） */
   impactCooldown: 0.35,
   /**
-   * V88.1 栏杆体验细化 · 护栏梁内缘偏移（m）：护栏梁内缘 = guardrailLateral − railBeam。
-   * 真源 = guardrail 的 RAIL_BEAM（0.10，Track.ts 梁体 / railLimitAt 内缘收敛共用），
-   * 外审调优改 guardrail RAIL_BEAM 单值即可（此处引用保持一致）。
+   * V88.1 栏杆体验细化 · 护栏梁内缘偏移（m）：护栏梁内缘 = guardrailLateral − railClearance。
+   * 真源 = guardrail 的 RAIL_CLEARANCE（0.10，Track.ts 梁体 / railLimitAt 内缘收敛共用），
+   * 外审调优改 guardrail RAIL_CLEARANCE 单值即可（此处引用保持一致）。
    */
-  railBeam: RAIL_BEAM,
+  railClearance: RAIL_CLEARANCE,
   /** V88.1 沿墙刮擦速度封顶（m/s = 9 km/h）：贴墙刮擦时油门不能超（修 P0-2 沿墙加速 bug） */
   scrapeVMax: 2.5,
   /** V88.1 刮擦渐进摩擦（1/s）：贴墙刮擦 st.speed ×= exp(−scrapeDragK·dt)（速度平滑衰减，不硬停） */
@@ -1171,7 +1171,7 @@ export class Drive {
     // V88.1 栏杆体验细化（用户「空气墙、实体边界细化、分级撞击反馈、柔化低速蹭栏杆」）：
     //   · 空气墙软区：车外缘 ∈ [railInner−softZone, railInner] 渐进横向阻力（向路内推，
     //     速度加权：高速先软减速防砸硬墙、低速可贴到 railInner）+ 纵向微减速。
-    //   · 实体硬钳：车外缘 > railInner（= guardrailLateral − railBeam）⇒ 推回 railLimit
+    //   · 实体硬钳：车外缘 > railInner（= guardrailLateral − railClearance）⇒ 推回 railLimit
     //     （= min(现代弯设计上限, 护栏内缘−半宽)，P0-1 穿透≤0 保持）。
     //   · 分级撞击反馈（按法向撞击速度 av）：av>impactStrong 重撞（强 latBounce ×1.5 +
     //     强二阶晃动 ×1.5 + onImpact 强）；1.2<av≤impactStrong 中撞（现 railKeep 0.9 +
@@ -1185,16 +1185,25 @@ export class Drive {
     //   ③判据/钳位用 OBB 外接横向半宽（含车长投影项，车斜置时角点才是真正贴墙点），
     //   与 railLimitAt 的 heading 参数同源（审计 §3.4.3 渲染 bbox 真源）。
     this.impactCooldown = Math.max(0, this.impactCooldown - dt);
+    const roadHeading = Math.atan2(f.tangent.x, f.tangent.z);
     // V90 · 车 heading 与道路切向夹角（rad），钳 ±0.6（34°）防大角度甩尾过钳（OBB 投影
     // 在半长 2.7475 时过紧）；headingOffset=0（车平行墙）走原口径逐位一致。
-    const roadHeading = Math.atan2(f.tangent.x, f.tangent.z);
+    // V91 · 评估「按 yawRate 软化限幅」（审计 §3.7 P2/P3）：极端甩尾（>34°）时 OBB 横向投影
+    // 被 0.6 钳截断 —— 45° 甩尾真实投影 = 1.1932·cos45° + 2.7475·sin45° ≈ 2.786m，钳 0.6 下
+    // 公式只算 ≈2.536m，角点可能越过护栏内缘 ≈0.25m（车须「贴护栏极限 + 甩尾」同时成立，罕见）。
+    // ⚠ 软化限幅（|yawRate| 高 ⇒ 放宽钳）会改变 wallLocked/railKeep 接触动态（gt3_extreme (1)
+    // wallLocked 断言、railKeep 0.9 契约都敏感），本轮**不改**（审计「若风险大只注释说明不改」），
+    // 保留 ±0.6 硬钳：正常行驶 |headingOffset|<0.3 不受影响，极端甩尾的 0.25m 残差已由
+    // railClearance 0.10 + 现代弯设计余量吸收。后续若外审裁定需软化，单独评估接触动态回归。
     const headingOffset = clamp(wrapAngle(st.heading - roadHeading), -0.6, 0.6);
-    const railLimit = railLimitAt(s, D.railLimit, this.halfWidthM, headingOffset);
     // V89 · 护栏**实际**梁内缘（弯道弦切内移后，guardrail.ts 单源 railInnerAt）。
     // ⚠ 必须与 railLimitAt 同源（同减 railCurveMargin）：车被钳到 railLimit 时外缘 = 梁实际
     // 内缘（贴墙判定 `outerEdge>railInner` 可靠触发，否则 railLimit 钳到判定内侧 0.3mm ⇒
-    // 贴墙累计/刮擦静默失效 —— V89 实测 railInner 用 guardrailLateral−railBeam 时 rc 0.12s）。
-    const railInner = railInnerAt(s); // 护栏梁内缘（guardrailLateral − railBeam − 曲率余量）
+    // 贴墙累计/刮擦静默失效 —— V89 实测 railInner 用 guardrailLateral−railClearance 时 rc 0.12s）。
+    // V91 · 先算一次 railInner，复传给 railLimitAt（innerOverride）——避免两函数各自
+    // getTrack().at(s) 重复采样（审计 §3.7：每帧 3 次 → 1 次 railCurveMargin 采样）。
+    const railInner = railInnerAt(s); // 护栏梁内缘（guardrailLateral − railClearance − 曲率余量）
+    const railLimit = railLimitAt(s, D.railLimit, this.halfWidthM, headingOffset, railInner);
     const airStart = railInner - D.softZone; // 空气墙软区内缘（车外缘越过即进入软区）
     // V90 · OBB 外接横向半宽（含车长投影项）：车斜置时角点才是真正贴墙点，判据/钳位同源。
     const obbHalfWidth =

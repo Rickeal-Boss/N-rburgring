@@ -561,7 +561,7 @@ describe('V88 · 车宽单源 + 贴墙钳停停轮（P0-1/P0-2 真机报障修�
    */
   it('(1) railLimitAt 穿透 ≤0：∀s 车外缘不越过护栏**实际**内缘（南环恒近距 Armco）', () => {
     // 高精壳半宽 1.1932（manifest.scale 4.75 / bodyBBox.min.x）。
-    // V89 护栏实际内缘 = railInnerAt（= guardrailLateral−RAIL_BEAM−弯道弦切曲率余量）；
+    // V89 护栏实际内缘 = railInnerAt（= guardrailLateral−RAIL_CLEARANCE−弯道弦切曲率余量）；
     // 断言车外缘（railLimitAt + halfWidth）≤ 护栏实际内缘（穿透 ≤0）—— 基准段 =0（11.10=11.10），
     // 现代弯 <0（13.193 < 14.40，设计余 1.2m）；浮点用 1e-9 容差（11.100000000000001 级）。
     const HALF_W = 1.1932;
@@ -668,7 +668,7 @@ describe('V88.1 · 栏杆碰撞体验细化（空气墙软区 / 分级撞击 / �
    * 背景（team-lead 延续任务）：用户要求进一步改善空气墙、实体边界细化、分级撞击反馈、
    * 柔化低速蹭栏杆。V88.1 落地：
    *  · 空气墙软区：车外缘 ∈ [railInner−softZone, railInner] 渐进横向阻力（向路内推）+ 纵向微减速；
-   *  · 实体边界细化：硬钳精确 = 车外缘 = 护栏内缘（guardrailLateral − railBeam），参数全入 D.*；
+   *  · 实体边界细化：硬钳精确 = 车外缘 = 护栏内缘（guardrailLateral − railClearance），参数全入 D.*；
    *  · 分级撞击反馈：av>6 重撞（强 latBounce + 强晃动 + onImpact 强）/ 1.2<av≤6 中撞（railKeep 0.9
    *    + 晃动）/ av≤1.2 刮擦（onScrape，不触发撞击演出）；暴露 onScrape / scrapeFeedback /
    *    lastImpactStrength（Game 接线）；
@@ -833,7 +833,7 @@ describe('V88.2 · 全场景穿模/边界/空气墙验证完备性（双模式�
         }
         prev = cur;
         // 软区有效：railInner（护栏内缘）− softZone 为正向（软区在走廊内、宽度 softZone）
-        const railInner = guardrailLateral(s) - DRIVE_MODEL.railBeam;
+        const railInner = guardrailLateral(s) - DRIVE_MODEL.railClearance;
         expect(railInner).toBeGreaterThan(DRIVE_MODEL.softZone);
         const airStart = railInner - DRIVE_MODEL.softZone;
         expect(airStart).toBeGreaterThan(0); // 软区内缘 > 0（全 s 有效）
@@ -1510,7 +1510,7 @@ describe('V89 · 护栏弯道弦切曲率余量（防车穿梁，审计实测 Ka
     // V90 · 内弯侧最小半径（r = R − rl）口径：Karussell 解析 ~102mm（> 旧公式 88.5mm，
     // 更保守，审计 §3.2 P1「内弯侧仍欠 13~18mm」修复）。上限放宽到 0.12 容纳 R 波动。
     expect(karr).toBeLessThan(0.12);
-    // railInnerAt ≤ guardrailLateral − RAIL_BEAM（弯道内移非负；直道 =0）
+    // railInnerAt ≤ guardrailLateral − RAIL_CLEARANCE（弯道内移非负；直道 =0）
     for (const s of [0, 4300, 5875, 9500, 12310, 18250, 20675]) {
       expect(railInnerAt(s)).toBeLessThanOrEqual(guardrailLateral(s) - 0.10 + 1e-9);
     }
@@ -1528,9 +1528,9 @@ describe('V89 · 护栏弯道弦切曲率余量（防车穿梁，审计实测 Ka
       expect(clear).toBeGreaterThanOrEqual(0);
       minClear = Math.min(minClear, clear);
     }
-    // 物理余量 RAIL_BEAM=0.10 恒被曲率余量精确补偿 ⇒ 渲染净空 ≈ RAIL_BEAM（非压到 20mm 脆弱）
+    // 物理余量 RAIL_CLEARANCE=0.10 恒被曲率余量精确补偿 ⇒ 渲染净空 ≈ RAIL_CLEARANCE（非压到 20mm 脆弱）
     expect(minClear).toBeGreaterThanOrEqual(0.05);
-    console.log(`R: V89 (2) renderClear min=${minClear.toFixed(4)}m（≥0.05，梁薄带下不穿，余量恢复 ~RAIL_BEAM）`);
+    console.log(`R: V89 (2) renderClear min=${minClear.toFixed(4)}m（≥0.05，梁薄带下不穿，余量恢复 ~RAIL_CLEARANCE）`);
   });
 });
 
@@ -1600,9 +1600,37 @@ describe('V90 · wallLocked 真实转向路径可触发（审计 §3.0/§五.2 P
     expect(railCurveMargin(20675)).toBeCloseTo(expectVal, 9);
     expect(railCurveMargin(20675)).toBeGreaterThan(0.095); // 内半径口径 > 旧 0.0885
     expect(railInnerAt(20675)).toBeLessThanOrEqual(rl - 0.10 + 1e-9);
+    // V91 · 锁**独立解析常量**（审计 §3.6 P2：V90(2) 只自证公式，自证不锁常量）：
+    // Karussell@20675 内半径口径实测解析常量 ≈ 0.1014m，±1mm 带锁（独立于 r·(1−cos(Δs/2r))
+    // 自证，防公式/曲率改动能漂移而自证仍绿）。±1mm 容差吸收轨道离散/曲率采样微差。
+    expect(Math.abs(railCurveMargin(20675) - 0.1014)).toBeLessThan(0.001);
     console.log(
       `R: V90 (2) Karussell@20675 margin=${railCurveMargin(20675).toFixed(4)}m` +
         `（内半径口径 > 旧外半径 0.0885） railInner=${railInnerAt(20675).toFixed(4)}`
+    );
+  });
+
+  // V91 · T7 车宽重注入后高精壳不再穿梁（审计 §3.1 P1 量化）：旧口径 drive=1.15（程序化注入）
+  // / car=1.1932（高精壳）⇒ railLimit 用 1.15 算，车外缘 = railLimit(1.15)+1.1932 越过护栏内缘
+  // ≈43.2mm（贴墙穿梁 ~4cm）；T1+T2 重注入后 drive=car=1.1932 ⇒ 外缘=railInner，穿透 0。
+  it('(3) 重注入一致性：drive=car=1.1932 ⇒ 穿透≤0；旧 drive=1.15/car=1.1932 ⇒ 穿 ~43mm（锁定差值）', () => {
+    setTrackMode('nordschleife');
+    const L = getTrackFor('nordschleife').length;
+    let maxPenOld = -1e9;
+    let maxPenNew = -1e9;
+    for (let s = 0; s <= L; s += 25) {
+      const inner = railInnerAt(s);
+      const oldPen = railLimitAt(s, DRIVE_MODEL.railLimit, 1.15) + 1.1932 - inner; // 旧：drive=1.15/car=1.1932
+      const newPen = railLimitAt(s, DRIVE_MODEL.railLimit, 1.1932) + 1.1932 - inner; // 新：drive=car=1.1932
+      maxPenOld = Math.max(maxPenOld, oldPen);
+      maxPenNew = Math.max(maxPenNew, newPen);
+    }
+    // 旧口径确穿（~43.2mm，审计 4.32cm 口径一致）；新口径穿透≤0（重注入后无穿梁）
+    expect(maxPenOld).toBeGreaterThan(0.03);
+    expect(maxPenNew).toBeLessThanOrEqual(1e-9);
+    console.log(
+      `R: V91 (3) 重注入穿透 maxPen(old drive=1.15/car=1.1932)=${(maxPenOld * 1000).toFixed(2)}mm` +
+        ` maxPen(new drive=car=1.1932)=${(maxPenNew * 1000).toFixed(2)}mm（T1+T2 重注入消除 4.32cm 穿梁）`
     );
   });
 });

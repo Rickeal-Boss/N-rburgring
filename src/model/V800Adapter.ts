@@ -111,6 +111,14 @@ export interface CarLike {
    * ⇒ Game 读 `car.halfWidthM ?? CAR_HALF_WIDTH_MAX` 兜底。
    */
   readonly halfWidthM?: number;
+  /**
+   * V91 · 车体半宽异步变化回调（可选）：外部壳装配完成 / GLB 模型加载完成、半宽从
+   * 程序化/占位回退切实测值时触发（V800 程序化 1.15 → 高精壳 1.1932；GLB 占位 1.003 →
+   * 实测）。Game 订阅后 `drive.setHalfWidth(w)` 重注入（审计 §3.1 P1：外部壳装配成功仅改
+   * `halfWidthM`，无回调通知 Game 重注入 ⇒ 碰撞低估 4.32cm，高精壳贴墙穿梁 ~4cm）。
+   * R7/Yangwang 未实现（可选）。写入入口 = 闭包 setter（Game 在装配完成前订阅）。
+   */
+  onHalfWidthChanged?: (w: number) => void;
   spinWheels(dist: number, dt: number): void;
   /** R157-C 簧下轮跳（可选）：车轮不随车身侧倾/俯仰（簧下贴地）。仅 V800 实现（R7/Yangwang 无）。 */
   applyWheelSuspension?(roll: number, pitch: number): void;
@@ -5383,6 +5391,9 @@ const R48_LAMP_TONE: boolean =
     });
     return w || VEHICLE.widthM / 2;
   })();
+  // V91 · 半宽异步变化回调（外部壳装配成功切实测值 1.1932 时触发；Game 订阅重注入 Drive）。
+  // 装配失败/回滚**不**触发（半宽保持程序化，碰撞口径不突变）。
+  let onHalfWidthChanged: ((w: number) => void) | undefined;
 
   /* ══════════════ W1 · 幂等可见性状态表（收敛旧 ①②③④⑤ 五套显隐系统）══════════════
    * 病根（同 R74 R7，见 R7Adapter.ts 同名块 + 《致主理人_车内视角穿帮结构性结论》§3.2）：
@@ -5945,6 +5956,14 @@ const R48_LAMP_TONE: boolean =
       // W1：摘壳后再 apply ⇒ exteriorShellReady=false，applyVisibility 把程序化外观全量还原
       // （等价旧 setExteriorHidden(false)），body/语义件保持上面显式隐藏。
       applyVisibility({ interior: false });
+      // V91 · **回滚必须早退**（落地审查打回：原块无 return，执行继续下行覆写回滚态）：
+      //   ① L6003 `shellMounted=true` 把本块置的 false 覆写回 true；② L6008 `halfWidthM`
+      //   切到 1.1932（注释却写「保持程序化 1.15」，代码/注释矛盾）；③ L6004 `wheelRadiusM`
+      //   切 shell 口径；④ L6016 `onHalfWidthChanged?.(1.1932)` 在回滚场景误触发 ⇒
+      //   Game.drive.setHalfWidth(1.1932)，视觉车仍程序化 1.15，物理半宽比视觉宽 4.32cm。
+      //   加 `return` 后回滚语义完整：shellMounted=false、halfWidthM 保持程序化 1.15、
+      //   wheelRadiusM 保持程序化、回调不触发（碰撞口径不突变，程序化外观全权）。
+      return;
     }
 
     // ═══ R83 · 高精度轮毂 GLB（默认 OFF，`#r83wheelhub=on` 启用）══════════════════
@@ -6000,6 +6019,9 @@ const R48_LAMP_TONE: boolean =
       `[V800Adapter] R44 外部壳就绪：body ${shell.manifest.tri.body} tri + 4 轮，` +
         `scale=${shell.manifest.scale} wheelR=${shell.wheelRadius} variant=${shell.variant}`
     );
+    // V91 · 装配成功：半宽切实测值 ⇒ 通知 Game 重注入 Drive（审计 §3.1 P1：无回调 ⇒
+    // 碰撞低估 4.32cm，高精壳贴墙穿梁 ~4cm）。装配失败/回滚已早退，不触发（口径不突变）。
+    onHalfWidthChanged?.(halfWidthM);
     } catch (e) {
     console.error(`[V800Adapter] R44 装配失败：`, String(e));
   }
@@ -6125,11 +6147,18 @@ const R48_LAMP_TONE: boolean =
     },
     /**
      * V90 · 当前车体半宽（程序化 body bbox 实测 / 外部壳装配后 manifest.scale×bodyBBox）。
-     * Game 切换模型/选车时按它注入 Drive 半宽（程序化 1.006 vs 高精壳 1.1932，窄车不再被
+     * Game 切换模型/选车时按它注入 Drive 半宽（程序化 1.15 vs 高精壳 1.1932，窄车不再被
      * 1.20 保守上限提前钳位）；QA 探针 / 测试锁单一真源。
      */
     get halfWidthM() {
       return halfWidthM;
+    },
+    // V91 · 半宽异步变化回调（外部壳装配成功切实测值 1.1932 时触发；Game 订阅重注入 Drive）
+    set onHalfWidthChanged(fn: ((w: number) => void) | undefined) {
+      onHalfWidthChanged = fn;
+    },
+    get onHalfWidthChanged(): ((w: number) => void) | undefined {
+      return onHalfWidthChanged;
     },
     spinWheels(dist: number, _dt: number): void {
       const raw = (dist / wheelRadiusM) * MS_TO_RPM_SCALE;

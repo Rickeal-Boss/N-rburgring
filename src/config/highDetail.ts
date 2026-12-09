@@ -120,7 +120,7 @@ export function setHighDetailEnabled(on: boolean): void {
 
 /* ───────────────────────────── 取消信号（发布订阅） ───────────────────────────── */
 
-type CancelListener = (reason: ShellCancelReason) => void;
+type CancelListener = (reason: ShellCancelReason, persist: boolean) => void;
 const cancelListeners = new Set<CancelListener>();
 let lastCancelReason: ShellCancelReason | null = null;
 
@@ -151,7 +151,7 @@ export function cancelExternalShellLoad(reason: ShellCancelReason = 'user', pers
   if (persist) lastCancelReason = reason;
   for (const fn of [...cancelListeners]) {
     try {
-      fn(reason);
+      fn(reason, persist);
     } catch (err) {
       console.warn('[highDetail] cancel listener failed:', err);
     }

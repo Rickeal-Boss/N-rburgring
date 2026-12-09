@@ -1922,7 +1922,12 @@ export async function loadExternalShell(
 
   const ac = new AbortController();
   shellAbort = ac;
-  const unsubscribe = onShellCancel(() => {
+  // V91 · 取消 persist 分流（审计 §3.3 P1）：persist=true（菜单「停止下载」/偏好落盘）才在
+  // 终态显示「已停止下载」停止文案；persist=false（Game.toggleCarModel 切模中止在途）静默
+  // —— 旧口径订阅者不区分 persist，切模中止也广播「用户取消」文案（语义冲突）。
+  let cancelPersist = true; // 默认 true（加载失败/用户取消视为停止下载）
+  const unsubscribe = onShellCancel((_reason, persist) => {
+    cancelPersist = persist;
     ac.abort(new DOMException('shell load cancelled', 'AbortError'));
   });
   shellBytesByCar[car] = 0;
@@ -3084,7 +3089,13 @@ export async function loadExternalShell(
         error: `cancelled by ${shellCancelReason() ?? 'user'}`,
         bytes: shellBytesByCar[car]
       };
-      shellHud('已停止下载高精度模型 · 当前使用默认车模', 'ok');
+      // V91 · persist 分流：persist=true（菜单「停止下载」/偏好落盘）显示停止文案；
+      // persist=false（切模中止在途，新适配器仍将加载高精壳）静默 —— 不再广播「已停止下载」。
+      if (cancelPersist) {
+        shellHud('已停止下载高精度模型 · 当前使用默认车模', 'ok');
+      } else {
+        shellHud(null);
+      }
       return null;
     }
     r44ShellStatus[car] = { state: 'failed', error: String(err), bytes: shellBytesByCar[car] };
