@@ -17,7 +17,7 @@
  * （6400 Aremberg / 19700 Schwalbenschwanz）、避 Karussell（20675）、避起终线发夹
  * （<2000）。南环无现代径流弯（保留近距 Armco）。
  */
-import { getCurrentMode } from './nordschleife';
+import { getCurrentMode, getTrack } from './nordschleife';
 
 /** 护栏基准横向（m）——急弯近距 Armco */
 export const GUARDRAIL_BASE = 11.2;
@@ -113,6 +113,39 @@ export function isModernAt(s: number): boolean {
 export const RAIL_BEAM = 0.10;
 
 /**
+ * V89 · 护栏梁段长（m）：梁体 `buildRibbon` 段长 ≈ track.length/round(L/4) ≈ 4m
+ * （Track.ts:1304-1307；审计复核：立柱 5m、梁体 4m 采样）。
+ */
+const RAIL_SEG = 4;
+
+/**
+ * V89 · 弯道弦切曲率余量（m）：护栏梁沿弧长按 4m 段直线采样，弯道处弦线中点相对
+ * 弧线**向内偏移**（梁实际内缘比公式更靠内），内切量 ≈ (R+guardrailLateral)·(1−cos(Δs/(2R)))
+ * （R=曲率半径，弦线中点近似）。审计实测：Karussell R=30.8m 内切 86.6mm > 车宽余量 6.8mm，
+ * RAIL_BEAM=0.10 薄带下仅余 20mm（脆弱，R<40m 或梁加厚即真穿）。railLimitAt 减此项把车在
+ * 弯道钳得更靠内（防 R<40m 弯道车穿梁）。R 大时 (1−cos(Δs/(2R)))→0 **连续**（无跳变，保
+ * V88.2 空气墙无跳变契约）。纯函数（getTrack().at() 复用对象，读 f.curvature 标量后即弃）。
+ */
+export function railCurveMargin(s: number): number {
+  const f = getTrack().at(s);
+  const k = Math.abs(f.curvature); // 曲率（带符号，取绝对值；单位 1/m）
+  if (k < 1e-6) return 0;
+  const R = 1 / k;
+  const rl = guardrailLateral(s);
+  return (R + rl) * (1 - Math.cos(RAIL_SEG / (2 * R)));
+}
+
+/**
+ * V89 · 护栏**实际**梁内缘（m）：弯道弦切内移后，梁渲染/物理内缘 = guardrailLateral − RAIL_BEAM − railCurveMargin。
+ * ⚠ 与 `railLimitAt` **必须同源**（同减 railCurveMargin），否则车被 railLimitAt 钳到 railInner 内侧
+ * （V89 实测：外缘 11.0997 < 判定 11.10 ⇒ `outerEdge>railInner` 永假 ⇒ 贴墙累计/刮擦失效）。
+ * Drive 碰撞判定用本函数（护栏实际内缘），railLimitAt = min(modern, railInnerAt − halfWidth)。
+ */
+export function railInnerAt(s: number): number {
+  return guardrailLateral(s) - RAIL_BEAM - railCurveMargin(s);
+}
+
+/**
  * 护栏碰撞横向极限（m）：车中线钳制（收敛值）。
  * 基准 = base（Drive model railLimit 10.1）；现代弯线性升到 RAIL_LIMIT_MODERN（12.0）。
  * V88 P0-1 车宽单源：再与「护栏内缘 − 车半宽」取 min —— 车外缘（|lat|+halfWidth）
@@ -127,5 +160,7 @@ export const RAIL_BEAM = 0.10;
  */
 export function railLimitAt(s: number, base: number, halfWidth: number = CAR_HALF_WIDTH_MAX): number {
   const modern = base + (RAIL_LIMIT_MODERN - base) * modernWeight(s);
-  return Math.min(modern, guardrailLateral(s) - halfWidth - RAIL_BEAM);
+  // V89 弯道弦切曲率余量（护栏梁 4m 采样内切 ⇒ 弯道钳更靠内，防车穿梁；R 大时连续 →0）。
+  // ⚠ 判定/钳位同源：railInnerAt 同减 railCurveMargin（车外缘=护栏实际内缘，贴墙判定可触发）。
+  return Math.min(modern, railInnerAt(s) - halfWidth);
 }

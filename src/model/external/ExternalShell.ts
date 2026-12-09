@@ -590,6 +590,37 @@ export function mountExternalWheel(
   spin.add(mesh);
 }
 
+/**
+ * R93（N-rburgring P0-1）· 外部轮几何「轮心归轴」——把轮几何 bbox 中心平移到局部原点。
+ *
+ * 定量证据（直读 wheel-l.glb / wheel-r.glb POSITION accessor 实际顶点，×manifest.scale 4.75）：
+ *   · V800 四轮 bbox 中心相对 mesh 原点（= `mountExternalWheel` 钉到的 spin 自转轴）系统偏移
+ *     （世界 mm）：fl (-4.2, +14.5, +7.0) / fr (+5.8, +17.5, +6.5) /
+ *       rl (-1.9, +17.6, +3.1) / rr (+5.1, +18.4, +2.8)。
+ *   · **Y（垂直）偏移 +14.5~+18.4mm 四轮恒为正且一致** ⇒ r44_bake 把轮几何中心导出在 node
+ *     原点上方 ~16mm；游戏 spin 绕世界 X 每帧自转 ⇒ 轮缘以 ~16mm 半径绕轴**公转** =
+ *     用户「车轮咕噜」摆动（轮径 0.4123m ⇒ 3.5~4.5% 振幅，车速下肉眼可见）。
+ *     R52 `alignWheelAxleToX` 只对齐轮轴**方向**（PCA 最小特征值轴），未把轴**位置**归到
+ *     原点 —— 本轮补齐。
+ *   · 修法：`geometry.translate(-bboxCenter)` 把 bbox 中心平移到原点，spin 轴穿过轮心 ⇒
+ *     自转时轮缘不再公转。**只平移不旋转**：零绕序/法线/UV/tri/DC 变更；R52 PCA 与
+ *     R47 rotateY(π) 都是原点旋转，bbox 中心在原点 ⇒ 旋转后仍居中。
+ *   · 归一同时修正轮心高度：fl 轮心由 hub_y+14.5mm 落回 hub_y，胎底由 ~+11mm 浮空回到
+ *     ~−4.5mm 贴地（四轮均在 ±5mm 内），与 manifest.hubs 贴地设计一致。
+ *   · 守卫：bbox 为空跳过；返回平移量（模型单位，×scale 即世界米）。
+ * QA 回滚：`#r47wheel=off` ⇒ 装配块整体跳过本函数，逐位回 R46 几何。
+ */
+export function recenterWheelToAxle(geometry: THREE.BufferGeometry): [number, number, number] {
+  geometry.computeBoundingBox();
+  const bb = geometry.boundingBox;
+  if (!bb || bb.isEmpty()) return [0, 0, 0];
+  const cx = (bb.min.x + bb.max.x) / 2;
+  const cy = (bb.min.y + bb.max.y) / 2;
+  const cz = (bb.min.z + bb.max.z) / 2;
+  geometry.translate(-cx, -cy, -cz);
+  return [cx, cy, cz];
+}
+
 /** R62-P0-1 · 单轮制动件（盘 + 卡钳）。盘随轮自转（挂 spin），卡钳静止（挂 spin 的父）。 */
 export interface WheelBrakeSet {
   /** 打孔刹车盘（银灰金属，挂 spin ⇒ 随轮自转） */
@@ -2272,6 +2303,24 @@ export async function loadExternalShell(
         R[0], R[1], R[2], 0, R[3], R[4], R[5], 0, R[6], R[7], R[8], 0, 0, 0, 0, 1));
     }
 
+    /* ── R93 · 外部轮几何「轮心归轴」（N-rburgring P0-1「车轮咕噜」根治）──────────
+     * 定量证据（直读 wheel-l.glb / wheel-r.glb 的 POSITION accessor 实际顶点，×scale 4.75）：
+     *   · V800 四轮 bbox 中心相对 mesh 原点（挂载后即 spin 自转轴）系统偏移（世界 mm）：
+     *       fl (-4.2, +14.5, +7.0) / fr (+5.8, +17.5, +6.5) /
+     *       rl (-1.9, +17.6, +3.1) / rr (+5.1, +18.4, +2.8)。
+     *   · **Y（垂直）偏移 +14.5~+18.4mm 四轮恒为正且一致** ⇒ r44_bake 把轮几何中心导出在
+     *     node 原点上方 ~16mm；`mountExternalWheel` 把 mesh 原点钉到 hub（spin 轴），
+     *     spin 绕世界 X 每帧自转 ⇒ 轮缘以 ~16mm 半径绕轴**公转** = 用户「车轮咕噜」摆动
+     *     （轮径 0.4123m ⇒ 3.5~4.5% 振幅，车速下肉眼可见）。R52 只对齐轮轴**方向**（PCA），
+     *     未把轴**位置**归到原点 —— 本轮补齐。
+     *   · 修法：`geometry.translate(-bboxCenter)` 把 bbox 中心平移到原点，spin 轴穿过轮心
+     *     ⇒ 自转时轮缘不再公转。**只平移不旋转**：零绕序/法线/UV/tri/DC 变更；
+     *     R52 PCA 轮轴对齐与 R47 rotateY(π) 都是**原点旋转**，bbox 中心在原点 ⇒ 旋转后仍居中。
+     *   · 归一同时修正轮心高度：fl 轮心由 hub_y+14.5mm 落回 hub_y，胎底由 ~+11mm 浮空
+     *     回到 ~−4.5mm 贴地（四轮均在 ±5mm 内），与 manifest.hubs 的贴地设计一致。
+     *   · 守卫：bbox 为空跳过；返回平移量（模型单位，×manifest.scale 即世界米）。
+     * QA 回滚：`#r47wheel=off` ⇒ 本块（R93 归轴 + R52 + R47）整体跳过，逐位回 R46 几何。
+     * 实现见模块顶层 `recenterWheelToAxle`（本处只留调用点；函数须在模块作用域以便单测）。 */
     /* ── R47：外部轮「内外侧装反」修复（用户点名，几何定罪见 .qa/r47/geom_probe_out.txt）──
      * 定量证据：wheel-l(fl/rl) 内圈(r<0.045)面法线 nx>0.8、重心 x≈+0.025 ⇒ 轮毂正面
      *   朝 +x；wheel-r(fr/rr) 朝 −x。即 **GLB 几何本身正确**（左右轮毂面都朝各自车外）。
@@ -2294,6 +2343,9 @@ export async function loadExternalShell(
       for (const mesh of Object.values(wheelMeshes)) {
         if (rotated.has(mesh.geometry)) continue;
         rotated.add(mesh.geometry);
+        // R93 轮心归轴（N-rburgring P0-1「车轮咕噜」）：先于 R52/R47 —— 两者都是原点
+        // 旋转，bbox 中心在原点才保持居中；平移先落位，自转轴即穿过轮心。
+        recenterWheelToAxle(mesh.geometry);
         // R52-A2 车轮轴心对齐（修「车轮轴心不稳」）：须先于 rotateY(π)，否则
         // 轴已被翻成 −X，最小旋转会绕轴转 180° 打偏辐条。
         if (!r52WheelAxleOff) alignWheelAxleToX(mesh.geometry);

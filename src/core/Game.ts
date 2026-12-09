@@ -65,6 +65,7 @@ import { Landscape } from '../render/Landscape';
 import { Scenery } from '../render/Scenery';
 import { Track } from '../render/Track';
 import { getTrack, setTrackMode, type TrackMode } from '../track/nordschleife';
+import { CAR_HALF_WIDTH_MAX } from '../track/guardrail'; // V89 D-2：车宽单一真源（替代两处硬编码 1.20）
 import { clamp, lerp } from '../util/math';
 import { Hud } from '../ui/Hud';
 import { Menu } from '../ui/Menu';
@@ -278,10 +279,9 @@ export class Game {
     // V88 · dev-phys 协作：贴墙判定车宽（CAR_HALF_WIDTH_MAX=1.20 保守上限，涵盖 V800
     // 宽 2.006/2=1.003 与更窄 R7）。未落地时 no-op（类型守卫可选调用）；落地后按车宽钳位。
     // V88 · dev-phys 协作（Drive.ts:637 setHalfWidth）：贴墙判定车宽。
-    // 1.20 = CAR_HALF_WIDTH_MAX 约定值（V800 高精壳半宽 1.1932 + 0.0068 余量；保守上限
-    // 涵盖程序化壳 1.006）。⚠ 不 import guardrail（dev-phys P0-1 正实时重构该域，
-    // 避免并发依赖其导出稳定性）；Drive 缺省/装配后按当前车半宽覆盖。
-    this.drive.setHalfWidth(1.20);
+    // V89 D-2：单一真源 CAR_HALF_WIDTH_MAX（1.20，V800 高精壳半宽 1.1932 + 余量；保守上限
+    // 涵盖程序化壳 1.006）。Drive 装配后按当前车半宽覆盖（setHalfWidth 由 selectCar 注入）。
+    this.drive.setHalfWidth(CAR_HALF_WIDTH_MAX);
     // Hud 是字段初始化器（早于本构造体、按默认北环建图）⇒ 按实际模式重算小地图/标签
     this.hud.setTrack(this.mode);
     this.renderer = createRenderer(container, quality);
@@ -439,7 +439,7 @@ export class Game {
     // ④ 换 drive 模型（new Drive 构造已 resetToStart 到当前赛道起点）
     this.drive = new Drive(getDriveModel(carId));
     // V88 · dev-phys 协作：换车（selectCar）重建 Drive，同样注入贴墙车宽（语义同构造）。
-    this.drive.setHalfWidth(1.20); // CAR_HALF_WIDTH_MAX 约定值（见构造处注释）
+    this.drive.setHalfWidth(CAR_HALF_WIDTH_MAX); // V89 D-2：车宽单一真源（见构造处注释）
     this.drive.onImpact = (strength, x, y, z) => this.onImpact(strength, x, y, z);
     // V88.1 · 换车重建 Drive 同样重绑刮擦回调（语义同构造）
     this.drive.onScrape = (s) => this.onScrape(s);
@@ -850,12 +850,9 @@ export class Game {
     // ---- 车体视觉 ----
     this.car.body.rotation.x = st.pitch;
     this.car.body.rotation.z = st.roll;
-    // V88.1 · dev-phys 协作接口（Drive.ts:650 railContactTime / :662 scrapeFeedback）：
-    // dev-phys 已把「railContactTime>0.35 ⇒ speed=0 硬钳」改为「沿墙刮擦封顶 scrapeVMax=2.5
-    // + exp(−scrapeDragK·dt) 渐进摩擦」（Drive.ts:1199/1210，只钳速不断动力）。
-    // ⇒ Game 侧**不再硬钳轮速 0**：物理步进已把 st.speed 封顶到 2.5 m/s（≈9km/h），
-    // 刮擦时轮子应**慢转**（近停而非空转/硬停），直接读封顶后 st.speed 即可。
-    const wheelSpeed = st.speed;
+    // V89 · 贴墙锁死轮速：持续顶墙且速度已削到 ≈0（Drive.wallLocked）⇒ 轮速钳 0（车停轮停，
+    // 修「撞栏车轮依旧滚动」）；非锁死时按当前速度（V88.1 封顶后 st.speed 慢转，正常路面随速）。
+    const wheelSpeed = this.drive.wallLocked ? 0 : st.speed;
     this.car.spinWheels((driving ? wheelSpeed : 0) * dt, dt);
     this.car.setSteer(st.steer);
     this.car.setBrakeLights(braking || (driving && this.input.handbrake) ? 8 : 1.6);

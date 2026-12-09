@@ -17,7 +17,7 @@
  */
 import { BRAKE, DRIVE as DRIVE_POWER, GRAVITY, MS_TO_KMH, SHOULDER, TIRE, VEHICLE } from '../config/physics';
 import { getTrack } from '../track/nordschleife';
-import { CAR_HALF_WIDTH_MAX, gravelOuter, guardrailLateral, RAIL_BEAM, railLimitAt } from '../track/guardrail';
+import { CAR_HALF_WIDTH_MAX, gravelOuter, RAIL_BEAM, railInnerAt, railLimitAt } from '../track/guardrail';
 import { surfaceHeight, gripAt } from '../track/surface';
 import { nextCornerAt } from '../track/cornerData';
 import { clamp, damp } from '../util/math';
@@ -213,6 +213,13 @@ export const DRIVE_MODEL = {
   scrapeVMax: 2.5,
   /** V88.1 刮擦渐进摩擦（1/s）：贴墙刮擦 st.speed ×= exp(−scrapeDragK·dt)（速度平滑衰减，不硬停） */
   scrapeDragK: 1.5,
+  /**
+   * V89 · 贴墙强摩擦减速度（m/s²，≈0.7g 墙体刮擦）：持续顶墙（railContactTime>0.35）后
+   * 速度按**恒定减速度**削到 0（替代 V88.1「恒 9km/h 滑行」—— 用户真机报障「撞栏杆速度
+   * 不会停止、车轮依旧滚动」不接受恒速滑行）。从 scrapeVMax 2.5 → 0 约需 2.5/7≈0.36s；
+   * 到达 0 后保持 0（wallLocked=true，油门不能沿墙爬升），倒车/转向离开恢复正常。
+   */
+  scrapeStopDecel: 7,
   /** V88.1 空气墙软区宽度（m）：护栏内缘前 softZone 区间渐进横向阻力 + 纵向微减速（防砸硬墙） */
   softZone: 0.3,
   /** V88.1 空气墙软区横向推回系数（m/s·满深度）：向路内渐进推回速度（速度加权：低速可贴 railInner） */
@@ -650,6 +657,15 @@ export class Drive {
   get railContactTime(): number {
     return this._railContactTime;
   }
+  /**
+   * V89 · 贴墙锁死状态（只读）：持续顶墙（railContactTime>0.35）且速度已削到 ≈0
+   * （|speed|<0.06）。Game 据此把轮速钳 0（车停轮停，修「撞栏车轮依旧滚动」）；
+   * 倒车/转向离开（不再贴墙或 rc 复位）后自动解除。
+   */
+  private _wallLocked = false;
+  get wallLocked(): boolean {
+    return this._wallLocked;
+  }
   /** V88 P0-1：按当前车半宽设置护栏碰撞外缘（Game 装配后调用；非正/非有限值忽略） */
   setHalfWidth(w: number): void {
     if (Number.isFinite(w) && w > 0) this.halfWidthM = w;
@@ -754,6 +770,7 @@ export class Drive {
     this.vibDist = 0; // 传送重置振动相位（连续性对感知无碍，测试可复现）
     this.latBounce = 0; // V73 撞墙反弹复位
     this._railContactTime = 0; // V88 P0-2 贴墙钳停复位（传送/R 复位后不残留停轮）
+    this._wallLocked = false; // V89 贴墙锁死复位（传送/R 后不残留停轮）
     this._scrapeFeedback = 0; // V88.1 刮擦反馈复位
     this._lastImpactStrength = 0; // V88.1 撞击强度复位
     this.tyreTempC = TIRE.tempAmbientC; // A · 胎温复位（冷胎 = 环境温）
@@ -1155,7 +1172,11 @@ export class Drive {
     //     不破坏护栏 0 帧 / 100-0 / K-1）。
     this.impactCooldown = Math.max(0, this.impactCooldown - dt);
     const railLimit = railLimitAt(s, D.railLimit, this.halfWidthM);
-    const railInner = guardrailLateral(s) - D.railBeam; // 护栏梁内缘（guardrailLateral − railBeam）
+    // V89 · 护栏**实际**梁内缘（弯道弦切内移后，guardrail.ts 单源 railInnerAt）。
+    // ⚠ 必须与 railLimitAt 同源（同减 railCurveMargin）：车被钳到 railLimit 时外缘 = 梁实际
+    // 内缘（贴墙判定 `outerEdge>railInner` 可靠触发，否则 railLimit 钳到判定内侧 0.3mm ⇒
+    // 贴墙累计/刮擦静默失效 —— V89 实测 railInner 用 guardrailLateral−railBeam 时 rc 0.12s）。
+    const railInner = railInnerAt(s); // 护栏梁内缘（guardrailLateral − railBeam − 曲率余量）
     const airStart = railInner - D.softZone; // 空气墙软区内缘（车外缘越过即进入软区）
     const outerEdge = Math.abs(lateral) + this.halfWidthM; // 真实车外缘
     if (outerEdge > railInner) {
@@ -1204,15 +1225,23 @@ export class Drive {
       if (av <= 1.2) this.onScrape?.(this._scrapeFeedback);
       // V88 低速持续顶墙不再一帧弹离（av<4 ⇒ 清除 latBounce，车贴墙顶住而非反复弹回）
       if (av < 4) this.latBounce = 0;
-      // V88.1 持续贴墙封顶：railContactTime>0.35（持续顶墙）⇒ 沿墙速度封顶 scrapeVMax
-      // （油门不能超，修 P0-2 沿墙加速 bug「不再 101km/h」）。单次撞击（弹离 rc<0.35）
-      // 不封顶 —— 保留高速单次撞击 railKeep 0.9 切向保速（断言「av>6 后 speed≈0.9v」）。
-      if (this._railContactTime > 0.35 && Math.abs(st.speed) > D.scrapeVMax) {
-        st.speed = Math.sign(st.speed) * D.scrapeVMax;
+      // V89 · 持续贴墙锁死：railContactTime>0.35（持续顶墙）⇒ 沿墙速度**先封顶 scrapeVMax**
+      // （油门不能超，修 P0-2 沿墙加速 bug），再按**墙摩擦恒定减速度 scrapeStopDecel**削到 0
+      // （替代 V88.1「恒 9km/h 滑行」—— 用户真机报障「撞栏杆速度不会停止、车轮依旧滚动」）。
+      // 到达 ≈0 后保持 0 且置 wallLocked（Game 据此钳轮速 0，车停轮停）；倒车/转向离开
+      // （不再贴墙，rc 复位）自动解除。单次撞击（弹离 rc<0.35）不触发 —— 保留高速单次
+      // 撞击 railKeep 0.9 切向保速（断言「av>6 后 speed≈0.9v」）。
+      if (this._railContactTime > 0.35) {
+        if (Math.abs(st.speed) > D.scrapeVMax) st.speed = Math.sign(st.speed) * D.scrapeVMax;
+        const sgn = Math.sign(st.speed);
+        const next = sgn * Math.max(0, Math.abs(st.speed) - D.scrapeStopDecel * dt);
+        st.speed = Math.abs(next) < 0.06 ? 0 : next;
       }
+      this._wallLocked = this._railContactTime > 0.35 && Math.abs(st.speed) < 0.06;
     } else if (outerEdge > airStart) {
       // ── 空气墙软区（渐进横向阻力 + 纵向微减速）──
       this._railContactTime = 0; // 软区非硬钳，不累计贴墙
+      this._wallLocked = false; // 离开硬钳区 ⇒ 解除贴墙锁死
       const sign = lateral > 0 ? 1 : -1;
       const t = (outerEdge - airStart) / D.softZone; // 0..1 渐进（软区深度）
       // 纵向微减速（高速接近先软减速防砸硬墙；渐进 t，低速微乎其微可贴 railInner）
@@ -1242,6 +1271,7 @@ export class Drive {
       this._scrapeFeedback = clamp(av / D.scrapeVMax, 0, 1) * 0.3;
     } else {
       this._railContactTime = 0; // 远离护栏重置贴墙累计
+      this._wallLocked = false; // 远离护栏解除贴墙锁死
       this._scrapeFeedback = 0;
     }
 
