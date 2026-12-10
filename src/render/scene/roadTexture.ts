@@ -145,6 +145,10 @@ export const RUT_BAND_ALPHA_BASE_MIN = 0.26;
 /** V94 · 路肩车辙沿 v 暗/亮交替段数（H=512 整除 ⇒ v 无缝；4 段 = 每段 128px = 1m 弧长）。
  *  数值即契约：road_detail 数值守卫断言 ≤4（防加回 8 段微纹理被 mip 抹平）。 */
 export const RUT_SEG_COUNT = 4;
+/** V95 · 车辙带两缘锐利亮缘 alpha（数值即契约，road_detail 数值守卫断言 ≥0.4；绘制引用此
+ *  常量 ⇒ 削弱/置 0 直接改契约，防「局部高对比被抹平仍绿」。读作压缩土亮脊，单像素差>40 目标）。
+ *  ⚠ 暗线 alpha = RUT_EDGE_ALPHA*1.15（派生，不另立常量），均 .toFixed(3)。 */
+export const RUT_EDGE_ALPHA = 0.5;
 
 export function shoulderTexture(anisotropy: number): THREE.CanvasTexture {
   const W = 512;
@@ -242,6 +246,11 @@ export function shoulderTexture(anisotropy: number): THREE.CanvasTexture {
   // normalMap（审查 §3.5，条带状法线伪影已按横向 soft 渐变+低段 α 缓解）。
   // ⚠ 契约常量（RUT_BAND_ALPHA_BASE_MIN / RUT_SEG_COUNT）即数值契约，road_detail 数值守卫断言，
   //   删/削弱/调淡任一即红（S1 修复，防「alpha=0 仍绿」）。
+  // ── V95 · 局部高对比（审查 §七.5：单像素 max 32<40，面积达标但对比度差一口气）──
+  // 车辙带两缘各加 1.5~2px 锐利亮缘（压缩土亮脊，rgba(214,200,176,RUT_EDGE_ALPHA)）+ 紧贴内侧
+  // 1px 暗线（凹槽暗缘，rgba(40,34,26,RUT_EDGE_ALPHA*1.15)），v 全高 ⇒ v 无缝保持；读作
+  // 压缩土亮脊/凹槽暗缘，局部单点差>40 目标。⚠ 同时是法线高度源，改动连带影响 normalMap（§3.5）。
+  // ⚠ 亮/暗线用固定 alpha（无随机）+ 固定位置（x0/x1 已知），零随机 ⇒ 完全不扰既有 rutRng 序列。
   const rutRng = makeLcg(0x7c2f9a);
   const rutBands: ReadonlyArray<readonly [number, number]> = [
     [0.08, 0.36], // 靠路缘侧（u 0.08~0.36，宽 0.28u≈0.90m 双轮辙印）
@@ -268,6 +277,15 @@ export function shoulderTexture(anisotropy: number): THREE.CanvasTexture {
       ctx.fillStyle = dark ? `rgba(60,50,40,${a})` : `rgba(208,198,174,${a})`;
       ctx.fillRect(x0, k * segH, x1 - x0, segH);
     }
+    // V95 · 局部高对比：车辙带两缘锐利亮缘（压缩土亮脊）+ 内侧 1px 暗线（凹槽暗缘）。
+    // 固定 alpha（RUT_EDGE_ALPHA 契约 / *1.15 派生）+ 固定位置（x0/x1 已知），零随机
+    // ⇒ 完全不扰既有 rutRng 序列；v 全高 ⇒ v 无缝保持。读作硬边缘，局部单点差>40 目标。
+    ctx.fillStyle = `rgba(214,200,176,${RUT_EDGE_ALPHA.toFixed(3)})`;
+    ctx.fillRect(x0 - 1, 0, 2, H);
+    ctx.fillRect(x1 - 2, 0, 2, H);
+    ctx.fillStyle = `rgba(40,34,26,${(RUT_EDGE_ALPHA * 1.15).toFixed(3)})`;
+    ctx.fillRect(x0 + 1, 0, 1, H);
+    ctx.fillRect(x1 - 3, 0, 1, H);
   }
 
   const tex = canvasTexture(canvas);
@@ -375,7 +393,10 @@ export function armcoTexture(anisotropy: number): THREE.CanvasTexture {
   // ⇒ 目标是默认 chase gt8≥0.3%/单像素max≥40（外审验收）。锈色 rgba(122,96,70) 与泥色
   // rgba(110,104,80) 保留。⚠ 本 albedo 同时是法线贴图高度源，改动连带影响 normalMap（§3.5）。
   // ⚠ 契约常量 RUST_RADIUS_BASE 即数值契约，road_detail 数值守卫断言 ≥10（S1 修复）。
+  // ── V95 · 局部高对比：锈斑加锐利描边（读作锈蚀凸缘锐边）。描边 alpha 由既有 RUST_RADIUS_BASE
+  // 派生（Math.min(0.55, RUST_RADIUS_BASE*0.05)，不另立常量），不扰 rustRng 序列（无新随机调用）。
   const rustRng = makeLcg(0xd4e7b3);
+  const rustEdgeA = Math.min(0.55, RUST_RADIUS_BASE * 0.05).toFixed(3);
   for (let i = 0; i < 12; i++) {
     const cx = rustRng() * W * 0.55; // 集中在下缘半高（u<0.55）
     const cy = rustRng() * H;
@@ -387,6 +408,12 @@ export function armcoTexture(anisotropy: number): THREE.CanvasTexture {
     rg.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.fillStyle = rg;
     ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
+    // V95 · 锈斑锐利描边（径向渐变外叠 1px 深色描边，读作锈蚀凸缘锐边，局部单点差>40 目标）
+    ctx.strokeStyle = `rgba(96,74,52,${rustEdgeA})`;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, r, r, 0, 0, Math.PI * 2);
+    ctx.stroke();
   }
 
   const tex = canvasTexture(canvas);

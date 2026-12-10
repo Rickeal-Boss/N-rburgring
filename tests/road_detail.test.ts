@@ -30,6 +30,7 @@ import {
 import { getTrack, resetTrack, setTrackMode } from '../src/track/nordschleife';
 import {
   KERB_WEAR_ALPHA_BASE,
+  KERB_WEAR_EDGE_ALPHA,
   KERB_WEAR_RADIUS_BASE,
   LodSplitter,
   buildRailEndTriangles,
@@ -38,7 +39,7 @@ import {
   kerbTexture,
   raceLineShade
 } from '../src/render/Track';
-import { RUT_BAND_ALPHA_BASE_MIN, RUT_SEG_COUNT, RUST_RADIUS_BASE } from '../src/render/scene/roadTexture';
+import { RUT_BAND_ALPHA_BASE_MIN, RUT_EDGE_ALPHA, RUT_SEG_COUNT, RUST_RADIUS_BASE } from '../src/render/scene/roadTexture';
 import * as THREE from 'three';
 
 
@@ -444,6 +445,43 @@ describe('V94 · 数值即契约守卫（防削弱 · 审查 §七.3 · S1 修�
     expect(KERB_WEAR_ALPHA_BASE).toBeGreaterThanOrEqual(0.2);
   });
 
+  it('V95 局部高对比：锐利亮缘 α≥0.4、磨损斑描边 α≥0.35（单像素差>40 目标）', () => {
+    // 审查 §七.5：V94 单像素 max 32<40（大面积低对比偏移），V95 补局部高对比
+    // （车辙带锐利亮缘 + 磨损斑锐利描边）。数值即契约：削弱/置 0 直接改契约即红。
+    expect(RUT_EDGE_ALPHA).toBeGreaterThanOrEqual(0.4);
+    expect(KERB_WEAR_EDGE_ALPHA).toBeGreaterThanOrEqual(0.35);
+  });
+
+  it('V95 绘制端确实引用契约常量（S1b/S6 反例验红）', () => {
+    // 背景（审查 §4.1/§五）：既有 V94 守卫锁「声明值」不锁「绘制是否消费常量」—— S1b 影子把
+    // 绘制点常量引用换成硬编码 alpha=0、S6 影子把 rockLod.lo.visible=false，声明值一字不改仍全绿。
+    // 本块锁**绘制端引用关系**：四个绘制表达式必须引用契约常量名，S1b/S6 影子在此变红。
+    const roadTex = readFileSync(resolve(ROOT, 'src/render/scene/roadTexture.ts'), 'utf8');
+    const trackSrc = readFileSync(resolve(ROOT, 'src/render/Track.ts'), 'utf8');
+    // 路肩车辙暗色压痕基底引用 RUT_BAND_ALPHA_BASE_MIN（S1b 影子替换成 0+ 即红）
+    expect(roadTex).toMatch(/const darkBase = \(RUT_BAND_ALPHA_BASE_MIN \+/);
+    // armco 锈斑半径引用 RUST_RADIUS_BASE（绘制消费常量，防「radius=0 仍绿」）
+    expect(roadTex).toMatch(/const r = RUST_RADIUS_BASE \+/);
+    // 路缘磨损斑半径/alpha 引用 KERB_WEAR_RADIUS_BASE / KERB_WEAR_ALPHA_BASE
+    expect(trackSrc).toMatch(/const wr = KERB_WEAR_RADIUS_BASE \+/);
+    expect(trackSrc).toMatch(/KERB_WEAR_ALPHA_BASE \+ wear\(\)/);
+    // S6 影子：rockLod.lo 必须被 add（存在），且不得被 visible=false 隐藏（LOD 计数守卫下仍绿）
+    const scenerySrc = readFileSync(resolve(ROOT, 'src/render/Scenery.ts'), 'utf8');
+    expect(scenerySrc).toMatch(/group\.add\(rockLod\.lo\)/);
+    expect(scenerySrc).not.toMatch(/rockLod\.lo\.visible\s*=\s*false/);
+  });
+
+  it('V95 源级守卫：RUT_EDGE_ALPHA / KERB_WEAR_EDGE_ALPHA 出现在绘制（防削弱仍绿）', () => {
+    // 反例验红：若把绘制里 RUT_EDGE_ALPHA / KERB_WEAR_EDGE_ALPHA 引用改成 0（模拟削弱），
+    // 本块 /rgba(...RUT_EDGE_ALPHA...)/ /rgba(...KERB_WEAR_EDGE_ALPHA...)/ 不匹配即红。
+    const roadTex = readFileSync(resolve(ROOT, 'src/render/scene/roadTexture.ts'), 'utf8');
+    const trackSrc = readFileSync(resolve(ROOT, 'src/render/Track.ts'), 'utf8');
+    expect(roadTex).toMatch(/export const RUT_EDGE_ALPHA = 0\.5;/);
+    expect(roadTex).toMatch(/rgba\(214,200,176,\$\{RUT_EDGE_ALPHA\.toFixed\(3\)\}\)/);
+    expect(trackSrc).toMatch(/export const KERB_WEAR_EDGE_ALPHA = 0\.45;/);
+    expect(trackSrc).toMatch(/rgba\(120,112,104,\$\{KERB_WEAR_EDGE_ALPHA\.toFixed\(3\)\}\)/);
+  });
+
   it('kerbTexture 已导出（§七.4 可测性 · 供像素级 A/B 直接调用，零渲染行为变化）', () => {
     expect(typeof kerbTexture).toBe('function');
     const trackSrc = readFileSync(resolve(ROOT, 'src/render/Track.ts'), 'utf8');
@@ -463,7 +501,7 @@ describe('V94 · 数值即契约守卫（防削弱 · 审查 §七.3 · S1 修�
     // 佐证；本守卫锁**机制**守恒：_total 恒 = 传入 count，且 _partition 后 hi+lo 仍守恒）。
     // ⚠ 文档口径（审查 §4.5 / §七.8②）：message/Scenery 注释「远距 ~97% / ~15k tri」偏乐观，
     //   基线机位实测远档 **91.63%**（hi=80/lo=876）、收益 **14,016 tri**（比例随相机位置变化，
-    //   非固定值）；Scenery.ts 注释不在本轮 4 文件白名单，改口径记录于此供主理人知悉。
+    //   非固定值；Scenery.ts 确在 V94 变更文件内且已改口径）。
     const rocks = new THREE.InstancedMesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial(), 956);
     const farGeo = new THREE.IcosahedronGeometry(1, 0);
     const lod = new LodSplitter(rocks, farGeo, 300, 360);

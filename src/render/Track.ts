@@ -393,6 +393,12 @@ const ROAD_COLUMNS: readonly Column[] = [
   { x: 7, y: 0, u: 1 }
 ];
 
+/* ── V95 · 道路渲染网格 dynY 单源（§七.2 S7 修复）──────────────────────────
+ * 渲染路面网格（buildRoadSurfaceGeometry）与 buildRoadSurfaceGeometry 本身共用同一
+ * ROAD_DYN_Y —— 不再存在「可独立修改的渲染 dynY」。S7 影子改渲染那行 +0.5、工厂不动
+ * ⇒ 渲染/测试几何脱钩 ⇒ 测试构建第二个独立几何抓不到 ⇒ 红（本常量即唯一真源）。 */
+const ROAD_DYN_Y = (s: number, col: Column): number => crownHeightAt(s, col.x);
+
 /**
  * V94 · 道路表面渲染网格（沿中心线放样 5 列 ribbon，与 Track 渲染路面**同一列/同一 dynY**）。
  * 供测试/外部从**真实网格顶点**独立插值渲染高度（审查 §七.2）：给定 (s, lat)（|lat|≤7）找
@@ -400,9 +406,11 @@ const ROAD_COLUMNS: readonly Column[] = [
  * 能抓「渲染网格与 surfaceHeight 脱钩」（改渲染 dynY/列 y 即红），覆盖 S2b「surfaceHeight
  * 整体 +0.5m 全绿」的影子。纯 three BufferGeometry，Node 可构建。
  * ⚠ 只在调用时读 getTrack()（与 Track 渲染构造时同源），测试须先 setTrackMode。
+ * ⚠ V95 · 渲染路面网格与测试同源（同一工厂 buildRoadSurfaceGeometry + ROAD_DYN_Y），
+ *   不存在可独立修改的渲染 dynY —— 改 ROAD_DYN_Y / ROAD_COLUMNS 即同步红（S7 单源）。
  */
 export function buildRoadSurfaceGeometry(): THREE.BufferGeometry {
-  return buildRibbon(ROAD_COLUMNS, 4, 12, true, (s, col) => crownHeightAt(s, col.x));
+  return buildRibbon(ROAD_COLUMNS, 4, 12, true, ROAD_DYN_Y);
 }
 
 /* ── V85 · B2 护栏端头（Armco 端头弯折）参数 ──────────────────────────────
@@ -651,6 +659,10 @@ function bakeRoadMarkings(tex: THREE.CanvasTexture): void {
 export const KERB_WEAR_RADIUS_BASE = 6;
 /** V94 · 路缘漆面磨损斑 alpha 下限（数值即契约，road_detail 数值守卫断言 ≥0.20；防「alpha=0 仍绿」）。 */
 export const KERB_WEAR_ALPHA_BASE = 0.2;
+/** V95 · 磨损斑锐利描边 alpha（数值即契约，road_detail 数值守卫断言 ≥0.35；绘制引用此常量 ⇒
+ *  削弱/置 0 直接改契约，防「局部高对比被抹平仍绿」。读作露底石屑锐边，单像素差>40 目标）。
+ *  ⚠ 描边复用既有椭圆路径（stroke() 不消耗 wear()），完全不扰既有 wear LCG 序列。 */
+export const KERB_WEAR_EDGE_ALPHA = 0.45;
 
 /** V94 · 路缘贴图（红白交替 + 磨损斑）—— 原 Track.ts 局部函数，本轮**导出**（§七.4 可测性）：
  * 供 road_detail 数值守卫 / 外部像素级 A/B 直接调用（像 shoulder/armco 一样）。零渲染行为变化。 */
@@ -727,6 +739,8 @@ export function kerbTexture(): THREE.CanvasTexture {
   // rgba(${g},${g-6},${g-12}) 形式保留（g 158~210）。⚠ 本 albedo 同时是法线贴图高度源，
   // 改动连带影响 normalMap（§3.5）。⚠ 契约常量 KERB_WEAR_RADIUS_BASE / KERB_WEAR_ALPHA_BASE
   // 即数值契约，road_detail 数值守卫断言（S1 修复）。
+  // ── V95 · 局部高对比：磨损斑加 1px 锐利描边（KERB_WEAR_EDGE_ALPHA 契约），读作露底石屑锐边，
+  // 局部单点差>40 目标。描边复用既有椭圆路径（stroke() 不消耗 wear()）⇒ 不扰既有 wear 序列。
   const wear = makeLcg(0x9e2c5b);
   for (let i = 0; i < 30; i++) {
     const wx = wear() * size;
@@ -737,6 +751,10 @@ export function kerbTexture(): THREE.CanvasTexture {
     ctx.beginPath();
     ctx.ellipse(wx, wy, wr, wr * (0.5 + wear() * 0.8), 0, 0, Math.PI * 2);
     ctx.fill();
+    // V95 · 磨损斑锐利描边（复用既有椭圆路径，读作露底石屑锐边）
+    ctx.strokeStyle = `rgba(120,112,104,${KERB_WEAR_EDGE_ALPHA.toFixed(3)})`;
+    ctx.lineWidth = 1;
+    ctx.stroke();
   }
 
   const tex = canvasTexture(canvas);
@@ -1142,7 +1160,9 @@ export class Track {
     // 路面 ribbon：5 列分段线性逼近排水拱抛物线（crown，最大误差 <1cm），
     // dynY 与 surface.ts 的 crownHeightAt 同源 ⇒ 车贴路面与渲染路面严格一致。
     // V94 · 列用共享 ROAD_COLUMNS（与 buildRoadSurfaceGeometry 单一真源，防渲染/物理脱钩）。
-    const roadGeo = buildRibbon(ROAD_COLUMNS, 4, 12, true, (s, col) => crownHeightAt(s, col.x));
+    // V95 · dynY 单源 ROAD_DYN_Y + 渲染直接调用 buildRoadSurfaceGeometry（一份几何两处用，
+    //   改渲染 dynY/列 y 即红）—— 不存在可独立修改的渲染 dynY（S7 单源）。
+    const roadGeo = buildRoadSurfaceGeometry();
     // V25 路面色调变化（road surface variation）：真实纽北路面色调/粗糙度不尽相同
     // （有的光滑有的粗糙），用**顶点色**大尺度明暗 patch + 环间小噪点，读作路面新旧/
     // 粗糙度差异。色 × map ⇒ 明暗 patch 乘既有路面纹理（不动 V2 烘焙的中线/边线，只乘
