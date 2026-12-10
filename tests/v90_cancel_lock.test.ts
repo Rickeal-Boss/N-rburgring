@@ -17,6 +17,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
+  cancelCutoverShellLoad,
   cancelExternalShellLoad,
   isShellLoadCancelled,
   onShellCancel,
@@ -63,6 +64,37 @@ describe('V90 · 切模取消不落会话锁（persist 语义）', () => {
     });
     cancelExternalShellLoad('user', true); // 菜单「停止下载」
     expect(heard).toBe(true);
+    un();
+  });
+
+  // V92 · ② 调用点护栏（审计 §4.6）：切模取消经 DI 纯函数 `cancelCutoverShellLoad` 锁
+  // `cancelExternalShellLoad('user', false)` —— 删/改调用参数即红（V91 (3) T7 解析恒等式已
+  // 被 G1 实证可删，此是真机制护栏）。Game.toggleCarModel 用 `cancelCutoverShellLoad(cancelExternalShellLoad)`。
+  it('切模取消调用点：cancelCutoverShellLoad 恒以 (user, false) 调用（删/改即红）', () => {
+    let heardReason: ShellCancelReason | null = null;
+    let heardPersist: boolean | null = null;
+    cancelCutoverShellLoad((r, p) => {
+      heardReason = r;
+      heardPersist = p;
+    });
+    expect(heardReason).toBe('user');
+    expect(heardPersist).toBe(false);
+  });
+
+  // V92 · ④ HUD persist 分支护栏（审计 §4.4 G3/G6）：ExternalShell.ts:1928-1930 的 onShellCancel
+  // 订阅把 persist 写入 cancelPersist；:3094-3098 HUD 分支按 cancelPersist 分流（true=停止文案 /
+  // false=shellHud(null) 静默）。shellHud 是 UI 侧（依赖 DOM，Node 不可实例化）⇒ 本用例锁**可
+  // Node 测的 persist→cancelPersist 传播**：Game.toggleCarModel 的真实调用形态
+  // `cancelCutoverShellLoad(cancelExternalShellLoad)`（persist=false）→ 等价 loadExternalShell 的
+  // onShellCancel 订阅者收到 false ⇒ cancelPersist=false ⇒ HUD 走 shellHud(null) 静默分支。
+  // 真正 HUD 显示分支（:3094-3098）由代码审查确认（shellHud UI 侧，不伪造 DOM 测）。
+  it('切模取消 persist=false 完整链路：订阅者收到 false（cancelPersist=false ⇒ HUD 静默）', () => {
+    let heard: boolean | null = null;
+    const un = onShellCancel((_r, p) => {
+      heard = p;
+    });
+    cancelCutoverShellLoad(cancelExternalShellLoad); // Game.toggleCarModel 的真实调用形态
+    expect(heard).toBe(false);
     un();
   });
 });

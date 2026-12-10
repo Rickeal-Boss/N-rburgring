@@ -605,6 +605,22 @@ function wrapAngle(a: number): number {
   return (t < 0 ? t + Math.PI * 2 : t) - Math.PI;
 }
 
+/**
+ * V92 · bind 机制护栏（审计 §4.6，落地审查打回）：把「订阅 car.onHalfWidthChanged →
+ * 重注入 drive.setHalfWidth」抽成 **DI 纯函数**（与 cancelCutoverShellLoad 同范式），
+ * Game.bindHalfWidthChange 与单测共用 —— 删/改生产绑定逻辑测试即红（修复 V91 T7
+ * 「测试复刻生产逻辑、删生产逻辑仍绿」的恒等式同类问题）。
+ * 放置于 Drive.ts 顶层导出：Drive 本身 Node-safe（无 DOM 副作用），单测可直接 import
+ * 真函数 + `new Drive()`；不引循环依赖（Drive 不 import Game）。
+ * 纯函数（无闭包、无 DOM），结构类型即契约：car 只需可写 `onHalfWidthChanged` 属性。
+ */
+export function bindHalfWidthToDrive(
+  car: { onHalfWidthChanged?: ((w: number) => void) | undefined },
+  drive: { setHalfWidth(w: number): void }
+): void {
+  car.onHalfWidthChanged = (w) => drive.setHalfWidth(w);
+}
+
 export class Drive {
   readonly state: DriveState = {
     x: 0,

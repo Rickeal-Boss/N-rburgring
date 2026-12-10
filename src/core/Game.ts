@@ -55,7 +55,7 @@ import { createRenderer } from '../render/Renderer';
 import { createV800CarAdapter, type CarLike } from '../model/V800Adapter';
 import { createGlbCarAdapter } from '../model/GlbCarAdapter';
 // V88 P0-3：中止在途外部壳加载（切换模型时两套资产并发是「切模闪黑块」根因之一）
-import { cancelExternalShellLoad, r44ShellStatus } from '../model/external/ExternalShell';
+import { cancelCutoverShellLoad, cancelExternalShellLoad, r44ShellStatus } from '../model/external/ExternalShell';
 import { ContactShadow } from '../render/scene/ContactShadow';
 import { Environment } from '../render/scene/Environment';
 import { Lighting } from '../render/scene/Lighting';
@@ -70,7 +70,7 @@ import { clamp, lerp } from '../util/math';
 import { Hud } from '../ui/Hud';
 import { Menu } from '../ui/Menu';
 import { autopilotInput } from './AutoPilot';
-import { Drive, getDriveModel, type DriveInput } from './Drive';
+import { bindHalfWidthToDrive, Drive, getDriveModel, type DriveInput } from './Drive';
 import { formatLapTime, LapTimer, type LapState } from './LapTimer';
 import { Loop } from './Loop';
 
@@ -282,8 +282,8 @@ export class Game {
     // V89 D-2：单一真源 CAR_HALF_WIDTH_MAX（1.20，V800 高精壳半宽 1.1932 + 0.0068 余量）。
     // V90 · 构造时 `this.car` 尚未 build（见下方 308 行），此处只能先落保守上限；待
     // `this.car` build 完成后（309 行后）按当前车 `halfWidthM`（CarLike getter）覆盖注入
-    // —— 程序化 V800 实测 1.1500（护栏碰撞高度带 [0.5,0.9]m 轮拱内衬最宽，非车门标称
-    // 1.006；旧口径恒注入 1.20 上限，窄车被提前钳位/软区提前触发）。
+    // —— 程序化 V800 实测 1.1500（护栏碰撞高度带 [0.5,0.9]m 轮拱内衬最宽；旧口径恒注入
+    // 1.20 上限，窄车实测 1.15 被提前钳位/软区提前触发；车门标称 VEHICLE.widthM/2=1.003 非碰撞口径）。
     // 无 `halfWidthM` 的车型（R7/Yangwang）回落 CAR_HALF_WIDTH_MAX。
     this.drive.setHalfWidth(CAR_HALF_WIDTH_MAX);
     // Hud 是字段初始化器（早于本构造体、按默认北环建图）⇒ 按实际模式重算小地图/标签
@@ -423,7 +423,9 @@ export class Game {
    * toggleCarModel）后调用；Drive 在 selectCar 重建时同步重绑（this.drive 已更新）。
    */
   private bindHalfWidthChange(): void {
-    this.car.onHalfWidthChanged = (w) => this.drive.setHalfWidth(w);
+    // V92 · 经 DI 纯函数绑定（审计 §4.6 落地审查打回）：生产绑定逻辑单点、单测 import 真函数，
+    // 删/改本绑定测试即红（修复 V91 T7「复刻生产逻辑、删生产逻辑仍绿」恒等式问题）。
+    bindHalfWidthToDrive(this.car, this.drive);
   }
 
   /**
@@ -762,7 +764,7 @@ export class Game {
     // 仍可加载高精壳）—— 审计 §3.1 P0：此前 `persist=true` 把 lastCancelReason 写成
     // 会话级锁，切一次模后高精壳本会话永久不再加载（只能刷新页面恢复）。菜单「停止
     // 下载」仍用 `persist=true`（那是用户真实取消偏好）。
-    cancelExternalShellLoad('user', false); // V90：abort 在途，但不落会话取消锁（新适配器仍可加载高精壳）
+    cancelCutoverShellLoad(cancelExternalShellLoad); // V92 · 调用点收口（审计§4.6）：经 DI 纯函数锁定 ('user',false)；V90 abort 在途、不落会话取消锁（新适配器仍可加载高精壳）
     this.modelSwitchInProgress = true;
     const next = toggleModelTarget(this.useGlb);
     // ① dispose 旧车（含 GLB 异步加载中：dispose 置 disposed 标志，加载回调早退零泄漏）
@@ -770,11 +772,12 @@ export class Game {
     // ② 重建目标适配器（视觉不变；Drive 物理零影响）。V74 泛化到三车：GLB 按车选资产，
     //    程序化用 createV800CarAdapter（r7 取其涂装，ding/v800 用默认）。
     this.useGlb = next;
-    // V91 · 切到 GLB（单 mesh 整车，不加载外部壳）：r44ShellStatus[car] 若残留上一程序化壳
-    // 的 'ready'，HUD/QA 会误读「外部壳已就绪」而当前适配器装配态无关（审计 §3.5 P2 口径失真）。
-    // 显式 reset 为 'idle'（初始态）：GLB 车无外部壳装配，QA 台账回到「无活动」而非陈旧 'ready'。
-    // ⚠ R51 加载 gate 读 status：'idle' 下 `failed=false/ready=false` ⇒ 仍走 6s 超时放行（与
-    // GLB 车 hasMountedShell()=false 时原行为逐位一致，不提前/不推迟放行）。
+    // V91 · 每次切模（GLB↔程序化**双向** reset，非仅「切到 GLB」）：r44ShellStatus[car] 若残留
+    // 上一适配器的 'ready'，HUD/QA 会误读「外部壳已就绪」而当前适配器装配态无关（审计 §3.5 P2 口径失真）。
+    // 显式 reset 为 'idle'（初始态）：GLB 车无外部壳装配、程序化车随后 loadExternalShell 重新置
+    // 'loading'→'ready'，QA 台账回到「无活动」而非陈旧 'ready'。⚠ R51 加载 gate 读 status：
+    // 'idle' 下 `failed=false/ready=false` ⇒ 仍走 6s 超时放行（与 hasMountedShell()=false 时原行为
+    // 逐位一致，不提前/不推迟放行）。
     if ((this.carId === 'v800' || this.carId === 'r7') && r44ShellStatus[this.carId]) {
       r44ShellStatus[this.carId] = { state: 'idle' };
     }

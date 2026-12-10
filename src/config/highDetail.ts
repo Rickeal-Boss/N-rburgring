@@ -158,6 +158,16 @@ export function cancelExternalShellLoad(reason: ShellCancelReason = 'user', pers
   }
 }
 
+/**
+ * V92 · 切模取消调用点（审计 §4.6 调用点护栏）：把「谁、以什么参数」抽成 DI 纯函数，
+ * 供 v90_cancel_lock.test.ts 锁 `cancelExternalShellLoad('user', false)` —— 删/改调用参数即红。
+ * `persist=false` 语义 = 只中止在途外部壳加载、不落会话取消锁（新适配器仍可加载高精壳）。
+ * Game.toggleCarModel 用此（唯一 persist=false 调用方，审计 §4.3.1 已 grep 确认）。
+ */
+export function cancelCutoverShellLoad(cancel: (reason: ShellCancelReason, persist: boolean) => void): void {
+  cancel('user', false);
+}
+
 /** 本次会话是否已取消（reload 后模块级状态自然复位） */
 export function isShellLoadCancelled(): boolean {
   return lastCancelReason !== null;

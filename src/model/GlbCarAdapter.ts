@@ -124,6 +124,11 @@ export function measureCollisionHalfWidth(body: THREE.Group, model: THREE.Object
   model.updateWorldMatrix(true, true);
   const bodyInv = new THREE.Matrix4().copy(body.matrixWorld).invert();
   const b = new THREE.Box3();
+  // V92 · 空 mesh 边界（审计 §4.6）：`b` 保持空盒时 `max(|min.x|,|max.x|)` = max(|+∞|,|−∞|) =
+  // Infinity（爆表）。置 found 标记，至少一个 mesh 成功 union 才回半宽；全空返回 0
+  //（GlbCarAdapter.halfWidthM getter 只在 model≠placeholder 时调用本函数，0 会被
+  // Drive.setHalfWidth 的 `w>0` 守卫忽略 ⇒ 安全回落，不污染碰撞口径）。
+  let found = false;
   model.traverse((o) => {
     const mesh = o as THREE.Mesh;
     if (!mesh.isMesh) return;
@@ -132,7 +137,9 @@ export function measureCollisionHalfWidth(body: THREE.Group, model: THREE.Object
     if (!gb) return;
     const m = new THREE.Matrix4().copy(bodyInv).multiply(mesh.matrixWorld);
     b.union(gb.clone().applyMatrix4(m));
+    found = true;
   });
+  if (!found) return 0;
   return Math.max(Math.abs(b.min.x), Math.abs(b.max.x));
 }
 
@@ -227,6 +234,15 @@ export function createGlbCarAdapter(url: string, opts?: { scale?: number }): Car
     // V91 · 半宽异步变化回调（模型加载完成切实测时触发；Game 订阅重注入 Drive.setHalfWidth）
     set onHalfWidthChanged(fn: ((w: number) => void) | undefined) {
       onHalfWidthChanged = fn;
+      // V92 · 订阅竞态收口（审计 §4.2 选项①setter 兜底）：createGlbCarAdapter 在 tryLoad(0)
+      // 就启动 GLTFLoader，若命中缓存、在 Game「setHalfWidth(回退)→bindHalfWidthChange()」
+      // 之间完成加载，:193 的 `onHalfWidthChanged?.(...)` 因未订阅而**丢失**，Drive 停在占位
+      // 回退 1.003。订阅时若模型**已加载完成**（非占位）立即以当前实测值**同步一次**——
+      // 幂等「当前值同步」而非一次性事件（重复绑定安全，值恒定不重复漂移）。
+      // ⚠ 占位（model===placeholder，加载中/失败）不触发：订阅时 Game 已按回退半宽注入，
+      // 不重复重注入。真正触发仍需 GLB 就绪（Node 无网络资产），由运行时装配回调 + 外部
+      // 视觉审查覆盖（非占位同步分支靠代码审查确认）。
+      if (fn && model && model !== placeholder) fn(measureCollisionHalfWidth(body, model));
     },
     get onHalfWidthChanged(): ((w: number) => void) | undefined {
       return onHalfWidthChanged;

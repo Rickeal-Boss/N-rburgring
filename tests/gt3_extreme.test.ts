@@ -1634,3 +1634,91 @@ describe('V90 · wallLocked 真实转向路径可触发（审计 §3.0/§五.2 P
     );
   });
 });
+
+describe('V92 · 软区不清零 rc 契约 + wallLocked 解除（审计 §4.4）', () => {
+  afterEach(() => setTrackMode('nordschleife'));
+
+  it('(1) steer=+0.20 持续顶墙 3s：软区不清零 rc ⇒ 瞬时锁 + 低速沿墙滑行（清 rc 影子永不锁）', () => {
+    // 审计 §4.4 行为分叉：软区**不清零** rc（V90 修 wallLocked 不触发的 P0 正解）vs 恢复
+    // 「软区清 rc」的影子上轮被建议「收掉冗余改动」—— 该建议**不能执行**（会退回行为分叉）。
+    // 本用例锁**现态**（V91 交付语义）：+0.20 弱转向贴墙，rc 在软区连续累计越过 0.35 阈值
+    // ⇒ 瞬时 wallLocked（lockFrames>0），随后软区渐进推回、低速沿墙滑行（末速 ∈ [0,10] km/h，
+    // 非 100km/h 失控，非恒锁死 0 —— 审计「8.2km/h 沿墙滑行可接受」）。
+    // ⚠ 若删软区不清零逻辑（改回软区无条件 `_railContactTime=0`，Drive.ts:1263 注释），rc 在
+    // 软区每帧归零、0.35 永远凑不满 ⇒ lockFrames=0 ⇒ 本断言红（真机制护栏，非解析恒等式）。
+    // 注入：外缘入软区（lat=9.8，outerEdge≈11.0 ∈ [airStart 10.80, railInner 11.10]，非硬钳）。
+    setTrackMode('nordschleife');
+    const d = new Drive();
+    d.teleportTo(STRAIGHT_S);
+    const f = getTrack().at(STRAIGHT_S);
+    d.state.x = f.center.x + f.right.x * 9.8;
+    d.state.z = f.center.z + f.right.z * 9.8;
+    d.state.heading = Math.atan2(f.tangent.x, f.tangent.z);
+    d.state.lateral = 9.8;
+    d.state.speed = 15 / MS_TO_KMH;
+    const input = makeInput();
+    input.throttle = 1;
+    input.steer = 0.2; // 弱转向贴墙（审计 §4.4：+0.20，非 +0.30 硬钳）
+    let lockFrames = 0;
+    let maxRc = 0;
+    for (let i = 0; i < HZ * 3; i++) {
+      d.step(DT, input);
+      if (d.wallLocked) lockFrames++;
+      if (d.railContactTime > maxRc) maxRc = d.railContactTime;
+    }
+    const finalKmh = Math.abs(d.state.speed) * MS_TO_KMH;
+    // 软区不清零 rc 的现态：rc 越过 0.35（瞬时锁）→ 释放沿墙滑行（末速非 0 失控）
+    expect(lockFrames).toBeGreaterThan(0); // 软区不清零：rc 连续累计 ⇒ 瞬时 wallLocked
+    expect(maxRc).toBeGreaterThan(0.34); // rc 越过 0.35 阈值（容差 0.01 防 float 边界）
+    expect(d.wallLocked).toBe(false); // 弱转向：软区渐进推回后释放，非恒锁死（审计「不锁」）
+    expect(finalKmh).toBeGreaterThanOrEqual(0);
+    expect(finalKmh).toBeLessThan(10); // 低速沿墙滑行（审计 8.2km/h 量级，非 100km/h 失控）
+    console.log(
+      `R: V92 (1) softzone steer=+0.20 final=${finalKmh.toFixed(3)} km/h lockFrames=${lockFrames}` +
+        ` maxRc=${maxRc.toFixed(3)} wallLocked=${d.wallLocked} lateral=${d.state.lateral.toFixed(3)}`
+    );
+  });
+
+  it('(2) wallLocked 解除：锁死后倒车 + 离墙转向 → 真正脱离护栏后 rc→0、wallLocked=false', () => {
+    // 审计 §4.4 末句：wallLocked 只在「持续顶墙 + 速度削到 ≈0」成立（Drive.ts:1326）；倒车/
+    // 转向离开（不再贴墙）后 rc 复位、wallLocked 自动解除（Drive.ts:1297-1298 远离护栏分支）。
+    setTrackMode('nordschleife');
+    const d = new Drive();
+    d.teleportTo(STRAIGHT_S);
+    const f = getTrack().at(STRAIGHT_S);
+    d.state.x = f.center.x + f.right.x * 10.0;
+    d.state.z = f.center.z + f.right.z * 10.0;
+    d.state.heading = Math.atan2(f.tangent.x, f.tangent.z);
+    d.state.lateral = 10.0;
+    d.state.speed = 15 / MS_TO_KMH;
+    const input = makeInput();
+    input.throttle = 1;
+    input.steer = 0.3;
+    // 阶段1：持续顶墙 3s ⇒ 锁死（wallLocked=true、rc>0.35、车速≈0）
+    for (let i = 0; i < HZ * 3; i++) d.step(DT, input);
+    expect(d.wallLocked).toBe(true);
+    expect(d.railContactTime).toBeGreaterThan(0.35);
+    expect(Math.abs(d.state.speed) * MS_TO_KMH).toBeLessThan(0.1);
+    const lockedLateral = d.state.lateral;
+    // 阶段2：倒车（brake=1 停稳后转倒车，Drive.ts:1006）+ 离墙转向（steer=−0.2）⇒ 真脱离护栏
+    input.throttle = 0;
+    input.brake = 1;
+    input.steer = -0.2;
+    // 跑满 3s（勿在 wallLocked 变 false 即 break —— 该时刻 rc 可能仍 >0.35，只是 |speed|>0.06
+    // 使 wallLocked=false；须等车真正离开护栏区（outerEdge ≤ airStart）rc 才在远离分支复位）
+    let released = false;
+    for (let i = 0; i < HZ * 3; i++) {
+      d.step(DT, input);
+      if (!d.wallLocked) released = true;
+    }
+    // 释放后 rc 复位 → wallLocked 解除（真正脱离护栏，Drive.ts:1297-1298 远离分支清零）
+    expect(released).toBe(true);
+    expect(d.wallLocked).toBe(false);
+    expect(d.railContactTime).toBeLessThanOrEqual(0.35); // rc 已复位（远离护栏）
+    expect(d.state.lateral).toBeLessThan(lockedLateral); // 车已向路内远离护栏
+    console.log(
+      `R: V92 (2) release lockedLateral=${lockedLateral.toFixed(3)} finalLateral=${d.state.lateral.toFixed(3)}` +
+        ` rc=${d.railContactTime.toFixed(3)} wallLocked=${d.wallLocked} speed=${(d.state.speed * MS_TO_KMH).toFixed(3)} km/h`
+    );
+  });
+});

@@ -5963,6 +5963,10 @@ const R48_LAMP_TONE: boolean =
       //   Game.drive.setHalfWidth(1.1932)，视觉车仍程序化 1.15，物理半宽比视觉宽 4.32cm。
       //   加 `return` 后回滚语义完整：shellMounted=false、halfWidthM 保持程序化 1.15、
       //   wheelRadiusM 保持程序化、回调不触发（碰撞口径不突变，程序化外观全权）。
+      // V92 · 该路径**无自动化护栏**（审计 §4.3）：回滚块位于装配闭包内，需真实 GLB fetch
+      //   触发（Node 无网络资产不可注入 shellMounted/halfWidthM/wheelRadiusM/回调闭包态），
+      //   由静态审查确认本 `return` 阻断后续 `shellMounted=true`/`halfWidthM=1.1932`/
+      //   `wheelRadiusM=shell.wheelRadius`/`onHalfWidthChanged?.(1.1932)` 四路覆写。
       return;
     }
 

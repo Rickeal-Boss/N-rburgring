@@ -20,6 +20,7 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
 import { createGlbCarAdapter, measureCollisionHalfWidth } from '../src/model/GlbCarAdapter';
+import { bindHalfWidthToDrive, Drive } from '../src/core/Drive';
 import { VEHICLE } from '../src/config/physics';
 
 // ── V800 模型在 Node 需 canvas 2D：最小 stub（只用于 bbox 测量，几何与纹理无关）──
@@ -156,7 +157,10 @@ describe('V90 · CarLike.halfWidthM 车宽真源', () => {
 
   // V91 · T2 注入链机制锁（审计 §3.1 P1）：onHalfWidthChanged 属性可写、占位路径不触发回调
   //（半宽保持回退；真实触发需 GLB 就绪，Node 无网络资产 → 由运行时装配回调 + 审计交叉核验）。
-  // 锁「回调可写 + 占位不误触发」（占位期间 Game 已按回退半宽注入，不重复重注入）。
+  // V92 · 锁「占位不误触发」：createGlbCarAdapter 的 setter 兜底（GlbCarAdapter.ts:228-234）只在
+  // model≠placeholder（已加载完成）时订阅即同步；占位（加载中/失败，model===placeholder）不触发
+  // —— 本用例锁占位分支，防「订阅即误触发回退值」重复重注入。真正「非占位订阅即同步当前实测值」
+  // 在闭包 model 内不可注入（Node 无网络资产无法真触发 GLB 加载），由代码审查 + 外部视觉审查覆盖。
   it('GlbCarAdapter.onHalfWidthChanged：可写、占位(加载失败)不触发回调（半宽保持回退）', () => {
     const adapter = createGlbCarAdapter('http://127.0.0.1:1/__nope__.glb');
     let fired = 0;
@@ -167,5 +171,24 @@ describe('V90 · CarLike.halfWidthM 车宽真源', () => {
     expect(adapter.halfWidthM).toBe(VEHICLE.widthM / 2);
     expect(fired).toBe(0);
     adapter.dispose();
+  });
+
+  // V92 · T7 机制护栏（审计 §4.6：V91 (3) T7 是解析恒等式，删 bind 仍全绿 —— 需真机制护栏）。
+  // V92·落地审查打回：原用例**复刻** bind 逻辑（裸 mock car + 手写绑定），从不调用生产
+  // Game.bindHalfWidthChange ⇒ 删/改生产绑定本用例不红（恒等式同类问题）。改为 import **生产**
+  // DI 函数 bindHalfWidthToDrive（Drive.ts 顶层，Node-safe）+ 真 Drive（drive_model 先例）+
+  // 最小 CarLike；删/改生产 DI 逻辑即红。绑定后触发 onHalfWidthChanged 即把半宽注入 Drive。
+  it('bindHalfWidthToDrive 机制护栏：生产绑定后 onHalfWidthChanged 触发 ⇒ drive.setHalfWidth 生效', () => {
+    const drive = new Drive();
+    const car: { onHalfWidthChanged: ((w: number) => void) | undefined } = { onHalfWidthChanged: undefined };
+    // 调用**生产** DI 函数（非复刻）：删/改生产绑定逻辑本用例即红
+    bindHalfWidthToDrive(car, drive);
+    expect(typeof car.onHalfWidthChanged).toBe('function');
+    // 触发半宽异步变化（外部壳装配/GLB 加载完成切实测值 1.1932）
+    car.onHalfWidthChanged!(1.1932);
+    expect(drive.halfWidthM).toBe(1.1932);
+    // 重复触发（幂等 setHalfWidth：同一值覆盖，仍 1.1932）
+    car.onHalfWidthChanged!(1.1932);
+    expect(drive.halfWidthM).toBe(1.1932);
   });
 });

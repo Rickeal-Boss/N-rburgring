@@ -45,7 +45,7 @@ import {
 } from '../../config/highDetail';
 
 /** R46：契约出口（实现在 config/highDetail.ts，UI 线只消费这两个 + state:'cancelled'） */
-export { cancelExternalShellLoad, isShellLoadCancelled } from '../../config/highDetail';
+export { cancelCutoverShellLoad, cancelExternalShellLoad, isShellLoadCancelled } from '../../config/highDetail';
 
 /* ══════════════ R51 Phase 2-B · 视觉线开关真源（默认开，`=off` 逐位回 R50）══════════════
  * ⚠ 不能放 src/config/**（Phase 2-A 独占冻结），故落在本模块；两个 Adapter 直接 import
@@ -3084,11 +3084,19 @@ export async function loadExternalShell(
   } catch (err) {
     if (ac.signal.aborted || isShellLoadCancelled()) {
       // 取消 ≡ 既有失败回退：返回 null ⇒ 适配器 `if (!shell) return` 保持程序化外观
-      r44ShellStatus[car] = {
-        state: 'cancelled',
-        error: `cancelled by ${shellCancelReason() ?? 'user'}`,
-        bytes: shellBytesByCar[car]
-      };
+      // V92 · cancelPersist 分流（审计 §4.3.1 选项a）：persist=false（Game.toggleCarModel 切模
+      // 中止在途，Game.ts:778-780 已**同步**置 r44ShellStatus[car]={state:'idle'}）**不写**
+      // 'cancelled' —— 否则本异步 catch 后写覆写 Game 的 idle，'cancelled' ∈ SHELL_NO_SHELL_STATES
+      // （r51Perf.ts:39）⇒ Game.pollLoadGate 把加载屏提前放行（与「idle 下仍走 6s 超时放行」相反）。
+      // 保持 Game 的 idle 存活，仅 shellHud(null) 静默；persist=true（菜单「停止下载」/偏好落盘）
+      // 仍写 'cancelled'（既有失败/取消终态，不再会有壳到达）。
+      if (cancelPersist) {
+        r44ShellStatus[car] = {
+          state: 'cancelled',
+          error: `cancelled by ${shellCancelReason() ?? 'user'}`,
+          bytes: shellBytesByCar[car]
+        };
+      }
       // V91 · persist 分流：persist=true（菜单「停止下载」/偏好落盘）显示停止文案；
       // persist=false（切模中止在途，新适配器仍将加载高精壳）静默 —— 不再广播「已停止下载」。
       if (cancelPersist) {
