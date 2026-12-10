@@ -224,6 +224,37 @@ export function shoulderTexture(anisotropy: number): THREE.CanvasTexture {
     }
   }
 
+  // ── V93 · 赛车线车辙（用户指令「环境可见细节提升」）：靠路缘侧两条平行纵向（沿 v）
+  // 磨损带，读作赛车出入弯在路肩压出的车辙印（暗=压缩土凹槽、亮=挤压土缘/干土交替）。
+  // 独立新种子 makeLcg(0x7c2f9a)，不扰既有 rng（水冲沟/骨料）序列。+0 tri/+0 DC（贴图烘焙）。
+  const rutRng = makeLcg(0x7c2f9a);
+  const rutBands: ReadonlyArray<readonly [number, number]> = [
+    [0.08, 0.18], // 靠路缘侧（u 0.08~0.18）
+    [0.55, 0.65] // 中带外侧（u 0.55~0.65）
+  ];
+  for (const [u0, u1] of rutBands) {
+    const x0 = u0 * W;
+    const x1 = u1 * W;
+    // 暗色压痕基底（压缩土凹槽，横向 soft 渐变融入土色，v 全高 ⇒ 无缝）
+    const gRut = ctx.createLinearGradient(x0, 0, x1, 0);
+    const darkBase = (0.12 + rutRng() * 0.06).toFixed(3);
+    gRut.addColorStop(0, 'rgba(0,0,0,0)');
+    gRut.addColorStop(0.3, `rgba(74,62,48,${darkBase})`);
+    gRut.addColorStop(0.7, `rgba(74,62,48,${darkBase})`);
+    gRut.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = gRut;
+    ctx.fillRect(x0, 0, x1 - x0, H);
+    // 沿 v 暗/亮交替段（H=512、8 段整除 ⇒ v 方向无缝）：读作轮胎压过路肩的断续车辙
+    const SEGS = 8;
+    const segH = H / SEGS;
+    for (let k = 0; k < SEGS; k++) {
+      const dark = rutRng() < 0.6;
+      const a = (dark ? 0.06 + rutRng() * 0.09 : 0.04 + rutRng() * 0.07).toFixed(3);
+      ctx.fillStyle = dark ? `rgba(60,50,40,${a})` : `rgba(208,198,174,${a})`;
+      ctx.fillRect(x0, k * segH, x1 - x0, segH);
+    }
+  }
+
   const tex = canvasTexture(canvas);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
@@ -315,6 +346,24 @@ export function armcoTexture(anisotropy: number): THREE.CanvasTexture {
   dirt.addColorStop(1, 'rgba(110,104,80,0)');
   ctx.fillStyle = dirt;
   ctx.fillRect(0, 0, W * 0.3, H);
+
+  // ── V93 · 下缘污染带上方补渐变锈斑/泥渍（用户指令「环境可见细节提升」）：沿 u 渐隐的
+  // 暖褐斑（锈 122,96,70 / 泥 110,104,80），读作护栏下缘锈蚀/泥浆溅染（叠在 ③ 污染带上，
+  // 略往上分布）。独立新种子 makeLcg(0xd4e7b3)，不扰既有 rng（mottling/划痕/螺栓孔）序列。
+  // +0 tri/+0 DC（贴图烘焙）。
+  const rustRng = makeLcg(0xd4e7b3);
+  for (let i = 0; i < 9; i++) {
+    const cx = rustRng() * W * 0.55; // 集中在下缘半高（u<0.55）
+    const cy = rustRng() * H;
+    const r = 5 + rustRng() * 16;
+    const rust = rustRng() < 0.5;
+    const a = (0.07 + rustRng() * 0.09).toFixed(3);
+    const rg = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
+    rg.addColorStop(0, rust ? `rgba(122,96,70,${a})` : `rgba(110,104,80,${a})`);
+    rg.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = rg;
+    ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
+  }
 
   const tex = canvasTexture(canvas);
   tex.wrapS = THREE.RepeatWrapping;

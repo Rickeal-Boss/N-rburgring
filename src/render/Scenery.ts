@@ -876,6 +876,19 @@ export class Scenery {
     rocks.computeBoundingSphere();
     group.add(rocks);
 
+    /* V93 · 岩石距离 LOD（主理人裁决 · 「砍看不见」落地）：远距低模 Icosahedron(1,0)
+     * 20 tri（vs 近距 Dodecahedron(1,0) 36 tri），双 InstancedMesh 距离 LOD，滞回
+     * 300/360m 双阈（防 flicker，护栏立柱同款），计数守恒 hi+lo=956（LodSplitter._total），
+     * 零实例消失。⚠ 岩石位置来自既有确定性 LCG（rnd / RND2 / RND4）—— LodSplitter 只读
+     * 已有实例矩阵重分 hi/lo，**位置序列逐点不变**（只换几何，不改布局）。走廊安全保持
+     * （最小 |x|=11.6 > 11.106，位置未动）；DC +1（112→113 < 150）。tri 收益：远距 ~97%
+     * 实例降 36→20 ≈ 15k tri。换档 pop：Dodecahedron / Icosahedron 同为凸近球，轮廓差
+     * <1px（亚像素，护栏立柱同款口径）。 */
+    const farRockGeo = new THREE.IcosahedronGeometry(1, 0);
+    this.geometries.push(farRockGeo);
+    const rockLod = new LodSplitter(rocks, farRockGeo, 300, 360);
+    group.add(rockLod.lo);
+
     /* ── 灌木（|x|∈[13,28]，~500，1 DC）+ V2 花丛 ──────────────────────
      * R5（真实砾石带干净无植被）：现代弯窗口内推出到护栏后草地带
      * `max(13+RND2*15, guardrailLateral(s)+1.0)`（护栏 14.5 ⇒ 灌木 ≥15.5，

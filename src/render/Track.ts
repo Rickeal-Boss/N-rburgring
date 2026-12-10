@@ -686,6 +686,20 @@ function kerbTexture(): THREE.CanvasTexture {
       paintChip(chip() * size, cy, 1.6 + chip() * 3.2, 0.30 + chip() * 0.30);
     }
   }
+  // V93 · 红白漆面磨损斑驳（用户指令「环境可见细节提升」）：低 alpha 露底灰斑，读作漆面
+  // 长期磨损露出的石底（遍布红/白两半，与既有交界掉漆/边角崩缺互补）。独立新种子
+  // makeLcg(0x9e2c5b)，不扰既有 random/chip 序列。+0 tri/+0 DC（贴图烘焙）。
+  const wear = makeLcg(0x9e2c5b);
+  for (let i = 0; i < 46; i++) {
+    const wx = wear() * size;
+    const wy = wear() * size;
+    const wr = 0.8 + wear() * 2.6;
+    const g = Math.floor(158 + wear() * 52);
+    ctx.fillStyle = `rgba(${g},${g - 6},${g - 12},${(0.05 + wear() * 0.10).toFixed(3)})`;
+    ctx.beginPath();
+    ctx.ellipse(wx, wy, wr, wr * (0.5 + wear() * 0.8), 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
 
   const tex = canvasTexture(canvas);
   tex.wrapS = THREE.RepeatWrapping;

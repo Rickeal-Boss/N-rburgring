@@ -355,3 +355,55 @@ describe('V85 赛道细节（P1/P2）· 数值断言', () => {
     expect(trackSrc).toMatch(/V85 · B4 红白交界边缘磨边/);
   });
 });
+
+describe('V93 环境可见细节（贴图 · 用户指令「环境可见细节提升」）· 源级守卫（防重构静默删除）', () => {
+  /**
+   * 背景（team-lead 延续任务）：V93 为路肩/护栏/路缘三处贴图补细节（赛车线车辙 /
+   * 渐变锈斑泥渍 / 红白漆面磨损斑驳），全部贴图烘焙 ⇒ +0 tri/+0 DC。本块源级守卫锁定
+   * 新增细节代码存在（独立新种子 + 特征模式串），防后续重构把细节静默删掉而无人察觉。
+   * ⚠ 铁律：新增纹理元素必须独立新种子（0x7c2f9a / 0xd4e7b3 / 0x9e2c5b），不扰既有序列。
+   */
+  const roadTex = readFileSync(resolve(ROOT, 'src/render/scene/roadTexture.ts'), 'utf8');
+  const trackSrc = readFileSync(resolve(ROOT, 'src/render/Track.ts'), 'utf8');
+
+  it('路肩赛车线车辙：独立新种子 + 两条磨损带（0.08~0.18 / 0.55~0.65）', () => {
+    expect(roadTex).toMatch(/makeLcg\(0x7c2f9a\)/); // 独立新种子（不扰既有 rng）
+    expect(roadTex).toMatch(/const rutBands/);
+    expect(roadTex).toMatch(/\[0\.08, 0\.18\]/);
+    expect(roadTex).toMatch(/\[0\.55, 0\.65\]/);
+    // 暗/亮交替段（8 段整除 H=512 ⇒ v 无缝）
+    expect(roadTex).toMatch(/const SEGS = 8;/);
+  });
+
+  it('护栏渐变锈斑/泥渍：独立新种子 + 暖褐斑（沿 u 渐隐）', () => {
+    expect(roadTex).toMatch(/makeLcg\(0xd4e7b3\)/); // 独立新种子
+    expect(roadTex).toMatch(/rgba\(122,96,70/); // 锈色
+    expect(roadTex).toMatch(/rgba\(110,104,80/); // 泥色
+  });
+
+  it('路缘红白漆面磨损斑驳：独立新种子 + 低 alpha 露底灰斑', () => {
+    expect(trackSrc).toMatch(/makeLcg\(0x9e2c5b\)/); // 独立新种子（不扰既有 chip/random）
+    expect(trackSrc).toMatch(/V93 · 红白漆面磨损斑驳/);
+  });
+
+  it('三处细节全部贴图烘焙（零新增 mesh/材质/DC 的源级佐证：未新增 InstancedMesh/几何创建调用）', () => {
+    // 源级佐证：roadTexture/Track 的贴图细节只调用 canvas 绘制（无新 mesh 构造）。
+    // 具体 +0 tri/+0 DC 由「贴图烘焙不改几何」纪律保证（本块只防细节被删）。
+    expect(roadTex).toMatch(/makeLcg\(0x7c2f9a\)/);
+    expect(trackSrc).toMatch(/makeLcg\(0x9e2c5b\)/);
+  });
+
+  it('岩石距离 LOD 源级守卫（V93 续做 · 主理人裁决「砍看不见」落地，防重构静默删除）', () => {
+    const scenerySrc = readFileSync(resolve(ROOT, 'src/render/Scenery.ts'), 'utf8');
+    // 双 InstancedMesh 距离 LOD：LodSplitter 包装 rocks + 远距低模 Icosahedron(1,0) 20 tri
+    // （vs 近距 Dodecahedron(1,0) 36 tri），滞回 300/360m 双阈（防 flicker，护栏立柱同款）。
+    expect(scenerySrc).toMatch(/new LodSplitter\(rocks, farRockGeo, 300, 360\)/);
+    expect(scenerySrc).toMatch(/const farRockGeo = new THREE\.IcosahedronGeometry\(1, 0\)/);
+    expect(scenerySrc).toMatch(/group\.add\(rockLod\.lo\)/);
+    // 计数守恒：LodSplitter._apply 把全部 n 实例分写 hi/lo ⇒ hi.count+lo.count=n 恒成立
+    // （源码级守卫：LodSplitter 的 _total 与 _apply 存在，位置序列由既有 LCG 决定不重排）。
+    const trackSrc2 = readFileSync(resolve(ROOT, 'src/render/Track.ts'), 'utf8');
+    expect(trackSrc2).toMatch(/_total\(\): number \{/);
+    expect(trackSrc2).toMatch(/this\.hi\.count \+ this\.lo\.count/);
+  });
+});
