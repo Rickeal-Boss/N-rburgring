@@ -381,6 +381,30 @@ function strip(x0: number, y0: number, x1: number, y1: number, u0 = 0, u1 = 1): 
   ];
 }
 
+/* ── V94 · 路面 ribbon 列（§七.2 道路穿模探针① 改真实网格顶点独立插值）─────────
+ * 5 列分段线性逼近排水拱抛物线（crown，最大误差 <1cm），与 surface.ts 的 crownHeightAt 同源。
+ * 单一真源：既供渲染 buildRoad ribbon（V25 顶点色同列）又供 buildRoadSurfaceGeometry（测试
+ * 从真实网格顶点独立插值轮迹高）⇒ 渲染/物理脱钩（改渲染 dynY/列 y 即红，非自证）。 */
+const ROAD_COLUMNS: readonly Column[] = [
+  { x: -7, y: 0, u: 0 },
+  { x: -3.5, y: 0, u: 0.25 },
+  { x: 0, y: 0, u: 0.5 },
+  { x: 3.5, y: 0, u: 0.75 },
+  { x: 7, y: 0, u: 1 }
+];
+
+/**
+ * V94 · 道路表面渲染网格（沿中心线放样 5 列 ribbon，与 Track 渲染路面**同一列/同一 dynY**）。
+ * 供测试/外部从**真实网格顶点**独立插值渲染高度（审查 §七.2）：给定 (s, lat)（|lat|≤7）找
+ * 环（s/step）+ 列间双线性插值出 meshY —— 与物理 surfaceHeight 独立（非同一函数复算），
+ * 能抓「渲染网格与 surfaceHeight 脱钩」（改渲染 dynY/列 y 即红），覆盖 S2b「surfaceHeight
+ * 整体 +0.5m 全绿」的影子。纯 three BufferGeometry，Node 可构建。
+ * ⚠ 只在调用时读 getTrack()（与 Track 渲染构造时同源），测试须先 setTrackMode。
+ */
+export function buildRoadSurfaceGeometry(): THREE.BufferGeometry {
+  return buildRibbon(ROAD_COLUMNS, 4, 12, true, (s, col) => crownHeightAt(s, col.x));
+}
+
 /* ── V85 · B2 护栏端头（Armco 端头弯折）参数 ──────────────────────────────
  * 真实纽北在径流弯护栏末端把 Armco 端头**下压弯折**（≤30°），读作防穿刺的
  * 「turned-down end」。本波在 4 个现代径流弯窗口（4300/5875/9500/12310，与
@@ -622,7 +646,15 @@ function bakeRoadMarkings(tex: THREE.CanvasTexture): void {
  * V78（用户指令「路缘石 2m 分段缝」）：块边界（2m 一节）深灰缝 alpha 0.4→0.58、
  * 半宽 1.5→2.4px ⇒ 2m 分段缝更清晰，法线同源 Sobel 读作更深的石缝。零几何改动。
  */
-function kerbTexture(): THREE.CanvasTexture {
+/** V94 · 路缘漆面磨损斑半径下限 px（数值即契约，road_detail 数值守卫断言 ≥6；绘制引用此
+ *  常量 ⇒ 调小/置 0 直接改契约，防「radius=0 仍绿」（S1 修复）。256px=2m，6~20px≈4.7~15.6cm。 */
+export const KERB_WEAR_RADIUS_BASE = 6;
+/** V94 · 路缘漆面磨损斑 alpha 下限（数值即契约，road_detail 数值守卫断言 ≥0.20；防「alpha=0 仍绿」）。 */
+export const KERB_WEAR_ALPHA_BASE = 0.2;
+
+/** V94 · 路缘贴图（红白交替 + 磨损斑）—— 原 Track.ts 局部函数，本轮**导出**（§七.4 可测性）：
+ * 供 road_detail 数值守卫 / 外部像素级 A/B 直接调用（像 shoulder/armco 一样）。零渲染行为变化。 */
+export function kerbTexture(): THREE.CanvasTexture {
   const size = 256;
   const [canvas, ctx] = makeCanvas(size, size);
   ctx.fillStyle = '#c0392b'; // 路缘红
@@ -689,13 +721,19 @@ function kerbTexture(): THREE.CanvasTexture {
   // V93 · 红白漆面磨损斑驳（用户指令「环境可见细节提升」）：低 alpha 露底灰斑，读作漆面
   // 长期磨损露出的石底（遍布红/白两半，与既有交界掉漆/边角崩缺互补）。独立新种子
   // makeLcg(0x9e2c5b)，不扰既有 random/chip 序列。+0 tri/+0 DC（贴图烘焙）。
+  // ── V94 · 加尺度/加对比（审查 §七.1 · 贴图域 mean 仅 0.0568、gt8 0.154%，几乎不可见）：
+  // 斑 46→30、半径 0.8~3.4px→KERB_WEAR_RADIUS_BASE(6)~20px≈4.7~15.6cm、α 0.05~0.10→
+  // KERB_WEAR_ALPHA_BASE(0.20)~0.34 ⇒ 目标是默认 chase gt8≥0.3%/单像素max≥40（外审验收）。
+  // rgba(${g},${g-6},${g-12}) 形式保留（g 158~210）。⚠ 本 albedo 同时是法线贴图高度源，
+  // 改动连带影响 normalMap（§3.5）。⚠ 契约常量 KERB_WEAR_RADIUS_BASE / KERB_WEAR_ALPHA_BASE
+  // 即数值契约，road_detail 数值守卫断言（S1 修复）。
   const wear = makeLcg(0x9e2c5b);
-  for (let i = 0; i < 46; i++) {
+  for (let i = 0; i < 30; i++) {
     const wx = wear() * size;
     const wy = wear() * size;
-    const wr = 0.8 + wear() * 2.6;
+    const wr = KERB_WEAR_RADIUS_BASE + wear() * 14;
     const g = Math.floor(158 + wear() * 52);
-    ctx.fillStyle = `rgba(${g},${g - 6},${g - 12},${(0.05 + wear() * 0.10).toFixed(3)})`;
+    ctx.fillStyle = `rgba(${g},${g - 6},${g - 12},${(KERB_WEAR_ALPHA_BASE + wear() * 0.14).toFixed(3)})`;
     ctx.beginPath();
     ctx.ellipse(wx, wy, wr, wr * (0.5 + wear() * 0.8), 0, 0, Math.PI * 2);
     ctx.fill();
@@ -1103,19 +1141,8 @@ export class Track {
     );
     // 路面 ribbon：5 列分段线性逼近排水拱抛物线（crown，最大误差 <1cm），
     // dynY 与 surface.ts 的 crownHeightAt 同源 ⇒ 车贴路面与渲染路面严格一致。
-    const roadGeo = buildRibbon(
-      [
-        { x: -7, y: 0, u: 0 },
-        { x: -3.5, y: 0, u: 0.25 },
-        { x: 0, y: 0, u: 0.5 },
-        { x: 3.5, y: 0, u: 0.75 },
-        { x: 7, y: 0, u: 1 }
-      ],
-      4,
-      12,
-      true,
-      (s, col) => crownHeightAt(s, col.x)
-    );
+    // V94 · 列用共享 ROAD_COLUMNS（与 buildRoadSurfaceGeometry 单一真源，防渲染/物理脱钩）。
+    const roadGeo = buildRibbon(ROAD_COLUMNS, 4, 12, true, (s, col) => crownHeightAt(s, col.x));
     // V25 路面色调变化（road surface variation）：真实纽北路面色调/粗糙度不尽相同
     // （有的光滑有的粗糙），用**顶点色**大尺度明暗 patch + 环间小噪点，读作路面新旧/
     // 粗糙度差异。色 × map ⇒ 明暗 patch 乘既有路面纹理（不动 V2 烘焙的中线/边线，只乘

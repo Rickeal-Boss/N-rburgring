@@ -28,7 +28,18 @@ import {
   terrainHeight
 } from '../src/track/surface';
 import { getTrack, resetTrack, setTrackMode } from '../src/track/nordschleife';
-import { computeRailEndSpecs, buildRailEndTriangles, raceLineShade } from '../src/render/Track';
+import {
+  KERB_WEAR_ALPHA_BASE,
+  KERB_WEAR_RADIUS_BASE,
+  LodSplitter,
+  buildRailEndTriangles,
+  buildRoadSurfaceGeometry,
+  computeRailEndSpecs,
+  kerbTexture,
+  raceLineShade
+} from '../src/render/Track';
+import { RUT_BAND_ALPHA_BASE_MIN, RUT_SEG_COUNT, RUST_RADIUS_BASE } from '../src/render/scene/roadTexture';
+import * as THREE from 'three';
 
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -366,13 +377,13 @@ describe('V93 环境可见细节（贴图 · 用户指令「环境可见细节�
   const roadTex = readFileSync(resolve(ROOT, 'src/render/scene/roadTexture.ts'), 'utf8');
   const trackSrc = readFileSync(resolve(ROOT, 'src/render/Track.ts'), 'utf8');
 
-  it('路肩赛车线车辙：独立新种子 + 两条磨损带（0.08~0.18 / 0.55~0.65）', () => {
+  it('路肩赛车线车辙：独立新种子 + 两条磨损带（0.08~0.36 / 0.54~0.82，V94 加宽 0.10u→0.28u≈0.90m）', () => {
     expect(roadTex).toMatch(/makeLcg\(0x7c2f9a\)/); // 独立新种子（不扰既有 rng）
     expect(roadTex).toMatch(/const rutBands/);
-    expect(roadTex).toMatch(/\[0\.08, 0\.18\]/);
-    expect(roadTex).toMatch(/\[0\.55, 0\.65\]/);
-    // 暗/亮交替段（8 段整除 H=512 ⇒ v 无缝）
-    expect(roadTex).toMatch(/const SEGS = 8;/);
+    expect(roadTex).toMatch(/\[0\.08, 0\.36\]/);
+    expect(roadTex).toMatch(/\[0\.54, 0\.82\]/);
+    // 暗/亮交替段（RUT_SEG_COUNT=4 段整除 H=512 ⇒ v 无缝；V94 8→4 加尺度，防 mip 抹平）
+    expect(roadTex).toMatch(/const SEGS = RUT_SEG_COUNT;/);
   });
 
   it('护栏渐变锈斑/泥渍：独立新种子 + 暖褐斑（沿 u 渐隐）', () => {
@@ -405,5 +416,66 @@ describe('V93 环境可见细节（贴图 · 用户指令「环境可见细节�
     const trackSrc2 = readFileSync(resolve(ROOT, 'src/render/Track.ts'), 'utf8');
     expect(trackSrc2).toMatch(/_total\(\): number \{/);
     expect(trackSrc2).toMatch(/this\.hi\.count \+ this\.lo\.count/);
+  });
+});
+
+describe('V94 · 数值即契约守卫（防削弱 · 审查 §七.3 · S1 修复）', () => {
+  /**
+   * 背景（审查 §4.3 / §七.3）：既有 V93 守卫是纯字符串（`toMatch(/makeLcg(0x7c2f9a)/)` 等），
+   * 「防删不防削弱」—— S1 影子把三处新增绘制的 alpha 全置 0、细节完全消失，5 条用例仍全绿。
+   * 本块把「可辨度参数」提为**具名导出常量**（roadTexture / Track），绘制引用这些常量，
+   * 测试 import 断言其值达到「可见」门槛 —— 删/削弱/调淡任一即红（**数值即契约，防削弱**）。
+   * ⚠ 本仓 vitest 纯 node 无 canvas 依赖（makeCanvas 用 document.createElement）—— 数值契约
+   *   守卫是 §七.3 的零依赖落地（真实像素守卫留待外部视觉审查/后续，勿引入 @napi-rs/canvas）。
+   * ⚠ 三处 albedo 同时是法线贴图高度源（normalTextureFromCanvas 取同一画布灰度），契约常量
+   *   改动连带影响 normalMap（审查 §3.5，注释已在源内写明）。
+   */
+  it('路肩车辙：基底 α≥0.25、SEGS≤4（加对比/加尺度，默认 chase gt8≥0.3% 目标）', () => {
+    expect(RUT_BAND_ALPHA_BASE_MIN).toBeGreaterThanOrEqual(0.25);
+    expect(RUT_SEG_COUNT).toBeLessThanOrEqual(4);
+  });
+
+  it('护栏锈斑：半径≥10px（加尺度，梁高 64px ⇒ ≥16%）', () => {
+    expect(RUST_RADIUS_BASE).toBeGreaterThanOrEqual(10);
+  });
+
+  it('路缘磨损：半径≥6px、α≥0.20（加尺度/加对比）', () => {
+    expect(KERB_WEAR_RADIUS_BASE).toBeGreaterThanOrEqual(6);
+    expect(KERB_WEAR_ALPHA_BASE).toBeGreaterThanOrEqual(0.2);
+  });
+
+  it('kerbTexture 已导出（§七.4 可测性 · 供像素级 A/B 直接调用，零渲染行为变化）', () => {
+    expect(typeof kerbTexture).toBe('function');
+    const trackSrc = readFileSync(resolve(ROOT, 'src/render/Track.ts'), 'utf8');
+    expect(trackSrc).toMatch(/export function kerbTexture\(/);
+  });
+
+  it('buildRoadSurfaceGeometry 已导出（§七.2 · 道路穿模探针① 从真实网格顶点独立插值）', () => {
+    expect(typeof buildRoadSurfaceGeometry).toBe('function');
+    const trackSrc = readFileSync(resolve(ROOT, 'src/render/Track.ts'), 'utf8');
+    expect(trackSrc).toMatch(/export function buildRoadSurfaceGeometry\(/);
+    expect(trackSrc).toMatch(/const ROAD_COLUMNS/);
+  });
+
+  it('岩石 LOD 数值守卫：LodSplitter._total()===956 且计数守恒（node 可构造，纯 three）', () => {
+    // 审查 §七.3：`_total()===956` 从字符串守卫抬到机制数值守卫（S5 把 lo.visible=false 仍绿的
+    // 反例）。构造 956 实例的合成 InstancedMesh（真实 rocks 计数由审查 v93_lod.mjs 真机专项
+    // 佐证；本守卫锁**机制**守恒：_total 恒 = 传入 count，且 _partition 后 hi+lo 仍守恒）。
+    // ⚠ 文档口径（审查 §4.5 / §七.8②）：message/Scenery 注释「远距 ~97% / ~15k tri」偏乐观，
+    //   基线机位实测远档 **91.63%**（hi=80/lo=876）、收益 **14,016 tri**（比例随相机位置变化，
+    //   非固定值）；Scenery.ts 注释不在本轮 4 文件白名单，改口径记录于此供主理人知悉。
+    const rocks = new THREE.InstancedMesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial(), 956);
+    const farGeo = new THREE.IcosahedronGeometry(1, 0);
+    const lod = new LodSplitter(rocks, farGeo, 300, 360);
+    expect(lod._total()).toBe(956);
+    expect(lod.hi.count).toBe(956);
+    expect(lod.lo.count).toBe(0);
+    // _partition 后 hi/lo 守恒（任意相机位重分不丢实例）
+    lod._partition(0, 0, 0);
+    expect(lod._total()).toBe(956);
+    lod._partition(100000, 0, 0); // 极远 ⇒ 全部翻 lo
+    expect(lod._total()).toBe(956);
+    expect(lod.lo.count).toBeGreaterThan(0);
+    expect(lod._total()).toBe(956);
   });
 });

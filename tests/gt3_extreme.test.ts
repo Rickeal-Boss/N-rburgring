@@ -27,6 +27,8 @@ import { autopilotInput } from '../src/core/AutoPilot';
 import { CAR_HALF_LENGTH, guardrailLateral, modernWeight, RAIL_CLEARANCE, RAIL_LIMIT_MODERN, railCurveMargin, railInnerAt, railLimitAt, RAIL_SEG, REFLECTOR_OFFSET } from '../src/track/guardrail';
 import { getTrack, getTrackFor, setTrackMode } from '../src/track/nordschleife';
 import { surfaceHeight } from '../src/track/surface';
+import { buildRoadSurfaceGeometry } from '../src/render/Track';
+import * as THREE from 'three';
 import { BRAKE, MS_TO_KMH, SHOULDER, TIRE } from '../src/config/physics';
 
 const HZ = 120;
@@ -48,6 +50,48 @@ function vyOf(d: Drive): number {
 }
 function airOf(d: Drive): boolean {
   return (d as unknown as { airborne: boolean }).airborne;
+}
+
+/** 道路渲染网格 5 列（与 Track.ts ROAD_COLUMNS 同源；buildRoadSurfaceGeometry 生成，采样用） */
+const ROAD_COL_X = [-7, -3.5, 0, 3.5, 7];
+
+/**
+ * V94 · 道路渲染网格高度采样（审查 §七.2）：从 **buildRoadSurfaceGeometry 的真实网格顶点**
+ * 双线性插值渲染世界 Y，**不调用 surfaceHeight**（独立路径，非自证）。
+ * 给定 (s, lat)（|lat|≤7），找环（s/step，step=track.length/环数）+ 列间插值：
+ *   渲染网格在每 quad 内恰为双线性 patch ⇒ 双线性插值 = 渲染网格高度（精确）。
+ * ⚠ 与物理 surfaceHeight 的唯一共同输入是 crownHeightAt（同一 crown 函数），但插值路径独立：
+ *   改 surfaceHeight 整体 +0.5m（S2b）⇒ st.y +0.5 而本采样（走 crownHeightAt）不变 ⇒ 红。
+ */
+function sampleRoadMeshY(geo: THREE.BufferGeometry, s: number, lat: number): number {
+  const pos = geo.getAttribute('position') as THREE.BufferAttribute;
+  const ringCount = pos.count / ROAD_COL_X.length; // closed ⇒ rings = n+1
+  const n = ringCount - 1;
+  const L = getTrack().length;
+  const step = L / n;
+  const sN = ((s % L) + L) % L;
+  const ringF = sN / step;
+  let i0 = Math.floor(ringF);
+  if (i0 > n - 1) i0 = n - 1;
+  const t = Math.min(1, Math.max(0, ringF - i0));
+  const i1 = i0 + 1;
+  // 列间（|lat|≤7 钳到列区间）
+  let c = 0;
+  for (let k = 0; k < ROAD_COL_X.length - 1; k++) {
+    if (lat <= ROAD_COL_X[k + 1]) {
+      c = k;
+      break;
+    }
+  }
+  const u = Math.min(1, Math.max(0, (lat - ROAD_COL_X[c]) / (ROAD_COL_X[c + 1] - ROAD_COL_X[c])));
+  const yAt = (i: number, col: number): number => pos.getY(i * ROAD_COL_X.length + col);
+  const y00 = yAt(i0, c);
+  const y01 = yAt(i0, c + 1);
+  const y10 = yAt(i1, c);
+  const y11 = yAt(i1, c + 1);
+  const a = y00 + (y01 - y00) * u;
+  const b = y10 + (y11 - y10) * u;
+  return a + (b - a) * t;
 }
 
 /** 一次「重刹入弯」：加速到 140km/h → 0.9s 满舵 + 0.85 刹车 */
@@ -1638,14 +1682,17 @@ describe('V90 · wallLocked 真实转向路径可触发（审计 §3.0/§五.2 P
 describe('V92 · 软区不清零 rc 契约 + wallLocked 解除（审计 §4.4）', () => {
   afterEach(() => setTrackMode('nordschleife'));
 
-  it('(1) steer=+0.20 持续顶墙 3s：软区不清零 rc ⇒ 瞬时锁 + 低速沿墙滑行（清 rc 影子永不锁）', () => {
+  it('(1) steer=+0.20 持续顶墙 3s：软区不清零 rc ⇒ 瞬时锁 + 低速沿墙滑行（实测清 rc ⇒ wallLocked 恒真）', () => {
     // 审计 §4.4 行为分叉：软区**不清零** rc（V90 修 wallLocked 不触发的 P0 正解）vs 恢复
     // 「软区清 rc」的影子上轮被建议「收掉冗余改动」—— 该建议**不能执行**（会退回行为分叉）。
     // 本用例锁**现态**（V91 交付语义）：+0.20 弱转向贴墙，rc 在软区连续累计越过 0.35 阈值
     // ⇒ 瞬时 wallLocked（lockFrames>0），随后软区渐进推回、低速沿墙滑行（末速 ∈ [0,10] km/h，
     // 非 100km/h 失控，非恒锁死 0 —— 审计「8.2km/h 沿墙滑行可接受」）。
-    // ⚠ 若删软区不清零逻辑（改回软区无条件 `_railContactTime=0`，Drive.ts:1263 注释），rc 在
-    // 软区每帧归零、0.35 永远凑不满 ⇒ lockFrames=0 ⇒ 本断言红（真机制护栏，非解析恒等式）。
+    // ⚠ V94 · 修正 V92 遗留注释因果（审查 §4.6.3 / §七.8⑤）：原注释写「若删软区不清零逻辑
+    // （改回软区无条件清 rc）⇒ 软区每帧归零、0.35 永远凑不满 ⇒ lockFrames=0 ⇒ 本断言红」
+    // 是**因果写反** —— 实测清 rc ⇒ **wallLocked 恒真**（车被墙摩擦削到 0 后 pinned 在硬钳位
+    // outerEdge=railInner 恒入硬钳分支、rc 恒 >0.35 ⇒ `expect(d.wallLocked).toBe(false)` 红），
+    // 非「lockFrames=0 永不锁」。见 V90 修复（软区不清零 rc，统一分支外应用 wallLocked）。
     // 注入：外缘入软区（lat=9.8，outerEdge≈11.0 ∈ [airStart 10.80, railInner 11.10]，非硬钳）。
     setTrackMode('nordschleife');
     const d = new Drive();
@@ -1671,7 +1718,8 @@ describe('V92 · 软区不清零 rc 契约 + wallLocked 解除（审计 §4.4）
     expect(lockFrames).toBeGreaterThan(0); // 软区不清零：rc 连续累计 ⇒ 瞬时 wallLocked
     expect(maxRc).toBeGreaterThan(0.34); // rc 越过 0.35 阈值（容差 0.01 防 float 边界）
     expect(d.wallLocked).toBe(false); // 弱转向：软区渐进推回后释放，非恒锁死（审计「不锁」）
-    expect(finalKmh).toBeGreaterThanOrEqual(0);
+    // V94 · 删除恒真断言：原 `expect(finalKmh).toBeGreaterThanOrEqual(0)`（finalKmh=|speed|·3.6
+    //   恒 ≥0，Math.abs 恒真，审查 §4.2③/§七.2 点名）—— 下条 `finalKmh<10` 才是真界。
     expect(finalKmh).toBeLessThan(10); // 低速沿墙滑行（审计 8.2km/h 量级，非 100km/h 失控）
     console.log(
       `R: V92 (1) softzone steer=+0.20 final=${finalKmh.toFixed(3)} km/h lockFrames=${lockFrames}` +
@@ -1739,27 +1787,31 @@ describe('V93 · 穿模道路/栏杆复核 + 常驻护栏（用户指令 · 只�
   /** Drive 轮迹半宽（Drive.ts step7 的 HALF_TRACK_M = 0.87，测试探针同口径） */
   const HALF_TRACK = 0.87;
 
-  it('(1) 道路穿模复核：轮迹贴地契约（同面精确贴地）+ 中心固有下沉上界（0.22m）', () => {
+  it('(1) 道路穿模复核：渲染-物理一致（真实网格顶点插值 meshY <0.02m）+ 中心固有下沉上界（0.22m）', () => {
     /**
      * 落地审查打回 · 原 `st.y ≥ min(hL,hR) − 1e-6`（wheelLow）是**结构性恒真**（Drive L1135
      * 构造 surfaceY=(hL+hR)/2 ⇒ 恒 ≥ min(hL,hR)），无法抓回归。改**能失败**的探针：
-     *   ① 同面精确贴地：双轮同面（hL≈hR）时断言 `st.y === (hL+hR)/2`（=轮迹接触高，无 sink）
-     *      —— 若 wheel-trace 模型被破坏（如 st.y=中心线表面高 / 单轮高 / max(hL,hR)）会红。
+     *   ① 渲染-物理一致性：从 **buildRoadSurfaceGeometry 真实网格顶点**双线性插值出 meshY，
+     *      断言 `|st.y − meshY| < 0.02` —— **非自证**（几何构建一次 vs Drive 新鲜 st.y；
+     *      若 surfaceHeight 整体 +0.5m（S2b）⇒ st.y +0.5 而 meshY（走 crownHeightAt）不变 ⇒ 红）。
+     *      ⚠ V94 起不再用「同函数复算 (hL+hR)/2」（那是源码同义反复，对表面真源自证，§4.2①）；
+     *      meshY 覆盖「渲染网格与 surfaceHeight 脱钩」（改渲染 dynY/列 y 即红，审查 §七.2）。
      *   ② 中心固有下沉上界：`centerPen = surfaceHeight(s,lat) − st.y ≤ 0.22m`（实测 max
      *      **0.1729m @s=12003 lat=7.92** 跨骑路缘，刚性体固有；真实缺陷（V87 0.518m）会 ≫0.22m ⇒ 捕获）。
      *   ③ 下沉界非空壳：`maxCenterPen > 0.1`（跨骑路缘确有 >0.1m 刚性体固有下沉，证明 ② 非空真界；
      *      若 st.y=中心线（centerPen≡0）或 st.y=max(hL,hR)（centerPen<0）会红）。
-     * ⚠ ① 用**轮迹接触高 (hL+hR)/2** 而非字面 surfaceHeight(s,lat)：路面拱冠（crown 抛物面）下
-     *   surfaceHeight(s,0) 是**拱冠峰值**，高于轮迹接触高 ~2mm（轮迹平均 < 中心）——该 2mm 亦系
-     *   刚性体固有（非缺陷），字面断言 st.y===surfaceHeight(s,lat) 会在拱冠处假红，故取接触高形态。
+     * ⚠ ① 用**轮迹接触高 (hL+hR)/2**（仅记录）而非字面 surfaceHeight(s,lat)：路面拱冠（crown
+     *   抛物面）下 surfaceHeight(s,0) 是**拱冠峰值**，高于轮迹接触高 ~2mm（轮迹平均 < 中心）——
+     *   该 2mm 亦系刚性体固有（非缺陷）；meshY 阈值 2cm 覆盖此 2mm + crown 线性化误差 <1cm（§七.2）。
      * ⚠ 纯只读验证：只加断言/console.log，不改 surface.ts / guardrail.ts / Drive 物理。
      */
     setTrackMode('nordschleife');
     const track = getTrack();
     const L = track.length;
 
-    // 探针①（专列 · s=0 起终线直道 lat=0）：双轮同面 → 精确贴地契约（可失败）
-    let sameFaceMaxDiff = 0;
+    // 探针①（专列 · s=0 起终线直道 lat=0）：双轮同面前提 + 渲染网格顶点独立插值贴地契约
+    // （V94 · §七.2：真实网格顶点双线性插值，非 surfaceHeight 同函数复算）
+    let meshYMaxDiff = 0;
     {
       const d0 = new Drive();
       d0.teleportTo(0);
@@ -1771,6 +1823,7 @@ describe('V93 · 穿模道路/栏杆复核 + 常驻护栏（用户指令 · 只�
       d0.state.speed = 40 / MS_TO_KMH;
       const input0 = makeInput();
       input0.throttle = 0.3;
+      const roadGeo = buildRoadSurfaceGeometry(); // 渲染道路网格（与 Track 渲染同列/同 dynY）
       for (let i = 0; i < Math.round(HZ * 0.25); i++) {
         d0.step(DT, input0);
         const st = d0.state;
@@ -1779,12 +1832,13 @@ describe('V93 · 穿模道路/栏杆复核 + 常驻护栏（用户指令 · 只�
         // 同面前提：拱冠对称 + 直道 bank≈0 ⇒ hL≈hR（实测 ~2.7e-6m @s=0 微 bank，0.0027mm，
         // 远小于任何真实双面高差，仍属同面；阈 1e-4=0.1mm 宽松稳健）
         expect(Math.abs(hL - hR)).toBeLessThan(1e-4);
-        // 精确贴地：st.y === 轮迹接触高 (hL+hR)/2（无 sink；若 wheel-trace 破坏会红）
-        const diff = Math.abs(st.y - (hL + hR) / 2);
-        if (diff > sameFaceMaxDiff) sameFaceMaxDiff = diff;
-        expect(diff).toBeLessThan(1e-9);
+        // 渲染-物理一致性：st.y vs 渲染网格顶点插值 meshY（非 surfaceHeight 复算，非自证）
+        const meshY = sampleRoadMeshY(roadGeo, st.s, st.lateral);
+        const mdiff = Math.abs(st.y - meshY);
+        if (mdiff > meshYMaxDiff) meshYMaxDiff = mdiff;
+        expect(mdiff).toBeLessThan(0.02);
       }
-      expect(sameFaceMaxDiff).toBeLessThan(1e-9);
+      expect(meshYMaxDiff).toBeLessThan(0.02);
     }
 
     // 探针②③：中心穿透上界 + 非空壳（走廊全 s×lat 扫描）
@@ -1827,7 +1881,7 @@ describe('V93 · 穿模道路/栏杆复核 + 常驻护栏（用户指令 · 只�
     // 探针③：下沉界非空壳（跨骑路缘确有 >0.1m 刚性体固有下沉）
     expect(maxCenterPen).toBeGreaterThan(0.1);
     console.log(
-      `[V93-1] 道路穿模复核：同面精确贴地 max|st.y−(hL+hR)/2|=${sameFaceMaxDiff.toExponential(2)}m（s=0 直道 lat=0，<1e-9）` +
+      `[V93-1] 道路穿模复核：渲染-物理一致 max|st.y−meshY|=${meshYMaxDiff.toExponential(2)}m（s=0 直道 lat=0，<0.02，真实网格顶点插值非自证）` +
         ` | 中心穿透 max=${maxCenterPen.toFixed(4)}m @${maxCenterAt}（刚性体路缘/拱冠固有，非穿模；上界 0.22m，非空壳 >0.1m）` +
         ` | 轮迹净空 min(st.y−min(hL,hR))=${minWheelLow.toFixed(6)}m（仅记录，结构性恒真非判据）`
     );
@@ -1945,7 +1999,17 @@ describe('L · GT3 压路肩/压缘 完整车速×深度包络（V93 · 用户�
     return { maxYaw, maxSlip, maxLat, minGrip, finalLat: d.state.lateral, rearGrip: d.state.rearGrip };
   };
 
-  it('(1) 车速×深度包络：60/100/140/180 km/h × 8.4/9.0/9.5/9.8/10.1 m 全有界', () => {
+  it('(1) 车速×深度包络：60/100/140/180 km/h × 8.4/9.0/9.5/9.8/10.1 m 全有界（窄带契约 §七.6）', () => {
+    /**
+     * ⚠ 数值即契约（审查 §七.6 · 从近恒真上界收紧）：L-1 原只断言 isFinite + `maxYaw<1.0` /
+     *   `maxSlip<0.6` / `maxLat<10.3`（接近恒真，下次物理微调不会红）。V94 收紧到**实测包络
+     *   上限 + 裕量**（记录实测值于注释，防下次微调漏检）：
+     *     · maxYaw 包络实测 **0.6962 @60km/h lat9.8**（低速压深路肩 yaw 响应最大）⇒ 上界 <0.75
+     *       （审查 §七.6 建议 <0.6 系 140km/h 单锚 0.2077 量级，**低于**本全矩阵实测 0.6962，
+     *        按任务「窄带按你实测」口径取 0.75）；
+     *     · maxSlip 包络实测 **0.0308 @180km/h lat8.4** ⇒ <0.55（原 0.6 收紧，实测远低于）；
+     *     · maxLat 实测峰值 9.900（护栏钳位）⇒ <10.3 保持（原界）。
+     */
     const speeds = [60, 100, 140, 180];
     const depths = [8.4, 9.0, 9.5, 9.8, 10.1];
     const rows: string[] = [];
@@ -1957,9 +2021,9 @@ describe('L · GT3 压路肩/压缘 完整车速×深度包络（V93 · 用户�
         expect(Number.isFinite(r.maxSlip)).toBe(true);
         expect(Number.isFinite(r.maxLat)).toBe(true);
         expect(Number.isFinite(r.minGrip)).toBe(true);
-        expect(Math.abs(r.maxSlip)).toBeLessThan(0.6);
+        expect(r.maxSlip).toBeLessThan(0.55);
         expect(r.maxLat).toBeLessThan(10.3);
-        expect(Math.abs(r.maxYaw)).toBeLessThan(1.0);
+        expect(r.maxYaw).toBeLessThan(0.75);
         cell.push(`lat${lat}:yaw=${r.maxYaw.toFixed(4)} slip=${r.maxSlip.toFixed(4)} lat=${r.maxLat.toFixed(3)} grip=${r.minGrip.toFixed(4)}`);
       }
       rows.push(`  ${v}km/h: ${cell.join(' | ')}`);
@@ -1967,12 +2031,22 @@ describe('L · GT3 压路肩/压缘 完整车速×深度包络（V93 · 用户�
     console.log(`[L-1] 车速×深度包络（steer.5 brake.5 0.6s）:\n${rows.join('\n')}`);
   });
 
-  it('(2) 压缘→路肩连续过渡：lat 7.0→10.1 细扫（0.1 步）——压缘横摆踢 >0.2 + 抓地下限单调不升', () => {
+  it('(2) 压缘→路肩连续过渡：lat 7.0→10.1 细扫（0.1 步）——压缘横摆踢窄带 + 实际后轴抓地随深度下降', () => {
+    /**
+     * ⚠ 自证修复（审查 §4.2③ / §七.2）：原 monotoneGripOk 用 `shoulderRearGripAt(l)` 纯函数
+     *   自比（S4 把 Drive 实际应用 grip 改成常数 0.9 仍绿，纯自证）。V94 改用 **kerbProbe 返回的
+     *   minGrip（实际驾驶后轴抓地）** 判「随深度下降」—— 非自证，S4 常数 grip ⇒ minGrip 恒平
+     *   （不再随深度下降）⇒ 红。
+     * ⚠ 数值即契约（审查 §七.6 · 窄带）：peakKerbYaw 锚 0.2596 @lat7.5（实测），窄带 (0.24, 0.28)
+     *   （±0.02）；minGrip 下降阈 0.002（实测 minGrip(8.4)=0.9729 → 深带谷 0.9674@9.8，下降 0.0055）。
+     *   ⚠ 不做 minGrip 严格单调（实测 9.8→9.9 有 +0.0026 微回弹：路肩/护栏交互动态噪声），
+     *   只判「深带显著低于路缘入口」—— 保「下次物理微调会红」。
+     */
     const rows: string[] = [];
     let peakKerbYaw = 0; // 压缘带 [7.5,8.4] 峰值 maxYaw
     let peakKerbAt = 0;
-    let prevGripTarget = shoulderRearGripAt(8.4);
-    let monotoneGripOk = true;
+    let minGripRoad = 0; // minGrip @8.4（路缘/路肩边界入口）
+    let minGripDeep = 1; // 路肩带 [8.4,10.1] minGrip 谷值（实际驾驶后轴抓地下限）
     for (let lat = 7.0; lat <= 10.11; lat += 0.1) {
       const l = Math.round(lat * 10) / 10;
       const r = kerbProbe(l, 140, 0.5, 0.5, 0.6);
@@ -1982,23 +2056,23 @@ describe('L · GT3 压路肩/压缘 完整车速×深度包络（V93 · 用户�
         peakKerbYaw = r.maxYaw;
         peakKerbAt = l;
       }
-      // 路肩带（8.4→10.1）抓地下限单调不升（shoulderRearGripAt 分段：1→0.96 平台→0.93 深带）
+      // 路肩带（8.4→10.1）：记录实际驾驶后轴抓地（minGrip）入口值与深带谷值（非纯函数自比）
       if (l >= 8.4) {
-        const g = shoulderRearGripAt(l);
-        if (g > prevGripTarget + 1e-6) monotoneGripOk = false;
-        prevGripTarget = g;
+        if (l === 8.4) minGripRoad = r.minGrip;
+        if (r.minGrip < minGripDeep) minGripDeep = r.minGrip;
       }
     }
-    // 压缘带横摆踢 >0.2（最深 8.4 锚点，实测 0.2146 @140km/h；峰值 0.2596 @7.5）
-    expect(peakKerbYaw).toBeGreaterThan(0.2);
+    // 压缘带横摆踢窄带契约（§4.6 实测锚 0.2596 @7.5，±0.02 ⇒ 下次物理微调会红）
+    expect(peakKerbYaw).toBeGreaterThan(0.24);
+    expect(peakKerbYaw).toBeLessThan(0.28);
     expect(peakKerbAt).toBeGreaterThanOrEqual(7.5);
     expect(peakKerbAt).toBeLessThanOrEqual(8.4);
-    // 路肩带抓地下限单调不升（shoulderRearGripAt 分段单调，允许平台相等）
-    expect(monotoneGripOk).toBe(true);
+    // 实际驾驶后轴抓地随深度下降（非自证：minGrip，非 shoulderRearGripAt 纯函数；S4 常数 grip ⇒ 红）
+    expect(minGripDeep).toBeLessThan(minGripRoad - 0.002);
     console.log(
       `[L-2] 压缘→路肩过渡（140km/h steer.5 brake.5 0.6s）:\n${rows.join('\n')}` +
-        `\n[L-2] 压缘带峰值横摆 ${peakKerbYaw.toFixed(4)} rad/s @lat${peakKerbAt.toFixed(1)}（>0.2）` +
-        ` | 路肩带 shoulderRearGripAt 单调不升=${monotoneGripOk}（8.4=1 → 9.6 平台0.96 → 10.1 深带0.93）`
+        `\n[L-2] 压缘带峰值横摆 ${peakKerbYaw.toFixed(4)} rad/s @lat${peakKerbAt.toFixed(1)}（窄带 (0.24,0.28)，实测 0.2596）` +
+        ` | 实际后轴抓地 minGrip(8.4)=${minGripRoad.toFixed(4)} → 深带谷 ${minGripDeep.toFixed(4)}（下降 ${(minGripRoad - minGripDeep).toFixed(4)} > 0.002，非自证）`
     );
   });
 
@@ -2013,24 +2087,45 @@ describe('L · GT3 压路肩/压缘 完整车速×深度包络（V93 · 用户�
      *   断言 maxYaw 均有限且 <1.0（有界），并记录 kick 符号（负=压缘削弱横摆，非放大）。
      */
     const rows: string[] = [];
-    for (const v of [40, 80, 120, 160]) {
+    // ⚠ 数值即契约（审查 §七.6）：把 V93 实测 kick 四值写成窄带（下次物理微调会红）。
+    // 实测（V94 重跑复现，与审查 §4.6 锚一致）：−0.0078/−0.0770/−0.0429/−0.0283。
+    // 40km/h |kick|∈[0.000,0.02]、80∈[0.05,0.10]、120∈[0.02,0.07]、160∈[0.01,0.05]，全负。
+    for (const [v, lo, hi] of [
+      [40, 0.0, 0.02],
+      [80, 0.05, 0.1],
+      [120, 0.02, 0.07],
+      [160, 0.01, 0.05]
+    ] as ReadonlyArray<readonly [number, number, number]>) {
       const road = kerbProbe(0, v, 0.5, 0.5, 0.6);
       const kerb = kerbProbe(8.4, v, 0.5, 0.5, 0.6);
       const kick = kerb.maxYaw - road.maxYaw;
       // 有界（相对路面响应差有限，不发散）
       expect(Number.isFinite(kick)).toBe(true);
-      expect(Math.abs(road.maxYaw)).toBeLessThan(1.0);
-      expect(Math.abs(kerb.maxYaw)).toBeLessThan(1.0);
-      rows.push(`  ${v}km/h: roadYaw=${road.maxYaw.toFixed(4)} kerbYaw=${kerb.maxYaw.toFixed(4)} kick=${kick.toFixed(4)}`);
+      expect(road.maxYaw).toBeLessThan(1.0);
+      expect(kerb.maxYaw).toBeLessThan(1.0);
+      // 窄带契约：全负（压缘削弱横摆）+ |kick| 在实测带内
+      expect(kick).toBeLessThan(0);
+      expect(Math.abs(kick)).toBeGreaterThanOrEqual(lo);
+      expect(Math.abs(kick)).toBeLessThanOrEqual(hi);
+      rows.push(`  ${v}km/h: roadYaw=${road.maxYaw.toFixed(4)} kerbYaw=${kerb.maxYaw.toFixed(4)} kick=${kick.toFixed(4)}（|kick|∈[${lo},${hi}]）`);
     }
-    console.log(`[L-3] kerb 车速踢击 @压缘 8.4（相对 lat0 基线）:\n${rows.join('\n')}`);
+    console.log(`[L-3] kerb 车速踢击 @压缘 8.4（相对 lat0 基线，窄带契约）:\n${rows.join('\n')}`);
     console.log(
       `[L-3] 分析发现：kick 全为负（压缘削弱横摆响应，K-1/J-3 一致）；40km/h 速度门控下 |kick|≈0.008≈0；` +
         `「高速踢击更大（>0 且随速增）」假设被数据否定 —— 交主理人裁决（只报告，未改物理）`
     );
   });
 
-  it('(4) 联合工况有界：压缘+满刹+手刹组合 200 帧 isFinite/有界', () => {
+  it('(4) 联合工况有界：压缘+满刹+手刹组合 200 帧 isFinite/有界（窄带契约 §七.6）', () => {
+    /**
+     * ⚠ 数值即契约（审查 §七.6 · 从近恒真上界收紧）：V94 把 `maxYaw<1.0` / `maxSlip<0.6` 收紧到
+     *   实测包络上限 + 裕量（记录实测于注释，防下次物理微调漏检）：
+     *     · maxYaw 包络实测 **0.8172 @lat8.4/140km/h/steer0.6** ⇒ <0.9（审查建议 0.6 **低于**
+     *       本联合工况实测 0.8172 —— 压缘+满刹+手刹的高 steer 组合 yaw 响应大，按任务「窄带按
+     *       你实测」口径取 0.9）；
+     *     · maxSlip 包络实测 **0.4950 @lat8/180km/h/steer1.0** ⇒ <0.55（原 0.6 收紧，实测留裕量）；
+     *     · maxLat 实测 9.900（护栏钳位）⇒ <10.3 保持（原界）。
+     */
     const combos: ReadonlyArray<readonly [number, number, number]> = [
       [8.4, 140, 0.6],
       [9.5, 160, 0.8],
@@ -2062,8 +2157,8 @@ describe('L · GT3 压路肩/压缘 完整车速×深度包络（V93 · 用户�
         expect(Number.isFinite(d.state.x) && Number.isFinite(d.state.z)).toBe(true);
         expect(Number.isFinite(d.state.y)).toBe(true);
         expect(Number.isFinite(d.state.speed)).toBe(true);
-        expect(Math.abs(d.state.yawRate)).toBeLessThan(1.0);
-        expect(Math.abs(d.state.slip)).toBeLessThan(0.6);
+        expect(Math.abs(d.state.yawRate)).toBeLessThan(0.9);
+        expect(Math.abs(d.state.slip)).toBeLessThan(0.55);
       }
       expect(maxLat).toBeLessThan(10.3);
       rows.push(`  lat=${lat} kmh=${kmh} steer=${steer} hand=1: maxLat=${maxLat.toFixed(3)} maxYaw=${maxYaw.toFixed(4)} maxSlip=${maxSlip.toFixed(4)}`);

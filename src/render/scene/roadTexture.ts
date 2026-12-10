@@ -139,6 +139,13 @@ export function roadTexture(anisotropy: number): THREE.CanvasTexture {
  * 水冲沟条痕 9→12 且暗沟加深（alpha 上限 0.15→0.22）⇒ 三带与冲沟更可辨，法线同源梯度更大。
  * 零几何改动 / 零 DC。
  */
+/** V94 · 路肩车辙暗色压痕基底 alpha 下限（数值即契约，road_detail 数值守卫断言 ≥0.25；
+ *  绘制引用此常量 ⇒ 调淡/置 0 直接改契约，防「alpha=0 仍绿」（S1 修复）。 */
+export const RUT_BAND_ALPHA_BASE_MIN = 0.26;
+/** V94 · 路肩车辙沿 v 暗/亮交替段数（H=512 整除 ⇒ v 无缝；4 段 = 每段 128px = 1m 弧长）。
+ *  数值即契约：road_detail 数值守卫断言 ≤4（防加回 8 段微纹理被 mip 抹平）。 */
+export const RUT_SEG_COUNT = 4;
+
 export function shoulderTexture(anisotropy: number): THREE.CanvasTexture {
   const W = 512;
   const H = 512;
@@ -227,29 +234,37 @@ export function shoulderTexture(anisotropy: number): THREE.CanvasTexture {
   // ── V93 · 赛车线车辙（用户指令「环境可见细节提升」）：靠路缘侧两条平行纵向（沿 v）
   // 磨损带，读作赛车出入弯在路肩压出的车辙印（暗=压缩土凹槽、亮=挤压土缘/干土交替）。
   // 独立新种子 makeLcg(0x7c2f9a)，不扰既有 rng（水冲沟/骨料）序列。+0 tri/+0 DC（贴图烘焙）。
+  // ── V94 · 加尺度/加对比（审查 §七.1 · 默认 chase 机位 gt8 仅 0.020%、被 mip 抹平）：
+  // 带宽 0.10u→0.28u≈0.90m（rutBands）、基底 α 0.12→0.26+（RUT_BAND_ALPHA_BASE_MIN）、
+  // SEGS 8→4（每段 512/4=128px=1m 弧长，H=512 整除 ⇒ v 无缝保持）、段 α 提到 0.16~0.28
+  // （暗 0.16+rng*0.12 / 亮 0.12+rng*0.08）⇒ 目标是默认 chase gt8≥0.3%/单像素max≥40（外审验收）。
+  // ⚠ 本 albedo 同时是法线贴图高度源（normalTextureFromCanvas 取同一画布灰度），改动连带影响
+  // normalMap（审查 §3.5，条带状法线伪影已按横向 soft 渐变+低段 α 缓解）。
+  // ⚠ 契约常量（RUT_BAND_ALPHA_BASE_MIN / RUT_SEG_COUNT）即数值契约，road_detail 数值守卫断言，
+  //   删/削弱/调淡任一即红（S1 修复，防「alpha=0 仍绿」）。
   const rutRng = makeLcg(0x7c2f9a);
   const rutBands: ReadonlyArray<readonly [number, number]> = [
-    [0.08, 0.18], // 靠路缘侧（u 0.08~0.18）
-    [0.55, 0.65] // 中带外侧（u 0.55~0.65）
+    [0.08, 0.36], // 靠路缘侧（u 0.08~0.36，宽 0.28u≈0.90m 双轮辙印）
+    [0.54, 0.82] // 中带外侧（u 0.54~0.82，与第一带对称，间距 ~0.58m）
   ];
   for (const [u0, u1] of rutBands) {
     const x0 = u0 * W;
     const x1 = u1 * W;
     // 暗色压痕基底（压缩土凹槽，横向 soft 渐变融入土色，v 全高 ⇒ 无缝）
     const gRut = ctx.createLinearGradient(x0, 0, x1, 0);
-    const darkBase = (0.12 + rutRng() * 0.06).toFixed(3);
+    const darkBase = (RUT_BAND_ALPHA_BASE_MIN + rutRng() * 0.08).toFixed(3);
     gRut.addColorStop(0, 'rgba(0,0,0,0)');
     gRut.addColorStop(0.3, `rgba(74,62,48,${darkBase})`);
     gRut.addColorStop(0.7, `rgba(74,62,48,${darkBase})`);
     gRut.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.fillStyle = gRut;
     ctx.fillRect(x0, 0, x1 - x0, H);
-    // 沿 v 暗/亮交替段（H=512、8 段整除 ⇒ v 方向无缝）：读作轮胎压过路肩的断续车辙
-    const SEGS = 8;
+    // 沿 v 暗/亮交替段（H=512、RUT_SEG_COUNT=4 段整除 ⇒ v 方向无缝）：读作轮胎压过路肩的断续车辙
+    const SEGS = RUT_SEG_COUNT;
     const segH = H / SEGS;
     for (let k = 0; k < SEGS; k++) {
       const dark = rutRng() < 0.6;
-      const a = (dark ? 0.06 + rutRng() * 0.09 : 0.04 + rutRng() * 0.07).toFixed(3);
+      const a = (dark ? 0.16 + rutRng() * 0.12 : 0.12 + rutRng() * 0.08).toFixed(3);
       ctx.fillStyle = dark ? `rgba(60,50,40,${a})` : `rgba(208,198,174,${a})`;
       ctx.fillRect(x0, k * segH, x1 - x0, segH);
     }
@@ -278,6 +293,10 @@ export function shoulderTexture(anisotropy: number): THREE.CanvasTexture {
  *       读作更凸的波纹板与更深的螺栓孔。零新增 mesh / 材质 / DC。
  * 零新增 mesh / 材质 / DC（梁仍是 4 条 strip 合并的 1 个 mesh）。
  */
+/** V94 · 护栏锈斑/泥渍半径下限 px（数值即契约，road_detail 数值守卫断言 ≥10；绘制引用此
+ *  常量 ⇒ 调小/置 0 直接改契约，防「radius=0 仍绿」（S1 修复）。梁高 64px，10~40px = 16~63%。 */
+export const RUST_RADIUS_BASE = 10;
+
 export function armcoTexture(anisotropy: number): THREE.CanvasTexture {
   const W = 64; // u = 梁高
   const H = 512; // v = 弧长 4m
@@ -351,13 +370,18 @@ export function armcoTexture(anisotropy: number): THREE.CanvasTexture {
   // 暖褐斑（锈 122,96,70 / 泥 110,104,80），读作护栏下缘锈蚀/泥浆溅染（叠在 ③ 污染带上，
   // 略往上分布）。独立新种子 makeLcg(0xd4e7b3)，不扰既有 rng（mottling/划痕/螺栓孔）序列。
   // +0 tri/+0 DC（贴图烘焙）。
+  // ── V94 · 加尺度/加对比（审查 §七.1 · 锈斑区贴图域 mean 仅 0.80、gt8 0.99%，屏幕域近 0）：
+  // 斑 9→12、半径 5~21px→RUST_RADIUS_BASE(10)~40px（梁高 16~63%）、α 0.07~0.16→0.15~0.28
+  // ⇒ 目标是默认 chase gt8≥0.3%/单像素max≥40（外审验收）。锈色 rgba(122,96,70) 与泥色
+  // rgba(110,104,80) 保留。⚠ 本 albedo 同时是法线贴图高度源，改动连带影响 normalMap（§3.5）。
+  // ⚠ 契约常量 RUST_RADIUS_BASE 即数值契约，road_detail 数值守卫断言 ≥10（S1 修复）。
   const rustRng = makeLcg(0xd4e7b3);
-  for (let i = 0; i < 9; i++) {
+  for (let i = 0; i < 12; i++) {
     const cx = rustRng() * W * 0.55; // 集中在下缘半高（u<0.55）
     const cy = rustRng() * H;
-    const r = 5 + rustRng() * 16;
+    const r = RUST_RADIUS_BASE + rustRng() * 30;
     const rust = rustRng() < 0.5;
-    const a = (0.07 + rustRng() * 0.09).toFixed(3);
+    const a = (0.15 + rustRng() * 0.13).toFixed(3);
     const rg = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
     rg.addColorStop(0, rust ? `rgba(122,96,70,${a})` : `rgba(110,104,80,${a})`);
     rg.addColorStop(1, 'rgba(0,0,0,0)');

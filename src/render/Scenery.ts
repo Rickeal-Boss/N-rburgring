@@ -881,9 +881,10 @@ export class Scenery {
      * 300/360m 双阈（防 flicker，护栏立柱同款），计数守恒 hi+lo=956（LodSplitter._total），
      * 零实例消失。⚠ 岩石位置来自既有确定性 LCG（rnd / RND2 / RND4）—— LodSplitter 只读
      * 已有实例矩阵重分 hi/lo，**位置序列逐点不变**（只换几何，不改布局）。走廊安全保持
-     * （最小 |x|=11.6 > 11.106，位置未动）；DC +1（112→113 < 150）。tri 收益：远距 ~97%
-     * 实例降 36→20 ≈ 15k tri。换档 pop：Dodecahedron / Icosahedron 同为凸近球，轮廓差
-     * <1px（亚像素，护栏立柱同款口径）。 */
+     * （最小 |x|=11.6 > 11.106，位置未动）；DC +1（112→113 < 150）。tri 收益：远距
+     * 基线机位实测 91.63%（hi=80 / lo=876）实例降 36→20 ≈ 14,016 tri（比例随相机位置
+     * 变化，勿写死固定百分比 —— 审查 §七.8 口径修正）。换档 pop：Dodecahedron /
+     * Icosahedron 同为凸近球，轮廓差 <1px（亚像素，护栏立柱同款口径）。 */
     const farRockGeo = new THREE.IcosahedronGeometry(1, 0);
     this.geometries.push(farRockGeo);
     const rockLod = new LodSplitter(rocks, farRockGeo, 300, 360);
