@@ -119,7 +119,7 @@ export function roadTexture(anisotropy: number): THREE.CanvasTexture {
   const tex = canvasTexture(canvas);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  tex.anisotropy = anisotropy;
+  tex.anisotropy = Math.max(anisotropy, ROAD_TEX_ANISOTROPY);
   return tex;
 }
 
@@ -149,6 +149,11 @@ export const RUT_SEG_COUNT = 4;
  *  常量 ⇒ 削弱/置 0 直接改契约，防「局部高对比被抹平仍绿」。读作压缩土亮脊，单像素差>40 目标）。
  *  ⚠ 暗线 alpha = RUT_EDGE_ALPHA*1.15（派生，不另立常量），均 .toFixed(3)。 */
 export const RUT_EDGE_ALPHA = 0.5;
+/** V96 · 路面三张贴图各向异性过滤下限（数值即契约，road_detail 源级守卫断言 ≥4；绘制引用
+ *  `Math.max(anisotropy, ROAD_TEX_ANISOTROPY)` ⇒ 真机 GPU 各向异性过滤提高掠射角锐度，助
+ *  单像素 max≥40 达标（审查 §七.5 报告「提高 anisotropy 助 max≥40 达标、在真机 GPU 评估」）。
+ *  语义不变：调用方传 ≥4 时维持原值；<4 时抬到 4（防低端硬件 getMaxAnisotropy()<4 掉锐度）。 */
+export const ROAD_TEX_ANISOTROPY = 4;
 
 export function shoulderTexture(anisotropy: number): THREE.CanvasTexture {
   const W = 512;
@@ -291,7 +296,7 @@ export function shoulderTexture(anisotropy: number): THREE.CanvasTexture {
   const tex = canvasTexture(canvas);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  tex.anisotropy = anisotropy;
+  tex.anisotropy = Math.max(anisotropy, ROAD_TEX_ANISOTROPY);
   return tex;
 }
 
@@ -314,6 +319,11 @@ export function shoulderTexture(anisotropy: number): THREE.CanvasTexture {
 /** V94 · 护栏锈斑/泥渍半径下限 px（数值即契约，road_detail 数值守卫断言 ≥10；绘制引用此
  *  常量 ⇒ 调小/置 0 直接改契约，防「radius=0 仍绿」（S1 修复）。梁高 64px，10~40px = 16~63%。 */
 export const RUST_RADIUS_BASE = 10;
+/** V96 · 锈斑锐利描边 alpha（数值即契约，road_detail 数值守卫断言 ≥0.35；由 RUST_RADIUS_BASE
+ *  派生（Math.min(0.55, RUST_RADIUS_BASE*0.05)，保持 V95 当前值 0.5 语义不变），绘制引用此
+ *  常量 ⇒ 削弱/置 0 直接改契约，防「S8 无独立常量无守卫、被 *0 抵消仍绿」。读作锈蚀凸缘锐边，
+ *  单像素差>40 目标）。⚠ 同时是法线贴图高度源，改动连带影响 normalMap（§3.5）。 */
+export const RUST_EDGE_ALPHA = Math.min(0.55, RUST_RADIUS_BASE * 0.05);
 
 export function armcoTexture(anisotropy: number): THREE.CanvasTexture {
   const W = 64; // u = 梁高
@@ -396,7 +406,7 @@ export function armcoTexture(anisotropy: number): THREE.CanvasTexture {
   // ── V95 · 局部高对比：锈斑加锐利描边（读作锈蚀凸缘锐边）。描边 alpha 由既有 RUST_RADIUS_BASE
   // 派生（Math.min(0.55, RUST_RADIUS_BASE*0.05)，不另立常量），不扰 rustRng 序列（无新随机调用）。
   const rustRng = makeLcg(0xd4e7b3);
-  const rustEdgeA = Math.min(0.55, RUST_RADIUS_BASE * 0.05).toFixed(3);
+  // V96 · 描边 alpha 由契约常量 RUST_EDGE_ALPHA 派生（绘制直接引用常量，防 S8 无守卫被 *0 抵消）
   for (let i = 0; i < 12; i++) {
     const cx = rustRng() * W * 0.55; // 集中在下缘半高（u<0.55）
     const cy = rustRng() * H;
@@ -409,7 +419,8 @@ export function armcoTexture(anisotropy: number): THREE.CanvasTexture {
     ctx.fillStyle = rg;
     ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
     // V95 · 锈斑锐利描边（径向渐变外叠 1px 深色描边，读作锈蚀凸缘锐边，局部单点差>40 目标）
-    ctx.strokeStyle = `rgba(96,74,52,${rustEdgeA})`;
+    // V96 · 描边 alpha 直接引用契约常量 RUST_EDGE_ALPHA（数值即契约，防 *0 抵消仍绿）
+    ctx.strokeStyle = `rgba(96,74,52,${RUST_EDGE_ALPHA.toFixed(3)})`;
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.ellipse(cx, cy, r, r, 0, 0, Math.PI * 2);
@@ -419,7 +430,7 @@ export function armcoTexture(anisotropy: number): THREE.CanvasTexture {
   const tex = canvasTexture(canvas);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  tex.anisotropy = anisotropy;
+  tex.anisotropy = Math.max(anisotropy, ROAD_TEX_ANISOTROPY);
   return tex;
 }
 
@@ -502,7 +513,7 @@ export function karussellConcreteTexture(anisotropy: number): THREE.CanvasTextur
   const tex = canvasTexture(canvas);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  tex.anisotropy = anisotropy;
+  tex.anisotropy = Math.max(anisotropy, ROAD_TEX_ANISOTROPY);
   return tex;
 }
 
@@ -593,7 +604,7 @@ export function normalTextureFromCanvas(
   tex.colorSpace = THREE.NoColorSpace;
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  tex.anisotropy = anisotropy;
+  tex.anisotropy = Math.max(anisotropy, ROAD_TEX_ANISOTROPY);
   return tex;
 }
 

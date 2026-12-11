@@ -27,7 +27,7 @@ import { autopilotInput } from '../src/core/AutoPilot';
 import { CAR_HALF_LENGTH, guardrailLateral, modernWeight, RAIL_CLEARANCE, RAIL_LIMIT_MODERN, railCurveMargin, railInnerAt, railLimitAt, RAIL_SEG, REFLECTOR_OFFSET } from '../src/track/guardrail';
 import { getTrack, getTrackFor, setTrackMode } from '../src/track/nordschleife';
 import { surfaceHeight } from '../src/track/surface';
-import { buildRoadSurfaceGeometry } from '../src/render/Track';
+import { buildRoadSurfaceGeometry, ROAD_COLUMNS } from '../src/render/Track';
 import * as THREE from 'three';
 import { BRAKE, MS_TO_KMH, SHOULDER, TIRE } from '../src/config/physics';
 
@@ -52,8 +52,11 @@ function airOf(d: Drive): boolean {
   return (d as unknown as { airborne: boolean }).airborne;
 }
 
-/** 道路渲染网格 5 列（与 Track.ts ROAD_COLUMNS 同源；buildRoadSurfaceGeometry 生成，采样用） */
-const ROAD_COL_X = [-7, -3.5, 0, 3.5, 7];
+/**
+ * 道路渲染网格 5 列（**单一真源** ROAD_COLUMNS：V96 起从 Track.ts 具名导入，不再手工副本；
+ * buildRoadSurfaceGeometry 生成、采样用）。⚠ 列 x 是唯一需镜像的口径（列 u/y 由工厂统一）。
+ */
+const ROAD_COL_X = ROAD_COLUMNS.map((c) => c.x);
 
 /**
  * V94 · 道路渲染网格高度采样（审查 §七.2）：从 **buildRoadSurfaceGeometry 的真实网格顶点**
@@ -61,7 +64,10 @@ const ROAD_COL_X = [-7, -3.5, 0, 3.5, 7];
  * 给定 (s, lat)（|lat|≤7），找环（s/step，step=track.length/环数）+ 列间插值：
  *   渲染网格在每 quad 内按两个三角形分片线性，4 点不共面时双线性 ≠ 三角形插值；
  *   在 0.02m 阈值内等价（crown 5 列线性逼近误差<1cm 被 0.02m 阈值覆盖）。
- * ⚠ 与物理 surfaceHeight 的唯一共同输入是 crownHeightAt（同一 crown 函数），但插值路径独立：
+ * ⚠ V96 · 同源口径修正：本采样与渲染共用 **buildRoadSurfaceGeometry 工厂与 ROAD_DYN_Y 函数**
+ *   （同一生成器、同一 dynY 单源）、生成**两份独立 BufferGeometry 实例**（渲染一份、测试一份）、
+ *   列取 **ROAD_COLUMNS 单一真源**（具名导入，非手工副本）。与物理 surfaceHeight 的唯一共同
+ *   输入是 crownHeightAt（同一 crown 函数），但插值路径独立：
  *   改 surfaceHeight 整体 +0.5m（S2b）⇒ st.y +0.5 而本采样（走 crownHeightAt）不变 ⇒ 红。
  */
 function sampleRoadMeshY(geo: THREE.BufferGeometry, s: number, lat: number): number {
@@ -93,6 +99,41 @@ function sampleRoadMeshY(geo: THREE.BufferGeometry, s: number, lat: number): num
   const a = y00 + (y01 - y00) * u;
   const b = y10 + (y11 - y10) * u;
   return a + (b - a) * t;
+}
+
+/**
+ * V96 · **收敛探针**（S4 守卫核心 · 把「抓常数回归」从 damp 瞬态掩盖中分离出来）：
+ * 在 STRAIGHT_S 直线滑行（steer=0, brake=0，不转向），**每步把车重新投影回 offLat**
+ * （取 track.at(closestS(x,z))，设 x=center+right·offLat、z 同理、lateral=offLat，保持
+ * speed/heading 不变）—— 只钳住横向深度带、不干预纵向/转向动力学。跑 secs=2.5
+ * （exp(−2.5/0.45)≈0.004 ⇒ rearGrip 收敛到目标 ≈0.4% 内，远小于稳态分离 0.07）。
+ * ⚠ 真实值：rearGrip(8.4)末帧≈0.9729、深带谷≈0.9674（0.6s damp 瞬态仍差 26% 未到稳态）；
+ *   本探针末帧 rearGrip ≈ {1.0(8.4) / 0.96(9.0/9.5) / 0.948(9.8) / 0.93(10.1)} —— 与
+ *   shoulderRearGripAt 分段平台同构。S4 把 gripTarget 改常数 0.9 ⇒ 全 lat 收敛到 0.9 恒平 ⇒ 红。
+ */
+function gripConvergeProbe(offLat: number, kmh: number, secs: number): number {
+  const d = new Drive();
+  d.teleportTo(STRAIGHT_S);
+  const f0 = getTrack().at(STRAIGHT_S);
+  d.state.x = f0.center.x + f0.right.x * offLat;
+  d.state.z = f0.center.z + f0.right.z * offLat;
+  d.state.heading = Math.atan2(f0.tangent.x, f0.tangent.z);
+  d.state.lateral = offLat;
+  d.state.speed = kmh / MS_TO_KMH;
+  const input = makeInput();
+  input.steer = 0;
+  input.brake = 0;
+  const n = Math.round(HZ * secs);
+  for (let i = 0; i < n; i++) {
+    d.step(DT, input);
+    // 每步重新投影回 offLat（钳横向深度带）：取当前最近环，设 x=center+right·offLat、z 同理
+    const tr = getTrack();
+    const f = tr.at(tr.closestS(d.state.x, d.state.z));
+    d.state.x = f.center.x + f.right.x * offLat;
+    d.state.z = f.center.z + f.right.z * offLat;
+    d.state.lateral = offLat;
+  }
+  return d.state.rearGrip;
 }
 
 /** 一次「重刹入弯」：加速到 140km/h → 0.9s 满舵 + 0.85 刹车 */
@@ -1544,7 +1585,8 @@ describe('V89 · 护栏弯道弦切曲率余量（防车穿梁，审计实测 Ka
     const L = getTrackFor('nordschleife').length;
     let maxStep = 0;
     let prev = railCurveMargin(0);
-    for (let s = 1; s <= L; s += 1) {
+    // V96 · 含闭环接缝 s=0（原漏 s=0；实测 s=0 railCurveMargin=0.101696 反而更大，须入采样）
+    for (let s = 0; s <= L; s += 1) {
       const cur = railCurveMargin(s);
       maxStep = Math.max(maxStep, Math.abs(cur - prev));
       prev = cur;
@@ -2101,14 +2143,36 @@ describe('L · GT3 压路肩/压缘 完整车速×深度包络（V93 · 用户�
     expect(peakKerbYaw).toBeLessThan(0.28);
     expect(peakKerbAt).toBeGreaterThanOrEqual(7.5);
     expect(peakKerbAt).toBeLessThanOrEqual(8.4);
-    // 实际驾驶后轴抓地随深度下降（非自证：末帧稳态 rearGrip，非 shoulderRearGripAt 纯函数；
-    // S4 常数 grip ⇒ 末帧 rearGrip 恒平 ⇒ 红；minGrip 瞬态谷值仅记录，damp 瞬态掩盖回归）
-    expect(minGripEndDeep).toBeLessThan(gripEndRoad - 0.002);
+    // ⚠ 相对断言（minGripEndDeep < gripEndRoad − 0.002）**方向与抓常数回归相反**，不承担 S4 守卫
+    //   （0.6s 内 gripTarget 阶跃的 damp 过渡在深带仍给出 0.0057 下降 ⇒ 常数 grip 0.9 也绿），
+    //   仅作次要文档保留。**S4 守卫由以下两项承担**：
+    //   ① 绝对锚：gripEndRoad > DRIVE_MODEL.shoulderRearGrip(0.96) —— 真实 0.9729 绿；
+    //      常数 grip 0.9 ⇒ 0.9323 红（阈值取 shoulderRearGrip 真源，勿硬编码 0.96 之外魔法数）。
+    //   ② 收敛极差：gripConvergeProbe（2.5s 收敛）扫 lat∈{8.4..10.1} 末帧 rearGrip 极差 > 0.02
+    //      —— 真实 1.0−0.93=0.07 绿；常数 grip 0.9 恒平 ⇒ 0 红（方向与抓常数回归一致）。
+    expect(gripEndRoad).toBeGreaterThan(DRIVE_MODEL.shoulderRearGrip);
+    // 收敛探针扫跨深度（2.5s，exp(−2.5/0.45)≈0.004 收敛 ⇒ 末帧 ≈ 稳态目标）
+    const depths = [8.4, 9.0, 9.5, 9.8, 10.1];
+    const conv: number[] = [];
+    const convRows: string[] = [];
+    for (const lat of depths) {
+      const g = gripConvergeProbe(lat, 140, 2.5);
+      conv.push(g);
+      convRows.push(`  lat=${lat.toFixed(1)} rearGrip=${g.toFixed(4)}`);
+    }
+    const convMin = Math.min(...conv);
+    const convMax = Math.max(...conv);
+    // 跨深度稳态 rearGrip 极差 > 0.02（真实 1.0−0.93=0.07；常数 grip 0.9 恒平 ⇒ 0 红）
+    expect(convMax - convMin).toBeGreaterThan(0.02);
+    expect(Number.isFinite(convMin) && Number.isFinite(convMax)).toBe(true);
     console.log(
       `[L-2] 压缘→路肩过渡（140km/h steer.5 brake.5 0.6s）:\n${rows.join('\n')}` +
         `\n[L-2] 压缘带峰值横摆 ${peakKerbYaw.toFixed(4)} rad/s @lat${peakKerbAt.toFixed(1)}（窄带 (0.24,0.28)，实测 0.2596）` +
-        ` | 稳态后轴抓地 rearGrip(8.4)=${gripEndRoad.toFixed(4)} → 深带谷 ${minGripEndDeep.toFixed(4)}（下降 ${(gripEndRoad - minGripEndDeep).toFixed(4)} > 0.002，非自证稳态判据）` +
-        ` | 瞬态 minGrip(8.4)=${minGripRoad.toFixed(4)} → 谷 ${minGripDeep.toFixed(4)}（仅记录，damp 瞬态掩盖）`
+        ` | 稳态后轴抓地 rearGrip(8.4)=${gripEndRoad.toFixed(4)} → 深带谷 ${minGripEndDeep.toFixed(4)}（下降 ${(gripEndRoad - minGripEndDeep).toFixed(4)}；⚠ 相对断言方向与抓常数回归相反，仅文档）` +
+        ` | 瞬态 minGrip(8.4)=${minGripRoad.toFixed(4)} → 谷 ${minGripDeep.toFixed(4)}（仅记录，damp 瞬态掩盖）` +
+        `\n[L-2] S4 守卫①绝对锚 gripEndRoad=${gripEndRoad.toFixed(4)} > DRIVE_MODEL.shoulderRearGrip=${DRIVE_MODEL.shoulderRearGrip}（真实 0.9729 绿 / 常数 0.9→0.9323 红）` +
+        `\n[L-2] S4 守卫②收敛极差（gripConvergeProbe 2.5s 收敛矩阵）:\n${convRows.join('\n')}` +
+        `\n[L-2] S4 守卫②收敛极差 max−min=${(convMax - convMin).toFixed(4)} > 0.02（真实 0.07 绿 / 常数 grip 0.9 恒平 0 红）`
     );
   });
 
@@ -2201,4 +2265,126 @@ describe('L · GT3 压路肩/压缘 完整车速×深度包络（V93 · 用户�
     }
     console.log(`[L-4] 联合工况（压缘+满刹+手刹）200 帧有界:\n${rows.join('\n')}`);
   });
+});
+
+describe('M · GT3 压路肩稳态抓地收敛与制动深度矩阵（V96 · 用户指令调优分析）', () => {
+  /**
+   * 背景（用户指令③ · 模拟 GT3 车手驾驶极端工况压路肩各种代码计算分析以调优）：
+   * 本块**只分析不改物理**（铁律：禁改任何物理常数；数值即契约），供主理人/外审裁决。
+   * 全部 Drive 纯状态 120Hz 复算，零渲染/零 DOM。
+   *   M-1 · 稳态后轴抓地收敛矩阵（lat×kmh）：用**收敛探针**（gripConvergeProbe 2.5s 收敛，
+   *        与 A 块 S4 守卫②同款）证明深带后轴**真正脱附** —— 末帧 rearGrip 应呈
+   *        1.0(8.4)/0.96(9.0/9.5)/0.948(9.8)/0.93(10.1) 平台结构（与 shoulderRearGripAt
+   *        分段同构），而非 0.6s 阻尼瞬态谷值（会被 damp 掩盖）。
+   *   M-2 · 制动×深度矩阵（brake×lat）：摩擦圆纵向铁律（brake=1 减速 ≤1.1g）+
+   *        trail-brake（brake 0.6 vs 0）后轴滑移增大表征 —— GT3 车手 trail-brake 入弯偏磨分析。
+   * ⚠ 数值即契约，禁改物理常数；分析仅供主理人/外审裁决。
+   */
+  it('M-1 · 稳态抓地收敛矩阵：lat{8.4,9,9.5,9.8,10.1} × kmh{100,140,180} —— 深带后轴真正脱附', () => {
+    const lats = [8.4, 9.0, 9.5, 9.8, 10.1];
+    const speeds = [100, 140, 180];
+    const rows: string[] = [];
+    for (const v of speeds) {
+      const cell: string[] = [];
+      for (const lat of lats) {
+        const g = gripConvergeProbe(lat, v, 2.5);
+        expect(Number.isFinite(g)).toBe(true);
+        expect(g).toBeGreaterThan(0.8); // 有界（后轴不脱到 0 以下）
+        expect(g).toBeLessThanOrEqual(1.0); // 有界（路面抓地上限 1）
+        cell.push(`lat${lat}:${g.toFixed(4)}`);
+      }
+      rows.push(`  ${v}km/h: ${cell.join(' | ')}`);
+    }
+    // 深度相关性：lat10.1 收敛 < lat8.4 收敛 − 0.02（真实 0.93 vs 1.0 分离 0.07；
+    // 「抓常数回归」grip 恒平 0.9 ⇒ 差值 0 红 —— 方向与抓常数回归一致的守卫）
+    for (const v of speeds) {
+      const g84 = gripConvergeProbe(8.4, v, 2.5);
+      const g101 = gripConvergeProbe(10.1, v, 2.5);
+      expect(g101).toBeLessThan(g84 - 0.02);
+    }
+    console.log(`[M-1] 稳态后轴抓地收敛矩阵（gripConvergeProbe 2.5s 收敛）:\n${rows.join('\n')}`);
+    console.log(
+      `[M-1] 深度相关性：lat10.1 < lat8.4 − 0.02（真实 0.93 vs 1.0 分离 0.07；` +
+        `平台结构 1.0/0.96/0.948/0.93 证明深带后轴真正脱附，抓常数回归恒平红）`
+    );
+  }, 30000);
+
+  it('M-2 · 制动×深度矩阵：brake{0,0.3,0.6,1.0} × lat{0,9.5,10.1} —— 摩擦圆纵向铁律 + trail-brake 偏磨分析', () => {
+    /**
+     * ⚠ 设计口径（V96 落地修正）：压路肩 lat=9.5/10.1 + steer=0.5 时**车尾甩出向护栏**，
+     *   0.6s 内车会触到护栏（rail 接触钳速）—— 实测 lat=9.5 brake=0 已 1.78g、brake=1 2.41g，
+     *   这是**护栏冲击钳速**（非制动减速），不是摩擦圆纵向铁律的违反。故：
+     *     · 摩擦圆纵向铁律（brake=1 减速 ≤1.1g）**只在 lat=0（路面）断言** —— 路面无护栏，
+     *       纵向满刹被 ABS 钳在 1.1g（实测 0.946g）；压路肩 lat 只记录减速（注明含护栏冲击）。
+     *     · trail-brake 偏磨分析用 **0.3s 前护栏窗口**（车未触栏，lat=9.5 触栏≈t0.48）的
+     *       peakSlip —— 入弯轻刹（brake 0.6 vs 0）后轴滑移增大表征（实测 lat9.5 0.0053→0.0115、
+     *       lat10.1 0.0047→0.0109，单调随刹增大）。
+     * ⚠ 只分析不改物理；数值即契约。
+     */
+    const brakes = [0, 0.3, 0.6, 1.0];
+    const lats = [0, 9.5, 10.1];
+    // 单探针：140km/h steer=0.5，返回 minGrip（全窗）/peakSlip30（0.3s 前护栏窗）/peakSlip60（全窗）/decelG（0.6s）
+    const brakeProbe = (
+      lat: number,
+      b: number
+    ): { minGrip: number; peakSlip30: number; peakSlip60: number; decelG: number } => {
+      const d = new Drive();
+      d.teleportTo(STRAIGHT_S);
+      const f = getTrack().at(STRAIGHT_S);
+      d.state.x = f.center.x + f.right.x * lat;
+      d.state.z = f.center.z + f.right.z * lat;
+      d.state.heading = Math.atan2(f.tangent.x, f.tangent.z);
+      d.state.lateral = lat;
+      d.state.speed = 140 / MS_TO_KMH;
+      const input = makeInput();
+      input.steer = 0.5;
+      input.brake = b;
+      let minGrip = 1;
+      let peakSlip30 = 0;
+      let peakSlip60 = 0;
+      const v0 = d.state.speed;
+      const n = Math.round(HZ * 0.6);
+      const n30 = Math.round(HZ * 0.3);
+      for (let i = 0; i < n; i++) {
+        d.step(DT, input);
+        minGrip = Math.min(minGrip, d.state.rearGrip);
+        peakSlip60 = Math.max(peakSlip60, Math.abs(d.state.slip));
+        if (i < n30) peakSlip30 = Math.max(peakSlip30, Math.abs(d.state.slip));
+        expect(Number.isFinite(d.state.speed)).toBe(true);
+      }
+      const decelG = (v0 - d.state.speed) / 0.6 / 9.81;
+      expect(Number.isFinite(minGrip)).toBe(true);
+      expect(Number.isFinite(peakSlip30)).toBe(true);
+      expect(Number.isFinite(peakSlip60)).toBe(true);
+      expect(Number.isFinite(decelG)).toBe(true);
+      return { minGrip, peakSlip30, peakSlip60, decelG };
+    };
+    const rows: string[] = [];
+    for (const lat of lats) {
+      const cell: string[] = [];
+      for (const b of brakes) {
+        const r = brakeProbe(lat, b);
+        // 摩擦圆纵向铁律：brake=1 减速 ≤1.1g —— 只在路面（lat=0，无护栏冲击污染）断言；
+        // 压路肩 lat 的 decelG 含护栏冲击钳速，仅记录（注明，不当铁律判据）。
+        if (b === 1 && lat === 0) expect(r.decelG).toBeLessThanOrEqual(1.1);
+        cell.push(`b${b}:grip=${r.minGrip.toFixed(4)} slip30=${r.peakSlip30.toFixed(4)} slip60=${r.peakSlip60.toFixed(4)} dec=${r.decelG.toFixed(3)}g`);
+      }
+      rows.push(`  lat${lat}: ${cell.join(' | ')}`);
+    }
+    // trail-brake 偏磨表征（0.3s 前护栏窗）：brake 0.6 vs 0 后轴滑移增大
+    for (const lat of [9.5, 10.1]) {
+      const r0 = brakeProbe(lat, 0);
+      const r06 = brakeProbe(lat, 0.6);
+      expect(r06.peakSlip30).toBeGreaterThanOrEqual(r0.peakSlip30);
+      rows.push(
+        `  [trail] lat${lat}: slip30(brake0)=${r0.peakSlip30.toFixed(4)} → slip30(brake0.6)=${r06.peakSlip30.toFixed(4)}` +
+          `（Δ=${(r06.peakSlip30 - r0.peakSlip30).toFixed(4)}，入弯轻刹后轴滑移增大 = GT3 trail-brake 偏磨表征）`
+      );
+    }
+    console.log(
+      `[M-2] 制动×深度矩阵（140km/h steer0.5 0.6s）:\n${rows.join('\n')}` +
+        `\n[M-2] 摩擦圆纵向铁律：lat=0 brake=1 dec≤1.1g（实测 0.946g）；压路肩 decelG 含护栏冲击钳速（lat9.5 brake=0 已 1.78g），仅记录非铁律判据` +
+        `\n[M-2] trail-brake 偏磨表征（0.3s 前护栏窗，实测 lat9.5 slip30 0.0053→0.0115、lat10.1 0.0047→0.0109，单调随刹增大）`
+    );
+  }, 30000);
 });

@@ -24,6 +24,7 @@ import { makeLcg } from '../util/math';
 import { canvasTexture, makeCanvas, textTexture } from '../util/canvasTex';
 import {
   NORMAL_STRENGTH,
+  ROAD_TEX_ANISOTROPY,
   armcoTexture,
   karussellConcreteTexture,
   normalTextureFromCanvas,
@@ -385,7 +386,7 @@ function strip(x0: number, y0: number, x1: number, y1: number, u0 = 0, u1 = 1): 
  * 5 列分段线性逼近排水拱抛物线（crown，最大误差 <1cm），与 surface.ts 的 crownHeightAt 同源。
  * 单一真源：既供渲染 buildRoad ribbon（V25 顶点色同列）又供 buildRoadSurfaceGeometry（测试
  * 从真实网格顶点独立插值轮迹高）⇒ 渲染/物理脱钩（改渲染 dynY/列 y 即红，非自证）。 */
-const ROAD_COLUMNS: readonly Column[] = [
+export const ROAD_COLUMNS: readonly Column[] = [
   { x: -7, y: 0, u: 0 },
   { x: -3.5, y: 0, u: 0.25 },
   { x: 0, y: 0, u: 0.5 },
@@ -666,7 +667,7 @@ export const KERB_WEAR_EDGE_ALPHA = 0.45;
 
 /** V94 · 路缘贴图（红白交替 + 磨损斑）—— 原 Track.ts 局部函数，本轮**导出**（§七.4 可测性）：
  * 供 road_detail 数值守卫 / 外部像素级 A/B 直接调用（像 shoulder/armco 一样）。零渲染行为变化。 */
-export function kerbTexture(): THREE.CanvasTexture {
+export function kerbTexture(anisotropy = ROAD_TEX_ANISOTROPY): THREE.CanvasTexture {
   const size = 256;
   const [canvas, ctx] = makeCanvas(size, size);
   ctx.fillStyle = '#c0392b'; // 路缘红
@@ -760,6 +761,9 @@ export function kerbTexture(): THREE.CanvasTexture {
   const tex = canvasTexture(canvas);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
+  // V96 · 路缘贴图各向异性过滤提高（原默认 1；与 road/shoulder/armco 同源契约下限 4）——
+  // 真机 GPU 掠射角锐度提升，助单像素 max≥40 达标。调用方传 anisotropy（=getMaxAnisotropy）。
+  tex.anisotropy = Math.max(anisotropy, ROAD_TEX_ANISOTROPY);
   return tex;
 }
 
@@ -1247,7 +1251,7 @@ export class Track {
      * 剖面（与 track/surface.surfaceHeight 的 KERB_LIP 同源）：内缘起坡 0→KERB_LIP、
      * 平台、外缘落坡 KERB_LIP→−0.02（接土路肩内缘）—— 压上「顶一下」读作真石条。
      * DoubleSide：侧面（内外立面）从任何角度可见。 */
-    const kerbTex = kerbTexture();
+    const kerbTex = kerbTexture(anisotropy);
     this.textures.push(kerbTex);
     // V76 · 路缘法线（高度源 = 同一张 kerbTex 画布灰度 ⇒ 逐像素同源）
     const kerbNrm = normalTextureFromCanvas(

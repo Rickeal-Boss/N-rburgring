@@ -39,7 +39,14 @@ import {
   kerbTexture,
   raceLineShade
 } from '../src/render/Track';
-import { RUT_BAND_ALPHA_BASE_MIN, RUT_EDGE_ALPHA, RUT_SEG_COUNT, RUST_RADIUS_BASE } from '../src/render/scene/roadTexture';
+import {
+  ROAD_TEX_ANISOTROPY,
+  RUT_BAND_ALPHA_BASE_MIN,
+  RUT_EDGE_ALPHA,
+  RUT_SEG_COUNT,
+  RUST_EDGE_ALPHA,
+  RUST_RADIUS_BASE
+} from '../src/render/scene/roadTexture';
 import * as THREE from 'three';
 
 
@@ -515,5 +522,66 @@ describe('V94 · 数值即契约守卫（防削弱 · 审查 §七.3 · S1 修�
     expect(lod._total()).toBe(956);
     expect(lod.lo.count).toBeGreaterThan(0);
     expect(lod._total()).toBe(956);
+  });
+});
+
+describe('V96 · S8 结构性修复 + anisotropy 提高 + 验收口径文档（用户指令 · 防削弱/防语义抵消）', () => {
+  /**
+   * 背景（team-lead V96 任务 B/G/E）：
+   *  · S8：roadTexture 里锈斑描边 `rustEdgeA = Math.min(0.55, RUST_RADIUS_BASE*0.05)` 原**无独立
+   *    常量无守卫**（可被 `*0` 或 `+(−X)` 语义抵消穿过）—— V96 提为具名导出 `RUST_EDGE_ALPHA`，
+   *    绘制端直接引用常量（与 RUT_EDGE_ALPHA / KERB_WEAR_EDGE_ALPHA 同法），并加**反模式守卫**。
+   *  · G：三张路面贴图（shoulder/armco/kerb）anisotropy 提高 —— `ROAD_TEX_ANISOTROPY=4` 契约下限，
+   *    `Math.max(anisotropy, ROAD_TEX_ANISOTROPY)`（kerb 原默认 1 现提到 ≥4；真机 GPU 评估）。
+   *  · E：验收口径文档 —— **默认 chase gt8≥0.3% 已达成（V95 0.8922%）；单像素 max≥40 仅在
+   *    俯视/近距机位达成（orbit 56.3 / rail_close 40.0），默认 chase 34.0 未达成** —— 文档口径，
+   *    不改代码逻辑，**不要写成已达成**（真实像素守卫交外部审查）。
+   * ⚠ 真实像素守卫需 canvas/浏览器（makeCanvas 用 document.createElement，纯 Node 不可行，
+   *   本仓无 canvas npm 包）—— **交外部视觉审查**；本块是**结构性守卫**（防手滑改值 + 防常见语义抵消）。
+   */
+  const roadTex = readFileSync(resolve(ROOT, 'src/render/scene/roadTexture.ts'), 'utf8');
+  const trackSrc = readFileSync(resolve(ROOT, 'src/render/Track.ts'), 'utf8');
+
+  it('B · S8 结构性修复：RUST_EDGE_ALPHA 具名导出 + 绘制引用 + 数值契约（防削弱仍绿）', () => {
+    // ① 声明存在（具名导出，防重构静默删除）
+    expect(roadTex).toMatch(/export const RUST_EDGE_ALPHA/);
+    // ② 绘制端直接引用常量（S1b 影子替换成 0+ 即红；与 RUT/KERB 同法）
+    expect(roadTex).toMatch(/rgba\(96,74,52,\$\{RUST_EDGE_ALPHA\.toFixed\(3\)\}\)/);
+    // ③ 数值守卫：≥0.35 + 语义不变（Math.min(0.55, RUST_RADIUS_BASE*0.05)=Math.min(0.55,0.5)=0.5）
+    expect(RUST_EDGE_ALPHA).toBeGreaterThanOrEqual(0.35);
+    expect(RUST_EDGE_ALPHA).toBeCloseTo(0.5, 3);
+  });
+
+  it('B · 反模式守卫：三处锐边 alpha 不得被 *0 或 +(−X) 语义抵消穿过', () => {
+    // 防「常量声明值不变但绘制端被 ×0 抵消仍绿」（S8 根因）
+    expect(roadTex).not.toMatch(/(RUT_EDGE_ALPHA|KERB_WEAR_EDGE_ALPHA|RUST_EDGE_ALPHA)\s*\*\s*0/);
+    // 防「+ (−X) 抵消穿零」（如 alpha + (−RUST_RADIUS_BASE)）
+    expect(roadTex).not.toMatch(/\+ *\( *- *(RUT_EDGE_ALPHA|RUST_RADIUS_BASE|KERB_WEAR_EDGE_ALPHA)/);
+    expect(trackSrc).not.toMatch(/\+ *\( *- *(KERB_WEAR_EDGE_ALPHA)/);
+  });
+
+  it('G · 路面贴图 anisotropy 契约下限 ≥4（ROAD_TEX_ANISOTROPY 源级守卫，真机 GPU 评估）', () => {
+    // 数值即契约：ROAD_TEX_ANISOTROPY ≥4（各向异性过滤，掠射角锐度，助单像素 max≥40 达标）
+    expect(ROAD_TEX_ANISOTROPY).toBeGreaterThanOrEqual(4);
+    // 源级守卫：声明 + 绘制用 Math.max(anisotropy, ROAD_TEX_ANISOTROPY)（≥3 处：road/shoulder/armco/karussell）
+    expect(roadTex).toMatch(/export const ROAD_TEX_ANISOTROPY = 4;/);
+    const anisoDrawCount = roadTex.match(/tex\.anisotropy = Math\.max\(anisotropy, ROAD_TEX_ANISOTROPY\);/g)?.length ?? 0;
+    expect(anisoDrawCount).toBeGreaterThanOrEqual(3);
+    // kerb 贴图（Track.ts）同样接 anisotropy 契约（原默认 1 现提到 ≥4）
+    expect(trackSrc).toMatch(/export function kerbTexture\(anisotropy = ROAD_TEX_ANISOTROPY\)/);
+    expect(trackSrc).toMatch(/tex\.anisotropy = Math\.max\(anisotropy, ROAD_TEX_ANISOTROPY\);/);
+    // 调用处传 anisotropy（=getMaxAnisotropy，非丢弃）—— 三张贴图 + kerb 全部消费
+    expect(trackSrc).toMatch(/kerbTexture\(anisotropy\)/);
+    expect(trackSrc).toMatch(/shoulderTexture\(anisotropy\)/);
+    expect(trackSrc).toMatch(/armcoTexture\(anisotropy\)/);
+  });
+
+  it('E · 验收口径文档（gt8≥0.3% 已达成 / 单像素 max≥40 分机位达成 —— 不改代码逻辑，仅文档）', () => {
+    // ⚠ 文档口径（审查 §七.1/§七.5，**不要写成已达成**）：默认 chase gt8≥0.3% 已达成
+    //   （V95 实测 0.8922%）；单像素 max≥40 仅在俯视/近距机位达成（orbit 56.3 / rail_close 40.0），
+    //   默认 chase 34.0 未达成 —— 真实像素守卫交外部视觉审查（canvas/浏览器）。
+    expect(RUT_EDGE_ALPHA).toBeGreaterThanOrEqual(0.4); // 车辙锐边（V95 已有，保持）
+    expect(KERB_WEAR_EDGE_ALPHA).toBeGreaterThanOrEqual(0.35); // 路缘磨损描边（V95 已有，保持）
+    expect(roadTex).toMatch(/Math\.min\(0\.55, RUST_RADIUS_BASE \* 0\.05\)/); // RUST 语义派生保留
   });
 });
