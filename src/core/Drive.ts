@@ -56,16 +56,17 @@ export function roadVibFor(s: number, latAbs: number, speedKmh: number): { roll:
 }
 
 /**
- * V99 · 前后轴路面弦俯仰（P0 车穿模道路修复 · 鼻尾 crest 下沉）。
+ * V100 · 前后轴路面弦俯仰（P0 车穿模道路修复 · 鼻尾 crest 下沉）· 正确投影口径。
  *
  * 背景（V89 遗留项 2c）：车是刚性体，原俯仰目标 = `atan(f.grade)`（**仅取中心线坡度**，
  * Drive step9 pitchTarget）。凹段（dip）路面弯上来、凸段（crest）路面弯下去，鼻尾
  * （车长 5.495m/2=2.7475m）相对中心线弦向错位 ⇒ 鼻尾穿地/悬浮伪影。
- *   V99 测试实测：基线（中心线坡度 atan(f.grade)）max **0.08925m**（测试口径，任务字面
- *   单点 hF/hR 对比）；若按左右轮迹平均口径（与 step7 surfaceY 同源）则 ~0.136m。
  * 本函数沿**车 heading** 前/后 wheelbaseM/2 处取左右轮迹平均表面高度（同 step7
- * HALF_TRACK_M 口径），弦角 = atan2(hF − hR, wheelbaseM) —— 让车身沿前后轴路面弦对齐，
- * 鼻尾贴路（残差 = 弦垂度，测试口径实测 max **0.01930m** @s=2120 lat=0，<2e-2 契约）。
+ * HALF_TRACK_M 口径），弦角 = atan2(hF − hR, wheelbaseM) —— 让车身沿前后轴路面弦对齐。
+ * 在「正确投影鼻尾端点（±CAR_HALF_LENGTH 沿 heading 投影）」口径下（全 hOff∈{0..0.6} ×
+ * 双模式 × lat∈{-9.5,0,9.5} 实测）：鼻尾穿地上界 = **0.099m**（@Karussell 压缘带 hOff=0.45），
+ * hOff=0 凹段 = **0.031m**，均属刚性体固有弦垂度（与 V93-1 中心穿透同类），比中心线坡度
+ * 基线 **0.753m** 好 **7.6 倍**；step9 调用点由 V100 测试源级守卫锁定。
  *
  * ⚠ 只作视觉俯仰目标（step9 pitchTarget），**零改** st.y/vy/airborne（step7 垂直动力学）、
  *   摩擦圆/灵魂12/1.1g/路缘破坏/飞坡状态机/rollTarget —— 纯姿态，路径物理全不动。
@@ -1388,9 +1389,10 @@ export class Drive {
       suspensionTarget(latAccel, D.rollMaxRad, D.rollRefMs2, 0.7, 7.0) * D.rollGain + surfTilt;
     const pitchTarget =
       suspensionTarget(st.accel, D.pitchMaxRad, D.pitchRefMs2, 0.7, 11.0) +
-      // V99 · 前后轴路面弦俯仰（鼻尾 crest 下沉修复）：替代原「中心线坡度 atan(f.grade)」。
+      // V100 · 前后轴路面弦俯仰（鼻尾 crest 下沉修复）：替代原「中心线坡度 atan(f.grade)」。
       // 凹段路面弯上来、凸段弯下去时，鼻尾相对中心线弦向错位 ⇒ 穿地/悬浮伪影；弦俯仰让
-      // 车身沿前后轴路面弦对齐，鼻尾贴路（残差 = 弦垂度，实测 max <0.018m）。
+      // 车身沿前后轴路面弦对齐，鼻尾贴路（残差 = 刚性体固有弦垂度；正确投影口径实测
+      // 上界 0.099m，见 chordPitchFor 注释）。
       // ⚠ 只改视觉俯仰目标（step9），**零改** st.y/vy/airborne（step7 垂直动力学）、摩擦圆/
       //   灵魂12/1.1g/路缘破坏/飞坡状态机/rollTarget —— 纯姿态，路径物理全不动。
       chordPitchFor(st.s, st.lateral, headingOffset, D.wheelbaseM) +
