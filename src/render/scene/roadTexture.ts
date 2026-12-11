@@ -156,9 +156,12 @@ export const RUT_EDGE_ALPHA = 0.5;
 export const ROAD_TEX_ANISOTROPY = 4;
 /** V98 · 锐缘加宽杠杆（数值即契约，审查 §七.1 P0）：V97 实测「车辙亮缘 2px→4px / 暗线·锈斑·
  *  磨损斑描边 1px→2px」让默认 chase 单像素 max 34.0→51.3 首次 ≥40 达标；本波提为具名常量 +
- *  绘制引用 + 数值断言，防 P 组影子「改回 1~2px 仍 286 用例全绿」的静默回退。 */
+ *  绘制引用 + 数值断言，防 P 组影子「改回 1~2px 仍 286 用例全绿」的静默回退。
+ *  V99 · 拆常量（§4.4）：车辙暗线宽 `SHARP_EDGE_LINE_PX`（2px）与锈斑/磨损斑描边宽
+ *  `SHARP_STROKE_PX`（2px，设计意图恒等，但语义分家 —— 描边/暗线独立调优不互相牵连）。 */
 export const SHARP_EDGE_PX = 4;       // 车辙带锐利亮缘宽度 px
-export const SHARP_EDGE_LINE_PX = 2;  // 车辙暗线 / 锈斑·磨损斑描边宽度 px
+export const SHARP_EDGE_LINE_PX = 2;  // 车辙暗线宽度 px（V99 起与描边 SHARP_STROKE_PX 分家）
+export const SHARP_STROKE_PX = 2;     // 锈斑·磨损斑描边宽度 px（V99 拆分；当前恒等 SHARP_EDGE_LINE_PX，设计意图）
 
 export function shoulderTexture(anisotropy: number): THREE.CanvasTexture {
   const W = 512;
@@ -252,14 +255,13 @@ export function shoulderTexture(anisotropy: number): THREE.CanvasTexture {
   // 带宽 0.10u→0.28u≈0.90m（rutBands）、基底 α 0.12→0.26+（RUT_BAND_ALPHA_BASE_MIN）、
   // SEGS 8→4（每段 512/4=128px=1m 弧长，H=512 整除 ⇒ v 无缝保持）、段 α 提到 0.16~0.28
   // （暗 0.16+rng*0.12 / 亮 0.12+rng*0.08）⇒ 目标是默认 chase gt8≥0.3%/单像素max≥40（外审验收）。
-  // ⚠ 本 albedo 同时是法线贴图高度源（normalTextureFromCanvas 取同一画布灰度），改动连带影响
-  // normalMap（审查 §3.5，条带状法线伪影已按横向 soft 渐变+低段 α 缓解）。
+  // ⚠ 本 albedo 是车辙带可见细节的唯一载体（V99 起法线通道已移除，勿回退）。
   // ⚠ 契约常量（RUT_BAND_ALPHA_BASE_MIN / RUT_SEG_COUNT）即数值契约，road_detail 数值守卫断言，
   //   删/削弱/调淡任一即红（S1 修复，防「alpha=0 仍绿」）。
   // ── V95 · 局部高对比（审查 §七.5：单像素 max 32<40，面积达标但对比度差一口气）──
   // 车辙带两缘各加 1.5~2px 锐利亮缘（压缩土亮脊，rgba(214,200,176,RUT_EDGE_ALPHA)）+ 紧贴内侧
   // 1px 暗线（凹槽暗缘，rgba(40,34,26,RUT_EDGE_ALPHA*1.15)），v 全高 ⇒ v 无缝保持；读作
-  // 压缩土亮脊/凹槽暗缘，局部单点差>40 目标。⚠ 同时是法线高度源，改动连带影响 normalMap（§3.5）。
+  // 压缩土亮脊/凹槽暗缘，局部单点差>40 目标。
   // ⚠ 亮/暗线用固定 alpha（无随机）+ 固定位置（x0/x1 已知），零随机 ⇒ 完全不扰既有 rutRng 序列。
   const rutRng = makeLcg(0x7c2f9a);
   const rutBands: ReadonlyArray<readonly [number, number]> = [
@@ -292,14 +294,16 @@ export function shoulderTexture(anisotropy: number): THREE.CanvasTexture {
     // ⇒ 完全不扰既有 rutRng 序列；v 全高 ⇒ v 无缝保持。读作硬边缘，局部单点差>40 目标。
     // V97 · 局部高对比加宽（审查 §七.3 认可杠杆：1~2px 锐缘被 mip 抹平 → 加宽到 4px 使掠射角下
     //   仍读得出亮脊/暗缘；512px 贴图 = 0.8% 宽）。亮缘 2px→4px、暗线 1px→2px，v 全高 ⇒ v 无缝
-    //   保持，颜色/alpha/随机序列不动。+0 tri/+0 DC。⚠ 同时是法线高度源，连带影响 normalMap
-    //   （交外审复核观感）。
+  //   保持，颜色/alpha/随机序列不动。+0 tri/+0 DC。
+    // V99 · 锚点常量化（§4.3）：4 个 fillRect 锚点改常量表达（当前像素位置逐位不变：
+    //   x0−SHARP_EDGE_PX/2=x0−2 / x1−SHARP_EDGE_PX=x1−4 / x0+1 / x1−SHARP_EDGE_PX−SHARP_EDGE_LINE_PX/2=x1−5），
+    //   防调宽时锚点与宽度脱钩（亮缘居中 / 暗线贴亮缘内侧）。
     ctx.fillStyle = `rgba(214,200,176,${RUT_EDGE_ALPHA.toFixed(3)})`;
-    ctx.fillRect(x0 - 2, 0, SHARP_EDGE_PX, H);
-    ctx.fillRect(x1 - 4, 0, SHARP_EDGE_PX, H);
+    ctx.fillRect(x0 - SHARP_EDGE_PX / 2, 0, SHARP_EDGE_PX, H);
+    ctx.fillRect(x1 - SHARP_EDGE_PX, 0, SHARP_EDGE_PX, H);
     ctx.fillStyle = `rgba(40,34,26,${(RUT_EDGE_ALPHA * 1.15).toFixed(3)})`;
     ctx.fillRect(x0 + 1, 0, SHARP_EDGE_LINE_PX, H);
-    ctx.fillRect(x1 - 5, 0, SHARP_EDGE_LINE_PX, H);
+    ctx.fillRect(x1 - SHARP_EDGE_PX - SHARP_EDGE_LINE_PX / 2, 0, SHARP_EDGE_LINE_PX, H);
   }
 
   const tex = canvasTexture(canvas);
@@ -331,7 +335,7 @@ export const RUST_RADIUS_BASE = 10;
 /** V96 · 锈斑锐利描边 alpha（数值即契约，road_detail 数值守卫断言 ≥0.35；由 RUST_RADIUS_BASE
  *  派生（Math.min(0.55, RUST_RADIUS_BASE*0.05)，保持 V95 当前值 0.5 语义不变），绘制引用此
  *  常量 ⇒ 削弱/置 0 直接改契约，防「S8 无独立常量无守卫、被 *0 抵消仍绿」。读作锈蚀凸缘锐边，
- *  单像素差>40 目标）。⚠ 同时是法线贴图高度源，改动连带影响 normalMap（§3.5）。 */
+ *  单像素差>40 目标）。 */
 export const RUST_EDGE_ALPHA = Math.min(0.55, RUST_RADIUS_BASE * 0.05);
 
 export function armcoTexture(anisotropy: number): THREE.CanvasTexture {
@@ -410,7 +414,7 @@ export function armcoTexture(anisotropy: number): THREE.CanvasTexture {
   // ── V94 · 加尺度/加对比（审查 §七.1 · 锈斑区贴图域 mean 仅 0.80、gt8 0.99%，屏幕域近 0）：
   // 斑 9→12、半径 5~21px→RUST_RADIUS_BASE(10)~40px（梁高 16~63%）、α 0.07~0.16→0.15~0.28
   // ⇒ 目标是默认 chase gt8≥0.3%/单像素max≥40（外审验收）。锈色 rgba(122,96,70) 与泥色
-  // rgba(110,104,80) 保留。⚠ 本 albedo 同时是法线贴图高度源，改动连带影响 normalMap（§3.5）。
+  // rgba(110,104,80) 保留。
   // ⚠ 契约常量 RUST_RADIUS_BASE 即数值契约，road_detail 数值守卫断言 ≥10（S1 修复）。
   // ── V95 · 局部高对比：锈斑加锐利描边（读作锈蚀凸缘锐边）。描边 alpha 由既有 RUST_RADIUS_BASE
   // 派生（Math.min(0.55, RUST_RADIUS_BASE*0.05)，不另立常量），不扰 rustRng 序列（无新随机调用）。
@@ -430,7 +434,7 @@ export function armcoTexture(anisotropy: number): THREE.CanvasTexture {
     // V95 · 锈斑锐利描边（径向渐变外叠 1px 深色描边，读作锈蚀凸缘锐边，局部单点差>40 目标）
     // V96 · 描边 alpha 直接引用契约常量 RUST_EDGE_ALPHA（数值即契约，防 *0 抵消仍绿）
     ctx.strokeStyle = `rgba(96,74,52,${RUST_EDGE_ALPHA.toFixed(3)})`;
-    ctx.lineWidth = SHARP_EDGE_LINE_PX; // V98 · 锈斑锐边描边 1px→2px（审查 §七.3 杠杆，常量引用防静默回退）
+    ctx.lineWidth = SHARP_STROKE_PX; // V99 · 锈斑锐边描边拆常量（V98 起 2px；SHARP_STROKE_PX 独立于车辙暗线）
     ctx.beginPath();
     ctx.ellipse(cx, cy, r, r, 0, 0, Math.PI * 2);
     ctx.stroke();
@@ -524,129 +528,4 @@ export function karussellConcreteTexture(anisotropy: number): THREE.CanvasTextur
   tex.wrapT = THREE.RepeatWrapping;
   tex.anisotropy = Math.max(anisotropy, ROAD_TEX_ANISOTROPY);
   return tex;
-}
-
-/* ═══════════════════════════════════════════════════════════════════════
- * V76 · 程序化法线贴图（任务 D · P1 画面观感）
- *
- * 现状：road / kerb / shoulder / armco 四张贴图**只有 albedo**，近景（chase 2.2m、
- * side 1.5m、压路肩）缺少微观起伏，读作「平贴纸」。
- *
- * 高度源（铁律「albedo / normal / roughness 同源」）：直接取各 albedo **画布自身的
- * 灰度**（Rec.601 亮度）作高度场 —— 不另造一套高度噪声，保证三者逐像素同源。
- * 代价：法线只在 albedo 已有的明暗处起伏（骨料/裂缝/压筋/板缝），这正是想要的
- * 「微观起伏」；不会凭空长出与 albedo 无关的凹凸。
- *
- * ⚠ 性能红线：每像素 +1 次 normalMap 采样；不改 flatShading；不新增贴图尺寸档位
- *   （4 张均沿用原 albedo 尺寸：road 1024×880 / kerb 256×256 / shoulder 512×512 /
- *   armco 64×512）。
- * ═══════════════════════════════════════════════════════════════════════ */
-
-/** 四张贴图的法线强度（= Track.ts 的 normalScale，两处必须一致） */
-export const NORMAL_STRENGTH = {
-  road: 0.4,
-  kerb: 0.65,
-  shoulder: 0.7,
-  armco: 0.6
-} as const;
-
-/**
- * 高度画布 → 法线画布（Sobel 3×3；RGB = 切线空间法线，A=255）。
- *
- * 高度取源画布灰度（Rec.601：0.299R + 0.587G + 0.114B）/255。
- * 采样**环绕**（x±w / y±h）⇒ 平铺接缝无缝（4 张贴图全部 RepeatWrapping）。
- * 切线空间（+X 右 / +Y 上，OpenGL 约定）：
- *   n = normalize(−∂h/∂u, −∂h/∂v, 1)，其中 v 与画布 y 反向（three flipY=true）
- *   ⇒ n.y = +∂h/∂y_canvas。
- * ⚠ colorSpace 由调用方设（法线必须是 `THREE.NoColorSpace` 线性数据，铁律）。
- */
-export function heightToNormalCanvas(height: HTMLCanvasElement, strength: number): HTMLCanvasElement {
-  const w = height.width;
-  const h = height.height;
-  const src = height.getContext('2d')!.getImageData(0, 0, w, h).data;
-  // 灰度高度场（0..1）
-  const hf = new Float32Array(w * h);
-  for (let i = 0, p = 0; i < w * h; i++, p += 4) {
-    hf[i] = (src[p] * 0.299 + src[p + 1] * 0.587 + src[p + 2] * 0.114) / 255;
-  }
-  const at = (x: number, y: number): number => {
-    const xx = x < 0 ? x + w : x >= w ? x - w : x;
-    const yy = y < 0 ? y + h : y >= h ? y - h : y;
-    return hf[yy * w + xx];
-  };
-  const [canvas, ctx] = makeCanvas(w, h);
-  const out = ctx.createImageData(w, h);
-  const d = out.data;
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      // Sobel 3×3 梯度（中心差分 ×2 权重）
-      const tl = at(x - 1, y - 1), tc = at(x, y - 1), tr = at(x + 1, y - 1);
-      const cl = at(x - 1, y), cr = at(x + 1, y);
-      const bl = at(x - 1, y + 1), bc = at(x, y + 1), br = at(x + 1, y + 1);
-      const dx = tr + 2 * cr + br - (tl + 2 * cl + bl);
-      const dy = bl + 2 * bc + br - (tl + 2 * tc + tr);
-      // n = normalize(−dx·s, +dy·s, 1)（+Y 上，见上注释）
-      const nx = -dx * strength;
-      const ny = dy * strength;
-      const inv = 1 / Math.sqrt(nx * nx + ny * ny + 1);
-      const p = (y * w + x) * 4;
-      d[p] = Math.round((nx * inv * 0.5 + 0.5) * 255);
-      d[p + 1] = Math.round((ny * inv * 0.5 + 0.5) * 255);
-      d[p + 2] = Math.round((inv * 0.5 + 0.5) * 255);
-      d[p + 3] = 255;
-    }
-  }
-  ctx.putImageData(out, 0, 0);
-  return canvas;
-}
-
-/**
- * 高度画布 → 法线贴图（NoColorSpace + RepeatWrapping + anisotropy）。
- * ⚠ 铁律：`colorSpace = THREE.NoColorSpace`（法线/粗糙度等线性数据不得走 sRGB 解码）。
- */
-export function normalTextureFromCanvas(
-  height: HTMLCanvasElement,
-  anisotropy: number,
-  strength: number
-): THREE.CanvasTexture {
-  const tex = canvasTexture(heightToNormalCanvas(height, strength));
-  tex.colorSpace = THREE.NoColorSpace;
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.anisotropy = Math.max(anisotropy, ROAD_TEX_ANISOTROPY);
-  return tex;
-}
-
-/** 取 albedo 生成器的画布（不保留贴图对象；画布内容由固定 LCG 种子决定 ⇒ 确定性） */
-function albedoCanvasOf(gen: (a: number) => THREE.CanvasTexture, anisotropy: number): HTMLCanvasElement {
-  const tex = gen(anisotropy);
-  const canvas = tex.image as HTMLCanvasElement;
-  tex.dispose(); // 从未上传 GPU，仅释放 JS 引用
-  return canvas;
-}
-
-/** 沥青路面法线贴图（高度源 = roadTexture 的 albedo 画布灰度） */
-export function roadNormalTexture(anisotropy: number): THREE.CanvasTexture {
-  return normalTextureFromCanvas(albedoCanvasOf(roadTexture, anisotropy), anisotropy, NORMAL_STRENGTH.road);
-}
-
-/**
- * 路缘法线贴图（高度源 = `karussellConcreteTexture` 的混凝土骨料灰度）。
- * ⚠ 结构说明（铁律「同源」的落地口径）：Track 的路缘 albedo 是 `Track.ts` 内的局部
- *   `kerbTexture()`（红白交替，不在本模块）⇒ 实际材质由 Track 用
- *   `normalTextureFromCanvas(kerbTex.image, …)` 取**同一张画布**保证逐像素同源；
- *   本导出供独立调用/测试使用，高度源取同为硬质路缘的混凝土骨料灰度（近似，已写明）。
- */
-export function kerbNormalTexture(anisotropy: number): THREE.CanvasTexture {
-  return normalTextureFromCanvas(albedoCanvasOf(karussellConcreteTexture, anisotropy), anisotropy, NORMAL_STRENGTH.kerb);
-}
-
-/** 土路肩法线贴图（高度源 = shoulderTexture 的 albedo 画布灰度） */
-export function shoulderNormalTexture(anisotropy: number): THREE.CanvasTexture {
-  return normalTextureFromCanvas(albedoCanvasOf(shoulderTexture, anisotropy), anisotropy, NORMAL_STRENGTH.shoulder);
-}
-
-/** 护栏 Armco 法线贴图（高度源 = armcoTexture 的 albedo 画布灰度） */
-export function armcoNormalTexture(anisotropy: number): THREE.CanvasTexture {
-  return normalTextureFromCanvas(albedoCanvasOf(armcoTexture, anisotropy), anisotropy, NORMAL_STRENGTH.armco);
 }

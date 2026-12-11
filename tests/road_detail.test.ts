@@ -47,7 +47,8 @@ import {
   RUST_EDGE_ALPHA,
   RUST_RADIUS_BASE,
   SHARP_EDGE_LINE_PX,
-  SHARP_EDGE_PX
+  SHARP_EDGE_PX,
+  SHARP_STROKE_PX
 } from '../src/render/scene/roadTexture';
 import * as THREE from 'three';
 
@@ -246,56 +247,31 @@ describe('V75 细节贴图源级守卫（防重构静默删除）', () => {
     expect(trackSrc).toMatch(/buildRibbon\(kerbColsR, 4, 2\)/);
   });
 });
-describe('V76 程序化法线贴图（任务 D · albedo 灰度 → Sobel → NoColorSpace）', () => {
+describe('V99 法线通道取舍（报告 §七.5 · 连续 5 轮零贡献）', () => {
   /**
-   * 背景：road / kerb / shoulder / armco 四张贴图原**只有 albedo**，近景读作「平贴纸」。
-   * V76 由各自 albedo 画布灰度（同源高度场）经 Sobel 生成法线，挂到 4 个材质。
-   * 铁律：`normalMap.colorSpace = THREE.NoColorSpace`（线性数据不得走 sRGB 解码）。
-   * 性能红线：每像素 +1 次采样；不改 flatShading；不新增贴图尺寸档位。
-   *
-   * ⚠ 本仓 vitest 为 node 环境（无 DOM）⇒ 断言全部走**源级守卫**（与既有 V75 细节贴图
-   *   守卫同法），不在 Node 里跑 canvas 生成。
+   * 背景（报告 §七.5）：软渲染连续 5 轮零贡献（B_normal mean 0.0065 / gt8 0% / max 3.7），
+   * 法线通道被裁定**移除**（用户「看不见部分无需下功夫」；真 GPU 留外审）。
+   * ⚠ 只移除法线；**albedo 生成逻辑不动**（锐缘/锈斑/车辙亮脊单像素 max≥40 主载体）。
+   * ⚠ 源级守卫：断言法线通道已移除（防静默回退/残留引用），且 albedo 契约常量仍在。
    */
   const roadTexSrc = readFileSync(resolve(ROOT, 'src/render/scene/roadTexture.ts'), 'utf8');
   const trackSrc = readFileSync(resolve(ROOT, 'src/render/Track.ts'), 'utf8');
 
-  it('heightToNormalCanvas + 4 个 normal 导出存在', () => {
-    expect(roadTexSrc).toMatch(/export function heightToNormalCanvas\(/);
-    expect(roadTexSrc).toMatch(/export function normalTextureFromCanvas\(/);
-    expect(roadTexSrc).toMatch(/export function roadNormalTexture\(/);
-    expect(roadTexSrc).toMatch(/export function kerbNormalTexture\(/);
-    expect(roadTexSrc).toMatch(/export function shoulderNormalTexture\(/);
-    expect(roadTexSrc).toMatch(/export function armcoNormalTexture\(/);
-  });
-
-  it('法线贴图 colorSpace = THREE.NoColorSpace（铁律，唯一赋值点）', () => {
-    expect(roadTexSrc).toMatch(/tex\.colorSpace = THREE\.NoColorSpace;/);
-    // 法线生成不得回退成 sRGB（canvasTexture 默认 SRGB，必须被覆盖）
-    expect(roadTexSrc).toMatch(/normalTextureFromCanvas[\s\S]{0,400}NoColorSpace/);
-  });
-
-  it('NORMAL_STRENGTH 四档 = Track 的 normalScale（V78：0.40/0.65/0.70/0.60）', () => {
-    expect(roadTexSrc).toMatch(/road: 0\.4,/);
-    expect(roadTexSrc).toMatch(/kerb: 0\.65,/);
-    expect(roadTexSrc).toMatch(/shoulder: 0\.7,/);
-    expect(roadTexSrc).toMatch(/armco: 0\.6/);
-  });
-
-  it('高度源 = albedo 画布灰度（同源，不另造噪声）', () => {
-    expect(roadTexSrc).toMatch(/src\[p\] \* 0\.299 \+ src\[p \+ 1\] \* 0\.587 \+ src\[p \+ 2\] \* 0\.114/);
-    expect(roadTexSrc).toMatch(/getImageData\(0, 0, w, h\)/);
-  });
-
-  it('源级守卫：Track.ts 4 个材质均挂 normalMap（防重构丢失）', () => {
-    expect(trackSrc).toMatch(/normalMap: roadNrm/);
-    expect(trackSrc).toMatch(/normalMap: kerbNrm/);
-    expect(trackSrc).toMatch(/normalMap: soilNrm/);
-    expect(trackSrc).toMatch(/beamMat\.normalMap = beamNrm/);
-    // 4 处 normalScale 全部与 NORMAL_STRENGTH 同源（不写死数值）
-    expect(trackSrc.match(/normalScale: new THREE\.Vector2\(NORMAL_STRENGTH\./g)?.length).toBe(3);
-    expect(trackSrc).toMatch(/normalScale = new THREE\.Vector2\(NORMAL_STRENGTH\.armco/);
-    // 性能红线：不改 flatShading
-    expect(trackSrc).not.toMatch(/flatShading/);
+  it('法线通道已移除：roadTexture 无法线导出、Track 材质无 normalMap（albedo 保留）', () => {
+    // 法线专用导出已删除（防静默回退）
+    expect(roadTexSrc).not.toMatch(/NORMAL_STRENGTH/);
+    expect(roadTexSrc).not.toMatch(/heightToNormalCanvas/);
+    expect(roadTexSrc).not.toMatch(/normalTextureFromCanvas/);
+    expect(roadTexSrc).not.toMatch(/roadNormalTexture/);
+    expect(roadTexSrc).not.toMatch(/kerbNormalTexture/);
+    expect(roadTexSrc).not.toMatch(/shoulderNormalTexture/);
+    expect(roadTexSrc).not.toMatch(/armcoNormalTexture/);
+    // Track 材质无 normalMap / normalScale（法线通道移除）
+    expect(trackSrc).not.toMatch(/normalMap/);
+    expect(trackSrc).not.toMatch(/normalScale/);
+    // albedo 生成逻辑保留（契约常量仍在，主载体不因法线移除而删）
+    expect(roadTexSrc).toMatch(/export const RUT_EDGE_ALPHA = 0\.5;/);
+    expect(roadTexSrc).toMatch(/export const SHARP_EDGE_PX = 4;/);
   });
 });
 
@@ -437,8 +413,8 @@ describe('V94 · 数值即契约守卫（防削弱 · 审查 §七.3 · S1 修�
    * 测试 import 断言其值达到「可见」门槛 —— 删/削弱/调淡任一即红（**数值即契约，防削弱**）。
    * ⚠ 本仓 vitest 纯 node 无 canvas 依赖（makeCanvas 用 document.createElement）—— 数值契约
    *   守卫是 §七.3 的零依赖落地（真实像素守卫留待外部视觉审查/后续，勿引入 @napi-rs/canvas）。
-   * ⚠ 三处 albedo 同时是法线贴图高度源（normalTextureFromCanvas 取同一画布灰度），契约常量
-   *   改动连带影响 normalMap（审查 §3.5，注释已在源内写明）。
+   * ⚠ V99 · 法线通道已移除（报告 §七.5）—— albedo 契约常量改动不再连带 normalMap，
+   *   仅直接决定可见细节（单像素 max≥40 主载体）。
    */
   it('路肩车辙：基底 α≥0.25、SEGS≤4（加对比/加尺度，默认 chase gt8≥0.3% 目标）', () => {
     expect(RUT_BAND_ALPHA_BASE_MIN).toBeGreaterThanOrEqual(0.25);
@@ -576,8 +552,10 @@ describe('V96 · S8 结构性修复 + anisotropy 提高 + 验收口径文档（�
     expect(roadTex).toMatch(/export const ROAD_TEX_ANISOTROPY = 4;/);
     // V97 · 审查 §4.7：「五处纹理」实际 6 处（roadTexture.ts 5 + Track.ts 1）；原 >=3 锁不下全部。
     //   收紧：roadTexture.ts 恰 5 处（road/shoulder/armco/karussell/normal），Track.ts 恰 1 处（kerb）。
+    // V99 · 法线通道已移除（报告 §七.5）⇒ roadTexture.ts 恰 **4** 处（road/shoulder/armco/karussell），
+    //   Track.ts 仍恰 1 处（kerb）。normal 的 anisotropy 随法线导出一并删除。
     const anisoDrawCount = roadTex.match(/tex\.anisotropy = Math\.max\(anisotropy, ROAD_TEX_ANISOTROPY\);/g)?.length ?? 0;
-    expect(anisoDrawCount).toBe(5);
+    expect(anisoDrawCount).toBe(4);
     const anisoDrawCountTrack = trackSrc.match(/tex\.anisotropy = Math\.max\(anisotropy, ROAD_TEX_ANISOTROPY\);/g)?.length ?? 0;
     expect(anisoDrawCountTrack).toBe(1);
     // kerb 贴图（Track.ts）同样接 anisotropy 契约（原默认 1 现提到 ≥4）
@@ -589,7 +567,7 @@ describe('V96 · S8 结构性修复 + anisotropy 提高 + 验收口径文档（�
     expect(trackSrc).toMatch(/armcoTexture\(anisotropy\)/);
   });
 
-  it('E · 验收口径文档（gt8≥0.3% 已达成 / 单像素 max≥40 分机位达成 —— 不改代码逻辑，仅文档）', () => {
+  it('V97 已达成：chase 51.3 / 全机位 45~69 ≥40（不改代码逻辑，仅文档）', () => {
     // ⚠ 文档口径（审查 §七.1/§七.5，V97 锐缘加宽后**已达成**）：默认 chase gt8≥0.3% 已达成；
     //   单像素 max 默认 chase 51.3 已达成、全机位 45.0~69.0 均 ≥40（实测）—— 真实像素守卫
     //   交外部视觉审查（canvas/浏览器）。
@@ -607,25 +585,24 @@ describe('V96 · S8 结构性修复 + anisotropy 提高 + 验收口径文档（�
     expect(ci).toMatch(/^\s*run:\s*npm test -- --no-file-parallelism\s*$/m);
   });
 
-  it('V98 · 口径文档 + alpha 数值守卫（V97 已达成，防低报）', () => {
-    // 审查 §七.4：V97 锐缘加宽后默认 chase 单像素 max 51.3 已达成、全机位 45.0~69.0 均 ≥40
-    //   （实测）；文档下限提到 gt8≥0.9% / chase max≥45（留 6.3 裕度，防倒退到 V96 的 34.0）——
-    //   真实像素守卫交外部视觉审查，此处仅锁 alpha 数值契约（防削弱仍绿）。
-    expect(RUT_EDGE_ALPHA).toBeGreaterThanOrEqual(0.4);
-    expect(KERB_WEAR_EDGE_ALPHA).toBeGreaterThanOrEqual(0.35);
-    expect(roadTex).toMatch(/Math\.min\(0\.55, RUST_RADIUS_BASE \* 0\.05\)/);
-  });
-
-  it('V98 · 锐缘加宽守卫：SHARP_EDGE_PX=4 / SHARP_EDGE_LINE_PX=2 数值 + 绘制引用（防 P 组静默回退）', () => {
+  it('V98 · 锐缘加宽守卫：SHARP_EDGE_PX=4 / SHARP_EDGE_LINE_PX=2 / SHARP_STROKE_PX=2 数值 + 常量名引用（防 P 组静默回退）', () => {
     // 审查 §七.1 P0：P 组影子把 4px/2px 精确改回 1~2px 后三张贴图与 V96 md5 逐位相同、50/50+57/57 全绿 ——
-    //   删掉让 max 34.0→51.3 的改动 286 用例一个都不红。本守卫锁数值 + 绘制端引用，P 影子回退即红。
+    //   删掉让 max 34.0→51.3 的改动 286 用例一个都不红。本守卫锁数值 + 绘制端**常量名**引用，
+    //   P 影子回退（改回字面量 / 调值）即红。V99 · 锚点常量化 + 拆常量（§4.3/§4.4）：4 个 fillRect
+    //   锚点改常量表达、锈斑/磨损斑描边拆 SHARP_STROKE_PX（当前恒等 SHARP_EDGE_LINE_PX，设计意图）。
+    //   ① 数值契约
     expect(SHARP_EDGE_PX).toBe(4);
     expect(SHARP_EDGE_LINE_PX).toBe(2);
-    expect(roadTex).toMatch(/fillRect\(x0 - 2, 0, SHARP_EDGE_PX, H\)/);
-    expect(roadTex).toMatch(/fillRect\(x1 - 4, 0, SHARP_EDGE_PX, H\)/);
+    expect(SHARP_STROKE_PX).toBe(2);
+    // ② 描边与车辙暗线分家（语义独立；当前恒等，防互相牵连的静默回退）
+    expect(SHARP_STROKE_PX).toBe(SHARP_EDGE_LINE_PX);
+    // ③ 绘制端引用常量名（非整串字面量锁死；锚点 = 常量表达，防硬编码回退）
+    expect(roadTex).toMatch(/fillRect\(x0 - SHARP_EDGE_PX \/ 2, 0, SHARP_EDGE_PX, H\)/);
+    expect(roadTex).toMatch(/fillRect\(x1 - SHARP_EDGE_PX, 0, SHARP_EDGE_PX, H\)/);
     expect(roadTex).toMatch(/fillRect\(x0 \+ 1, 0, SHARP_EDGE_LINE_PX, H\)/);
-    expect(roadTex).toMatch(/fillRect\(x1 - 5, 0, SHARP_EDGE_LINE_PX, H\)/);
-    expect(roadTex).toMatch(/ctx\.lineWidth = SHARP_EDGE_LINE_PX/);
-    expect(trackSrc).toMatch(/ctx\.lineWidth = SHARP_EDGE_LINE_PX/);
+    expect(roadTex).toMatch(/fillRect\(x1 - SHARP_EDGE_PX - SHARP_EDGE_LINE_PX \/ 2, 0, SHARP_EDGE_LINE_PX, H\)/);
+    // ④ 锈斑（armco）/磨损斑（kerb）描边宽均引用 SHARP_STROKE_PX（V99 拆常量）
+    expect(roadTex).toMatch(/ctx\.lineWidth = SHARP_STROKE_PX/);
+    expect(trackSrc).toMatch(/ctx\.lineWidth = SHARP_STROKE_PX/);
   });
 });

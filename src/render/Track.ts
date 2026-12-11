@@ -23,12 +23,10 @@ import { mergeSafe } from '../util/geo';
 import { makeLcg } from '../util/math';
 import { canvasTexture, makeCanvas, textTexture } from '../util/canvasTex';
 import {
-  NORMAL_STRENGTH,
   ROAD_TEX_ANISOTROPY,
-  SHARP_EDGE_LINE_PX,
+  SHARP_STROKE_PX,
   armcoTexture,
   karussellConcreteTexture,
-  normalTextureFromCanvas,
   roadTexture,
   shoulderTexture
 } from './scene/roadTexture';
@@ -738,8 +736,8 @@ export function kerbTexture(anisotropy = ROAD_TEX_ANISOTROPY): THREE.CanvasTextu
   // ── V94 · 加尺度/加对比（审查 §七.1 · 贴图域 mean 仅 0.0568、gt8 0.154%，几乎不可见）：
   // 斑 46→30、半径 0.8~3.4px→KERB_WEAR_RADIUS_BASE(6)~20px≈4.7~15.6cm、α 0.05~0.10→
   // KERB_WEAR_ALPHA_BASE(0.20)~0.34 ⇒ 目标是默认 chase gt8≥0.3%/单像素max≥40（外审验收）。
-  // rgba(${g},${g-6},${g-12}) 形式保留（g 158~210）。⚠ 本 albedo 同时是法线贴图高度源，
-  // 改动连带影响 normalMap（§3.5）。⚠ 契约常量 KERB_WEAR_RADIUS_BASE / KERB_WEAR_ALPHA_BASE
+  // rgba(${g},${g-6},${g-12}) 形式保留（g 158~210）。⚠ V99 · 法线通道已移除，本 albedo 即
+  // 可见细节唯一载体。⚠ 契约常量 KERB_WEAR_RADIUS_BASE / KERB_WEAR_ALPHA_BASE
   // 即数值契约，road_detail 数值守卫断言（S1 修复）。
   // ── V95 · 局部高对比：磨损斑加 1px 锐利描边（KERB_WEAR_EDGE_ALPHA 契约），读作露底石屑锐边，
   // 局部单点差>40 目标。描边复用既有椭圆路径（stroke() 不消耗 wear()）⇒ 不扰既有 wear 序列。
@@ -755,7 +753,7 @@ export function kerbTexture(anisotropy = ROAD_TEX_ANISOTROPY): THREE.CanvasTextu
     ctx.fill();
     // V95 · 磨损斑锐利描边（复用既有椭圆路径，读作露底石屑锐边）
     ctx.strokeStyle = `rgba(120,112,104,${KERB_WEAR_EDGE_ALPHA.toFixed(3)})`;
-    ctx.lineWidth = SHARP_EDGE_LINE_PX; // V98 · 磨损斑锐边描边 1px→2px（审查 §七.3 杠杆，常量引用防静默回退）
+    ctx.lineWidth = SHARP_STROKE_PX; // V99 · 磨损斑锐边描边拆常量（V98 起 2px；SHARP_STROKE_PX 独立于车辙暗线）
     ctx.stroke();
   }
 
@@ -1139,23 +1137,13 @@ export class Track {
 
     /* ── 石板路面（半宽 7m，三带贴图 v=s/12）──────────────────────────── */
     const roadTex = roadTexture(anisotropy);
-    // V76 · 程序化法线贴图（高度源 = **烘焙前**的 roadTex 画布灰度）。
-    // ⚠ 必须在 `bakeRoadMarkings` **之前**取：中线/边线是 0.11~0.15m 宽的亮色带，
-    //   若参与高度场会被 Sobel 读成「沿全环凸起的 0.5m 高筋」，在掠射光下读作塑料棱。
-    //   取在烘焙前 ⇒ 法线只承载沥青骨料/裂缝/补丁的微观起伏（真正想要的那部分）。
-    //   NoColorSpace 由 normalTextureFromCanvas 内设（铁律）。零新增 mesh/DC/贴图档位。
-    const roadNrm = normalTextureFromCanvas(
-      roadTex.image as HTMLCanvasElement,
-      anisotropy,
-      NORMAL_STRENGTH.road
-    );
+    // V99 · 法线通道取舍（报告 §七.5，连续 5 轮零贡献）：法线贴图已移除（软渲染零贡献 + 零条带
+    //   伪影；真 GPU 留外审）。只保留 albedo（锐缘/锈斑/车辙亮脊单像素 max≥40 的主载体）。
     bakeRoadMarkings(roadTex); // V2：中线/边线/行车带磨损烘焙进既有 roadTexture 画布
-    this.textures.push(roadTex, roadNrm);
+    this.textures.push(roadTex);
     this.materials.push(
       new THREE.MeshStandardMaterial({
         map: roadTex,
-        normalMap: roadNrm,
-        normalScale: new THREE.Vector2(NORMAL_STRENGTH.road, NORMAL_STRENGTH.road),
         roughness: 0.9,
         metalness: 0.04,
         envMapIntensity: 0.15,
@@ -1254,19 +1242,11 @@ export class Track {
      * DoubleSide：侧面（内外立面）从任何角度可见。 */
     const kerbTex = kerbTexture(anisotropy);
     this.textures.push(kerbTex);
-    // V76 · 路缘法线（高度源 = 同一张 kerbTex 画布灰度 ⇒ 逐像素同源）
-    const kerbNrm = normalTextureFromCanvas(
-      kerbTex.image as HTMLCanvasElement,
-      anisotropy,
-      NORMAL_STRENGTH.kerb
-    );
-    this.textures.push(kerbNrm);
+    // V99 · 法线通道已移除（见 road 材质注释）；保留 albedo。
     const kerbMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       roughness: 0.8,
       map: kerbTex,
-      normalMap: kerbNrm,
-      normalScale: new THREE.Vector2(NORMAL_STRENGTH.kerb, NORMAL_STRENGTH.kerb),
       side: THREE.DoubleSide
     });
     this.materials.push(kerbMat);
@@ -1300,18 +1280,10 @@ export class Track {
     const soil = shoulderTexture(anisotropy);
     soil.repeat.set(1, 1);
     this.textures.push(soil);
-    // V76 · 土路肩法线（高度源 = 同一张 soil 画布灰度 ⇒ 骨料颗粒逐像素同源）
-    const soilNrm = normalTextureFromCanvas(
-      soil.image as HTMLCanvasElement,
-      anisotropy,
-      NORMAL_STRENGTH.shoulder
-    );
-    this.textures.push(soilNrm);
+    // V99 · 法线通道已移除（见 road 材质注释）；保留 albedo。
     const shoulderMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: soil,
-      normalMap: soilNrm,
-      normalScale: new THREE.Vector2(NORMAL_STRENGTH.shoulder, NORMAL_STRENGTH.shoulder),
       roughness: 0.92,
       metalness: 0.02
     });
@@ -1352,17 +1324,9 @@ export class Track {
       metalness: 0.62,
       side: THREE.DoubleSide
     });
-    // V76 · 护栏梁法线（高度源 = beamMat.map 的同一张 armco 画布灰度 ⇒ 压筋/氧化逐像素同源）
-    const beamNrm = normalTextureFromCanvas(
-      beamMat.map!.image as HTMLCanvasElement,
-      anisotropy,
-      NORMAL_STRENGTH.armco
-    );
-    beamMat.normalMap = beamNrm;
-    beamMat.normalScale = new THREE.Vector2(NORMAL_STRENGTH.armco, NORMAL_STRENGTH.armco);
+    // V99 · 法线通道已移除（见 road 材质注释）；保留 albedo。
     this.materials.push(beamMat);
     this.textures.push(beamMat.map as THREE.CanvasTexture);
-    this.textures.push(beamNrm);
     // 分段外移：梁横向 = ±guardrailLateral(s)（现代径流弯 14.5、急弯 11.2，cos² 过渡）。
     // 同拓扑（4 条 strip × 环 × 2 tri），只变横向位置 ⇒ tri 增量 ≈0。
     const railDynX = (s: number, col: Column): number => Math.sign(col.x) * guardrailLateral(s) - col.x;

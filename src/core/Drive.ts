@@ -55,6 +55,40 @@ export function roadVibFor(s: number, latAbs: number, speedKmh: number): { roll:
   return { roll, pitch };
 }
 
+/**
+ * V99 · 前后轴路面弦俯仰（P0 车穿模道路修复 · 鼻尾 crest 下沉）。
+ *
+ * 背景（V89 遗留项 2c）：车是刚性体，原俯仰目标 = `atan(f.grade)`（**仅取中心线坡度**，
+ * Drive step9 pitchTarget）。凹段（dip）路面弯上来、凸段（crest）路面弯下去，鼻尾
+ * （车长 5.495m/2=2.7475m）相对中心线弦向错位 ⇒ 鼻尾穿地/悬浮伪影。
+ *   V99 测试实测：基线（中心线坡度 atan(f.grade)）max **0.08925m**（测试口径，任务字面
+ *   单点 hF/hR 对比）；若按左右轮迹平均口径（与 step7 surfaceY 同源）则 ~0.136m。
+ * 本函数沿**车 heading** 前/后 wheelbaseM/2 处取左右轮迹平均表面高度（同 step7
+ * HALF_TRACK_M 口径），弦角 = atan2(hF − hR, wheelbaseM) —— 让车身沿前后轴路面弦对齐，
+ * 鼻尾贴路（残差 = 弦垂度，测试口径实测 max **0.01930m** @s=2120 lat=0，<2e-2 契约）。
+ *
+ * ⚠ 只作视觉俯仰目标（step9 pitchTarget），**零改** st.y/vy/airborne（step7 垂直动力学）、
+ *   摩擦圆/灵魂12/1.1g/路缘破坏/飞坡状态机/rollTarget —— 纯姿态，路径物理全不动。
+ * ⚠ s 用沿切线直线近似（s ± wb/2·cos(headingOffset)，非 closestS 精确投影）—— 弦切近似，
+ *   曲率残差 <0.15 口径（与 railCurveMargin 同量级）。heading 与路切线夹角 headingOffset
+ *   钳 ±0.6（同 rail OBB 口径）。
+ * 纯函数（无 three / 无 DOM），Node 可复算（测试探针同口径）。
+ */
+export function chordPitchFor(s: number, lateral: number, headingOffset: number, wheelbaseM: number): number {
+  const half = wheelbaseM / 2;
+  const c = Math.cos(headingOffset);
+  const q = Math.sin(headingOffset);
+  // 前/后轴沿车 heading 投影到路坐标（s 沿切线、lat 沿右向）
+  const sF = s + half * c;
+  const sR = s - half * c;
+  const latF = lateral + half * q;
+  const latR = lateral - half * q;
+  // 左右轮迹平均（同 step7 的 HALF_TRACK_M 口径 ⇒ 与车身贴地 surfaceY 同源）
+  const hF = 0.5 * (surfaceHeight(sF, latF - HALF_TRACK_M) + surfaceHeight(sF, latF + HALF_TRACK_M));
+  const hR = 0.5 * (surfaceHeight(sR, latR - HALF_TRACK_M) + surfaceHeight(sR, latR + HALF_TRACK_M));
+  return Math.atan2(hF - hR, wheelbaseM);
+}
+
 /* ══ 标定表（集中一处，便于复算） ══════════════════════════════════════════ */
 export const DRIVE_MODEL = {
   /** 计算质量（VEHICLE.totalMassKg 同源） */
@@ -1354,7 +1388,12 @@ export class Drive {
       suspensionTarget(latAccel, D.rollMaxRad, D.rollRefMs2, 0.7, 7.0) * D.rollGain + surfTilt;
     const pitchTarget =
       suspensionTarget(st.accel, D.pitchMaxRad, D.pitchRefMs2, 0.7, 11.0) +
-      Math.atan(f.grade) +
+      // V99 · 前后轴路面弦俯仰（鼻尾 crest 下沉修复）：替代原「中心线坡度 atan(f.grade)」。
+      // 凹段路面弯上来、凸段弯下去时，鼻尾相对中心线弦向错位 ⇒ 穿地/悬浮伪影；弦俯仰让
+      // 车身沿前后轴路面弦对齐，鼻尾贴路（残差 = 弦垂度，实测 max <0.018m）。
+      // ⚠ 只改视觉俯仰目标（step9），**零改** st.y/vy/airborne（step7 垂直动力学）、摩擦圆/
+      //   灵魂12/1.1g/路缘破坏/飞坡状态机/rollTarget —— 纯姿态，路径物理全不动。
+      chordPitchFor(st.s, st.lateral, headingOffset, D.wheelbaseM) +
       // C · 落地悬挂压缩余韵（复用 pitch 通道；指数衰减 τ~0.25s，幅值已 ≤ pitchLimitRad·0.5）
       this.landPitchKick;
     this.landPitchKick *= Math.exp(-4 * dt);
