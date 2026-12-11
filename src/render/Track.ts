@@ -25,6 +25,7 @@ import { canvasTexture, makeCanvas, textTexture } from '../util/canvasTex';
 import {
   NORMAL_STRENGTH,
   ROAD_TEX_ANISOTROPY,
+  SHARP_EDGE_LINE_PX,
   armcoTexture,
   karussellConcreteTexture,
   normalTextureFromCanvas,
@@ -754,7 +755,7 @@ export function kerbTexture(anisotropy = ROAD_TEX_ANISOTROPY): THREE.CanvasTextu
     ctx.fill();
     // V95 · 磨损斑锐利描边（复用既有椭圆路径，读作露底石屑锐边）
     ctx.strokeStyle = `rgba(120,112,104,${KERB_WEAR_EDGE_ALPHA.toFixed(3)})`;
-    ctx.lineWidth = 2; // V97 · 磨损斑锐边描边 1px→2px（审查 §七.3 加宽杠杆，交外审复核观感）
+    ctx.lineWidth = SHARP_EDGE_LINE_PX; // V98 · 磨损斑锐边描边 1px→2px（审查 §七.3 杠杆，常量引用防静默回退）
     ctx.stroke();
   }
 

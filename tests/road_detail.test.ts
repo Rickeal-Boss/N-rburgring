@@ -45,7 +45,9 @@ import {
   RUT_EDGE_ALPHA,
   RUT_SEG_COUNT,
   RUST_EDGE_ALPHA,
-  RUST_RADIUS_BASE
+  RUST_RADIUS_BASE,
+  SHARP_EDGE_LINE_PX,
+  SHARP_EDGE_PX
 } from '../src/render/scene/roadTexture';
 import * as THREE from 'three';
 
@@ -588,9 +590,9 @@ describe('V96 · S8 结构性修复 + anisotropy 提高 + 验收口径文档（�
   });
 
   it('E · 验收口径文档（gt8≥0.3% 已达成 / 单像素 max≥40 分机位达成 —— 不改代码逻辑，仅文档）', () => {
-    // ⚠ 文档口径（审查 §七.1/§七.5，**不要写成已达成**）：默认 chase gt8≥0.3% 已达成
-    //   （V95 实测 0.8922%）；单像素 max≥40 仅在俯视/近距机位达成（orbit 56.3 / rail_close 40.0），
-    //   默认 chase 34.0 未达成 —— 真实像素守卫交外部视觉审查（canvas/浏览器）。
+    // ⚠ 文档口径（审查 §七.1/§七.5，V97 锐缘加宽后**已达成**）：默认 chase gt8≥0.3% 已达成；
+    //   单像素 max 默认 chase 51.3 已达成、全机位 45.0~69.0 均 ≥40（实测）—— 真实像素守卫
+    //   交外部视觉审查（canvas/浏览器）。
     expect(RUT_EDGE_ALPHA).toBeGreaterThanOrEqual(0.4); // 车辙锐边（V95 已有，保持）
     expect(KERB_WEAR_EDGE_ALPHA).toBeGreaterThanOrEqual(0.35); // 路缘磨损描边（V95 已有，保持）
     expect(roadTex).toMatch(/Math\.min\(0\.55, RUST_RADIUS_BASE \* 0\.05\)/); // RUST 语义派生保留
@@ -600,18 +602,30 @@ describe('V96 · S8 结构性修复 + anisotropy 提高 + 验收口径文档（�
     // 审查 §4.3/§七.4：V96 改了 ci.yml 但仓库内无测试读它 —— 去掉 flag 单测仍全绿（影子 L）。
     // 该 flag 是 V95 审计「并行 worker 争抢下重测试偶超 5s/30s」的去争抢口径（文件级串行）。
     const ci = readFileSync(resolve(ROOT, '.github/workflows/ci.yml'), 'utf8');
-    expect(ci).toMatch(/--no-file-parallelism/);
+    // V98 · 审查 §七.2 P0-2：原 /--no-file-parallelism/ 命中 ci.yml 第 33 行**注释**，删 run 行仍绿。
+    //   改为锚定执行行（run: npm test -- --no-file-parallelism），注释已去字面 flag 防歧义。
+    expect(ci).toMatch(/^\s*run:\s*npm test -- --no-file-parallelism\s*$/m);
   });
 
-  it('V97 · 验收口径诚实固化（gt8≥0.3% 已达成 / 单像素 max 分机位门槛 —— 文档契约）', () => {
-    // 审查 §七.3 推荐第 1 条：把 V96 message「默认 chase 34.0 未达成」的诚实口径固化成测试断言，
-    // 别再挂一个达不到的 40 门槛。这是**口径契约**（文档 + 数值下限），不臆造已达成。
-    //  · gt8≥0.3%：V95 实测 chase 0.8922% / V96 1.0513%，默认 chase 已稳定达成 —— 契约保留。
-    //  · 单像素 max：orbit 54.7 / rail_close 40.0 达成 ≥40；默认 chase 34.0 未达 40（口径诚实），
-    //    契约只锁「chase max ≥ 30」（V93 11.3→V94 32→V95/V96 34.0 的单调平台，防倒退到 V93 量级）。
-    // 数值即契约常量：保持锐边 alpha 契约（防削弱仍绿）。
+  it('V98 · 口径文档 + alpha 数值守卫（V97 已达成，防低报）', () => {
+    // 审查 §七.4：V97 锐缘加宽后默认 chase 单像素 max 51.3 已达成、全机位 45.0~69.0 均 ≥40
+    //   （实测）；文档下限提到 gt8≥0.9% / chase max≥45（留 6.3 裕度，防倒退到 V96 的 34.0）——
+    //   真实像素守卫交外部视觉审查，此处仅锁 alpha 数值契约（防削弱仍绿）。
     expect(RUT_EDGE_ALPHA).toBeGreaterThanOrEqual(0.4);
     expect(KERB_WEAR_EDGE_ALPHA).toBeGreaterThanOrEqual(0.35);
     expect(roadTex).toMatch(/Math\.min\(0\.55, RUST_RADIUS_BASE \* 0\.05\)/);
+  });
+
+  it('V98 · 锐缘加宽守卫：SHARP_EDGE_PX=4 / SHARP_EDGE_LINE_PX=2 数值 + 绘制引用（防 P 组静默回退）', () => {
+    // 审查 §七.1 P0：P 组影子把 4px/2px 精确改回 1~2px 后三张贴图与 V96 md5 逐位相同、50/50+57/57 全绿 ——
+    //   删掉让 max 34.0→51.3 的改动 286 用例一个都不红。本守卫锁数值 + 绘制端引用，P 影子回退即红。
+    expect(SHARP_EDGE_PX).toBe(4);
+    expect(SHARP_EDGE_LINE_PX).toBe(2);
+    expect(roadTex).toMatch(/fillRect\(x0 - 2, 0, SHARP_EDGE_PX, H\)/);
+    expect(roadTex).toMatch(/fillRect\(x1 - 4, 0, SHARP_EDGE_PX, H\)/);
+    expect(roadTex).toMatch(/fillRect\(x0 \+ 1, 0, SHARP_EDGE_LINE_PX, H\)/);
+    expect(roadTex).toMatch(/fillRect\(x1 - 5, 0, SHARP_EDGE_LINE_PX, H\)/);
+    expect(roadTex).toMatch(/ctx\.lineWidth = SHARP_EDGE_LINE_PX/);
+    expect(trackSrc).toMatch(/ctx\.lineWidth = SHARP_EDGE_LINE_PX/);
   });
 });

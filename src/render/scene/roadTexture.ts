@@ -154,6 +154,11 @@ export const RUT_EDGE_ALPHA = 0.5;
  *  单像素 max≥40 达标（审查 §七.5 报告「提高 anisotropy 助 max≥40 达标、在真机 GPU 评估」）。
  *  语义不变：调用方传 ≥4 时维持原值；<4 时抬到 4（防低端硬件 getMaxAnisotropy()<4 掉锐度）。 */
 export const ROAD_TEX_ANISOTROPY = 4;
+/** V98 · 锐缘加宽杠杆（数值即契约，审查 §七.1 P0）：V97 实测「车辙亮缘 2px→4px / 暗线·锈斑·
+ *  磨损斑描边 1px→2px」让默认 chase 单像素 max 34.0→51.3 首次 ≥40 达标；本波提为具名常量 +
+ *  绘制引用 + 数值断言，防 P 组影子「改回 1~2px 仍 286 用例全绿」的静默回退。 */
+export const SHARP_EDGE_PX = 4;       // 车辙带锐利亮缘宽度 px
+export const SHARP_EDGE_LINE_PX = 2;  // 车辙暗线 / 锈斑·磨损斑描边宽度 px
 
 export function shoulderTexture(anisotropy: number): THREE.CanvasTexture {
   const W = 512;
@@ -290,11 +295,11 @@ export function shoulderTexture(anisotropy: number): THREE.CanvasTexture {
     //   保持，颜色/alpha/随机序列不动。+0 tri/+0 DC。⚠ 同时是法线高度源，连带影响 normalMap
     //   （交外审复核观感）。
     ctx.fillStyle = `rgba(214,200,176,${RUT_EDGE_ALPHA.toFixed(3)})`;
-    ctx.fillRect(x0 - 2, 0, 4, H);
-    ctx.fillRect(x1 - 4, 0, 4, H);
+    ctx.fillRect(x0 - 2, 0, SHARP_EDGE_PX, H);
+    ctx.fillRect(x1 - 4, 0, SHARP_EDGE_PX, H);
     ctx.fillStyle = `rgba(40,34,26,${(RUT_EDGE_ALPHA * 1.15).toFixed(3)})`;
-    ctx.fillRect(x0 + 1, 0, 2, H);
-    ctx.fillRect(x1 - 5, 0, 2, H);
+    ctx.fillRect(x0 + 1, 0, SHARP_EDGE_LINE_PX, H);
+    ctx.fillRect(x1 - 5, 0, SHARP_EDGE_LINE_PX, H);
   }
 
   const tex = canvasTexture(canvas);
@@ -425,7 +430,7 @@ export function armcoTexture(anisotropy: number): THREE.CanvasTexture {
     // V95 · 锈斑锐利描边（径向渐变外叠 1px 深色描边，读作锈蚀凸缘锐边，局部单点差>40 目标）
     // V96 · 描边 alpha 直接引用契约常量 RUST_EDGE_ALPHA（数值即契约，防 *0 抵消仍绿）
     ctx.strokeStyle = `rgba(96,74,52,${RUST_EDGE_ALPHA.toFixed(3)})`;
-    ctx.lineWidth = 2; // V97 · 锈斑锐边描边 1px→2px（审查 §七.3 加宽杠杆，交外审复核观感）
+    ctx.lineWidth = SHARP_EDGE_LINE_PX; // V98 · 锈斑锐边描边 1px→2px（审查 §七.3 杠杆，常量引用防静默回退）
     ctx.beginPath();
     ctx.ellipse(cx, cy, r, r, 0, 0, Math.PI * 2);
     ctx.stroke();

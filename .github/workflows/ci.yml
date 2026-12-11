@@ -30,7 +30,7 @@ jobs:
         run: npm ci
 
       - name: Unit tests
-        # 串行 worker（--no-file-parallelism）：本机并行 worker 争抢下重测试偶超 5s/30s（V95 审计）；
+        # 串行 worker（文件级串行，防并行争抢）：本机并行 worker 争抢下重测试偶超 5s/30s（V95 审计）；
         # 串行去争抢、单测确定性更高，与本地权威口径一致。
         run: npm test -- --no-file-parallelism
 
