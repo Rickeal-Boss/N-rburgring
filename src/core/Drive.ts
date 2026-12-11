@@ -56,30 +56,49 @@ export function roadVibFor(s: number, latAbs: number, speedKmh: number): { roll:
 }
 
 /**
- * V100 · 前后轴路面弦俯仰（P0 车穿模道路修复 · 鼻尾 crest 下沉）· 正确投影口径。
+ * V101 · 前后轴路面弦俯仰（P0 车穿模道路修复 · 鼻尾 crest 下沉）· 车长臂 + 轮迹平均端点。
  *
  * 背景（V89 遗留项 2c）：车是刚性体，原俯仰目标 = `atan(f.grade)`（**仅取中心线坡度**，
  * Drive step9 pitchTarget）。凹段（dip）路面弯上来、凸段（crest）路面弯下去，鼻尾
  * （车长 5.495m/2=2.7475m）相对中心线弦向错位 ⇒ 鼻尾穿地/悬浮伪影。
- * 本函数沿**车 heading** 前/后 wheelbaseM/2 处取左右轮迹平均表面高度（同 step7
- * HALF_TRACK_M 口径），弦角 = atan2(hF − hR, wheelbaseM) —— 让车身沿前后轴路面弦对齐。
- * 在「正确投影鼻尾端点（±CAR_HALF_LENGTH 沿 heading 投影）」口径下（全 hOff∈{0..0.6} ×
- * 双模式 × lat∈{-9.5,0,9.5} 实测）：鼻尾穿地上界 = **0.099m**（@Karussell 压缘带 hOff=0.45），
- * hOff=0 凹段 = **0.031m**，均属刚性体固有弦垂度（与 V93-1 中心穿透同类），比中心线坡度
- * 基线 **0.753m** 好 **7.6 倍**；step9 调用点由 V100 测试源级守卫锁定。
+ * 本函数沿**车 heading** 前/后 **CAR_HALF_LENGTH**（真实鼻尾 2.7475m，非 wb/2=1.715m
+ * 轴距臂）处取左右轮迹平均表面高度（同 step7 HALF_TRACK_M 口径），
+ * 弦角 = atan2(hF − hR, CAR_HALF_LENGTH*2)（车长真源 5.495m）—— 让车身沿**前后鼻尾端点**
+ * 路面弦对齐。
+ *
+ * ⚠ V101 · 三层裁决口径（.qa/v101_b1_probe.ts 全 s×5hOff×3lat×双模式+3密窗复算，
+ *   主理人 B1/B2 复算裁决）：
+ *     下界（解析最优弦角 · 轮迹平均端点） maxPen = **0.0288m**；
+ *     生产旧（wb/2 轴距臂 · 单点端点，V100 现状） maxPen = **0.0991m** @s=20715（prod/下界 3.436）；
+ *     B1 口径（wb/2 臂 · 轮迹平均端点） maxPen = **0.0488m**（prod/下界 1.691 > 1.15 不达标，
+ *       证明 V100 报告「0.034m 可修」真相是**生产臂长选错**，非口径伪差）；
+ *     本函数（CAR_HALF_LENGTH 车长臂 · 轮迹平均端点） maxPen = **0.0299m**（carLen/下界 **1.038**
+ *       ≤ 1.15 达标；比生产旧 **3.3×** 好；maxFloat 0.106m < 0.11 双边契约达标）。
+ *   故生产**动刀有依据**（非猜测）：臂长从 wb/2 改 CAR_HALF_LENGTH，端点从单点改轮迹平均。
+ *   ⚠ 弦角差平滑（主理人 P0 裁决复核确认）：车长臂 vs 生产旧 wb/2 臂的弦角差，正常档
+ *     （hOff≤0.3）max **0.81°** / mean 0.44°，极端甩尾（hOff=0.6）max **1.66°**，随 s/hOff
+ *     平滑无跳变（surfaceHeight 连续 ⇒ 弦角连续）⇒ **无需额外平滑处理**（视觉俯仰无阶跃）。
+ *   ⚠ 口径限定：上面数值全部是「端点水平位移一阶近似（s ± arm·cos、lat ± arm·sin，非 closestS
+ *   精确投影）+ 端点高（单点或左右轮迹平均）」，曲率残差 <0.15 口径（与 railCurveMargin 同量级）；
+ *   不同臂长/端点口径的 maxPen **不可混比**（如旧回归日志「0.0488m@hOff=0.15」是 wb/2 臂·
+ *   单点口径，本函数新口径下 hOff=0.15 实测 ~0.029m）。
  *
  * ⚠ 只作视觉俯仰目标（step9 pitchTarget），**零改** st.y/vy/airborne（step7 垂直动力学）、
  *   摩擦圆/灵魂12/1.1g/路缘破坏/飞坡状态机/rollTarget —— 纯姿态，路径物理全不动。
- * ⚠ s 用沿切线直线近似（s ± wb/2·cos(headingOffset)，非 closestS 精确投影）—— 弦切近似，
- *   曲率残差 <0.15 口径（与 railCurveMargin 同量级）。heading 与路切线夹角 headingOffset
- *   钳 ±0.6（同 rail OBB 口径）。
+ * ⚠ 签名 wheelbaseM 参数**保留**（调用点 step9 不动），函数体用 CAR_HALF_LENGTH 臂长；
+ *   heading 与路切线夹角 headingOffset 钳 ±0.6（同 rail OBB 口径）。
  * 纯函数（无 three / 无 DOM），Node 可复算（测试探针同口径）。
  */
 export function chordPitchFor(s: number, lateral: number, headingOffset: number, wheelbaseM: number): number {
-  const half = wheelbaseM / 2;
+  // V101 · 车长臂（真实鼻尾 CAR_HALF_LENGTH=2.7475m；原 wb/2=1.715m 轴距臂是生产臂长选错，
+  //   弦角离物理最优差 51%（prod/下界 1.691），车长臂后 carLen/下界 1.038 达标）。
+  //   ⚠ wheelbaseM 形参保留（调用点 step9 不改），函数体一律用 CAR_HALF_LENGTH；
+  //     `void wheelbaseM` 显式标记「保留形参、函数体不用」（tsc noUnusedParameters 不报）。
+  void wheelbaseM;
+  const half = CAR_HALF_LENGTH;
   const c = Math.cos(headingOffset);
   const q = Math.sin(headingOffset);
-  // 前/后轴沿车 heading 投影到路坐标（s 沿切线、lat 沿右向）
+  // 前/后端沿车 heading 投影到路坐标（s 沿切线、lat 沿右向）
   const sF = s + half * c;
   const sR = s - half * c;
   const latF = lateral + half * q;
@@ -87,7 +106,8 @@ export function chordPitchFor(s: number, lateral: number, headingOffset: number,
   // 左右轮迹平均（同 step7 的 HALF_TRACK_M 口径 ⇒ 与车身贴地 surfaceY 同源）
   const hF = 0.5 * (surfaceHeight(sF, latF - HALF_TRACK_M) + surfaceHeight(sF, latF + HALF_TRACK_M));
   const hR = 0.5 * (surfaceHeight(sR, latR - HALF_TRACK_M) + surfaceHeight(sR, latR + HALF_TRACK_M));
-  return Math.atan2(hF - hR, wheelbaseM);
+  // 弦角分母 = 车长真源（前后鼻尾端水平距 5.495m）
+  return Math.atan2(hF - hR, CAR_HALF_LENGTH * 2);
 }
 
 /* ══ 标定表（集中一处，便于复算） ══════════════════════════════════════════ */
@@ -1389,10 +1409,12 @@ export class Drive {
       suspensionTarget(latAccel, D.rollMaxRad, D.rollRefMs2, 0.7, 7.0) * D.rollGain + surfTilt;
     const pitchTarget =
       suspensionTarget(st.accel, D.pitchMaxRad, D.pitchRefMs2, 0.7, 11.0) +
-      // V100 · 前后轴路面弦俯仰（鼻尾 crest 下沉修复）：替代原「中心线坡度 atan(f.grade)」。
+      // V101 · 前后轴路面弦俯仰（鼻尾 crest 下沉修复）：替代原「中心线坡度 atan(f.grade)」。
       // 凹段路面弯上来、凸段弯下去时，鼻尾相对中心线弦向错位 ⇒ 穿地/悬浮伪影；弦俯仰让
-      // 车身沿前后轴路面弦对齐，鼻尾贴路（残差 = 刚性体固有弦垂度；正确投影口径实测
-      // 上界 0.099m，见 chordPitchFor 注释）。
+      // 车身沿**前后鼻尾端点**路面弦对齐，鼻尾贴路（车长臂 + 轮迹平均端点口径实测上界
+      // **0.0299m** @s=20725，carLen/下界 1.038 达标；maxFloat 0.106m < 0.11 双边契约达标）。
+      // ⚠ 旧 V100 口径（wb/2 轴距臂 · 单点端点）上界 0.099m @s=20715 系**生产臂长选错**
+      //   （离物理最优差 51%），本函数已改 CAR_HALF_LENGTH 车长臂 —— 见 chordPitchFor 注释。
       // ⚠ 只改视觉俯仰目标（step9），**零改** st.y/vy/airborne（step7 垂直动力学）、摩擦圆/
       //   灵魂12/1.1g/路缘破坏/飞坡状态机/rollTarget —— 纯姿态，路径物理全不动。
       chordPitchFor(st.s, st.lateral, headingOffset, D.wheelbaseM) +

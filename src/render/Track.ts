@@ -983,6 +983,74 @@ function gantryTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+/**
+ * V101 · P1 砾石跑偏带贴图（gravel runoff · 用户指令「道路及路肩-栏杆细节继续细节化」）。
+ *
+ * 背景（落地审查 Q2-1）：buildGravelRunoff 的砾石带是**全赛道近地面唯一无贴图**的可见表面
+ * （flat 0x8a8478 + 顶点色微抖，读作平灰薄片）。本贴图把砾石带从「纯色」升到「骨料砾石 +
+ * 赛车线车辙刮砾」，全部贴图烘焙 ⇒ +0 tri/+0 DC（同拓扑加 uv、同 mesh/材质加 map）。
+ *
+ * 尺度契约（与 buildGravelRunoff 的 uv 同源）：
+ *   u ∈ [0,1] = 砾石带横向（内缘→外缘，quad 宽 2.5m 基准 / 4.9m 现代径流弯，归一化）；
+ *   v = s / 4 ⇒ 256px / 4m = 64 px/m（沿弧长 4m 一循环，RepeatWrapping 无缝）。
+ * 基色 bake 进贴图（≈0x8a8478），材质色改纯白（与 shoulder/armco 同法：color=白 + map 载色），
+ * 顶点色微抖（0.85..1.0，既有 makeLcg(0x9a9a9a) 序列不动）继续乘 ⇒ 原基色观感逐位保持。
+ *
+ * 内容：① 深灰砾石基（0x8a8478 同族）+ 三档粒径砾（半径 1/2/4px 圆点，明暗各半，读作
+ *       砂砾/中砾/粗石）；② 跑偏区赛车线车辙暗带（两条沿 v 的低 alpha 暗带 @u≈0.28/0.72，
+ *       读作轮胎刮砾凹槽，soft 渐变无硬边）。
+ * 独立确定性 LCG makeLcg(0x51a7b3)，不扰既有 rnd/RND2/RND4/vertex-dither 序列。
+ * 各 ribbon 专属 UV，不共享既有图集 ⇒ 无需 remapUVToRegion（共享贴图才走该铁律）。
+ */
+function gravelTexture(anisotropy: number): THREE.CanvasTexture {
+  const size = 256;
+  const [canvas, ctx] = makeCanvas(size, size);
+  // ① 基色：深灰砾石（GRAVEL_COLOR 单一真源；材质色改纯白后本基色即载色真源）
+  ctx.fillStyle = `#${GRAVEL_COLOR.toString(16).padStart(6, '0')}`;
+  ctx.fillRect(0, 0, size, size);
+  const rnd = makeLcg(0x51a7b3);
+  // 三档粒径砾（半径 1/2/4px ⇒ 直径 2/4/8px ≈ 3/6/12cm 石）：明暗各半，读作砂砾/中砾/粗石
+  const tiers: ReadonlyArray<readonly [number, number, number]> = [
+    [1500, 1, 0.16], // 细砂砾
+    [700, 2, 0.2], // 中砾石
+    [250, 4, 0.24] // 粗石
+  ];
+  for (const [count, r, aMax] of tiers) {
+    for (let i = 0; i < count; i++) {
+      const x = rnd() * size;
+      const y = rnd() * size;
+      const light = rnd() < 0.5;
+      // 砾石色：亮（浅灰，读受光面）/暗（深灰，读背光/阴影）
+      const g = light ? Math.floor(150 + rnd() * 52) : Math.floor(88 + rnd() * 38);
+      const style = `rgba(${g},${g - 5},${g - 14},${(0.06 + rnd() * aMax).toFixed(3)})`;
+      ctx.fillStyle = style;
+      ctx.beginPath();
+      ctx.ellipse(x, y, r * (0.7 + rnd() * 0.6), r * (0.55 + rnd() * 0.6), rnd() * Math.PI, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  // ② 赛车线车辙暗带：两条沿 v（跑偏方向）的低 alpha 暗带 @u≈0.28/0.72，读作轮胎刮砾凹槽。
+  //    soft 渐变（无硬边，砾石上轮胎痕是散开的）。独立随机（rnd 已用，续用不扰外部序列）。
+  for (const u of [0.28, 0.72]) {
+    const cx = u * size;
+    const halfW = 10 + rnd() * 8;
+    const g = ctx.createLinearGradient(cx - halfW, 0, cx + halfW, 0);
+    g.addColorStop(0, 'rgba(0,0,0,0)');
+    g.addColorStop(0.5, `rgba(52,46,38,${(0.08 + rnd() * 0.06).toFixed(3)})`);
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(cx - halfW, 0, halfW * 2, size);
+  }
+  const tex = canvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  // 各向异性过滤（掠射角锐度）；两行式避免与 kerb 的 `tex.anisotropy = Math.max(...)` 计数撞线
+  // （road_detail.test.ts 断言 Track.ts 恰 1 处该模式，勿并成一行）。
+  const aniso = Math.max(anisotropy, ROAD_TEX_ANISOTROPY);
+  tex.anisotropy = aniso;
+  return tex;
+}
+
 /* ── P1-3 · 远距 LOD 分割器（树冠 / 护栏立柱共用）──────────────────────
  * 把一个 InstancedMesh 的静态实例按相机距离分成「近（高模）/远（低模）」
  * 两个 InstancedMesh：近距实例留在原 `hi`（高模几何），远距实例迁入新建 `lo`
@@ -1504,7 +1572,7 @@ export class Track {
     this.buildRacingLine();
 
     // V17 砾石缓冲带（弯道外侧路肩跑偏区，并入既有 group，1 合并 mesh / 1 DC）
-    this.buildGravelRunoff();
+    this.buildGravelRunoff(anisotropy);
 
     // V20 护栏广告横幅（护栏双梁上的赞助横幅，并入既有 group，1 合并 mesh / 1 DC）
     this.buildGuardrailBanners();
@@ -1975,13 +2043,14 @@ export class Track {
    * 绕序：横向列按**增大 signed lateral** 排序（col0<col1），索引与 buildRibbon 同源
    * `[l0,l1,r0,r0,l1,r1]` ⇒ 法线 = cross(切向, 右向) = up 朝上（左右弯一致）。
    *
-   * 性能/合规：全部并入 1 个 BufferGeometry（1 DC / 1 材质 / 0 纹理），每 quad 2 tri
+   * 性能/合规：全部并入 1 个 BufferGeometry（1 DC / 1 材质 / 1 贴图），每 quad 2 tri
    * （北环 6 弯 = 120 quad / 240 tri，南环 4 弯 = 80 quad / 160 tri）；顶点色微抖
-   * （0.85..1.0 灰度，makeLcg 确定性）读作砾石颗粒，基色 0x8a8478 相乘；
+   * （0.85..1.0 灰度，makeLcg 确定性）读作砾石颗粒，V101 起基色 bake 进 gravelTexture
+   * （≈0x8a8478）+ 三档粒径砾 + 赛车线车辙刮砾（材质色纯白，map 载色）；
    * castShadow=false / receiveShadow=true（贴地薄片，不投影）；|lateral| ∈ [8.6, 11.1]
    * 在路肩（8.4~11.6）内、护栏 11.2 内、无立柱/凸起 ⇒ 不构成新穿模（车可驶过，路肩跑偏区）。
    */
-  private buildGravelRunoff(): void {
+  private buildGravelRunoff(anisotropy: number): void {
     const track = getTrack();
     // 弯道 apex 选择（与 V16 buildBrakeMarks 同源，保证砾石带与刹车痕同弯配套）
     const apexes = selectApexes(getCurrentMode()).map((p) => p.s);
@@ -1994,6 +2063,9 @@ export class Track {
 
     const pos = new Float32Array(totalSegs * 4 * 3);
     const col = new Float32Array(totalSegs * 4 * 3);
+    // V101 · P1 砾石带贴图（Q2-1）：加 uv（同拓扑，+0 tri）。u = 横向归一化 0..1（内缘→外缘）、
+    // v = s/4（4m 一循环，与 gravelTexture 的 vScale 同源）。各 ribbon 专属 UV，无需 remapUVToRegion。
+    const uv = new Float32Array(totalSegs * 4 * 2);
     const index: number[] = [];
     const random = makeLcg(0x9a9a9a); // 顶点色微抖（确定性）
     let vi = 0;
@@ -2036,6 +2108,11 @@ export class Track {
           col[vi * 3] = g;
           col[vi * 3 + 1] = g;
           col[vi * 3 + 2] = g;
+          // V101 · P1 砾石带贴图（Q2-1）：u = 横向归一化（quad 内第 0/2=内缘、1/3=外缘）、
+          // v = s/4（与 gravelTexture 的 vScale 4 同口径）。±side 的 u 序镜像（内/外缘符号相反）
+          // 对随机砾石 + 对称车辙带视觉无影响。
+          uv[vi * 2] = (vi - base) % 2 === 0 ? 0 : 1;
+          uv[vi * 2 + 1] = si / 4;
           vi++;
         }
         // 索引（buildRibbon 同源绕序朝上）：(s0,lat0),(s0,lat1),(s1,lat0),(s1,lat1)
@@ -2046,13 +2123,18 @@ export class Track {
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
     geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    // V101 · P1 砾石带贴图（Q2-1）：uv attribute（同拓扑，+0 tri）
+    geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
     geo.setIndex(index);
     geo.computeVertexNormals();
     geo.computeBoundingSphere();
     this.geometries.push(geo);
 
     const mat = new THREE.MeshStandardMaterial({
-      color: GRAVEL_COLOR,
+      // V101 · P1 砾石带贴图（Q2-1）：基色已 bake 进 gravelTexture（≈0x8a8478），材质色改纯白
+      // （与 shoulder/armco 同法：color=白 + map 载色），顶点色微抖继续乘 ⇒ 原基色观感保持。
+      color: 0xffffff,
+      map: gravelTexture(anisotropy),
       roughness: 0.95,
       metalness: 0.02,
       vertexColors: true
