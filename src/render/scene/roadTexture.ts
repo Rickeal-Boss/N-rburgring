@@ -285,12 +285,16 @@ export function shoulderTexture(anisotropy: number): THREE.CanvasTexture {
     // V95 · 局部高对比：车辙带两缘锐利亮缘（压缩土亮脊）+ 内侧 1px 暗线（凹槽暗缘）。
     // 固定 alpha（RUT_EDGE_ALPHA 契约 / *1.15 派生）+ 固定位置（x0/x1 已知），零随机
     // ⇒ 完全不扰既有 rutRng 序列；v 全高 ⇒ v 无缝保持。读作硬边缘，局部单点差>40 目标。
+    // V97 · 局部高对比加宽（审查 §七.3 认可杠杆：1~2px 锐缘被 mip 抹平 → 加宽到 4px 使掠射角下
+    //   仍读得出亮脊/暗缘；512px 贴图 = 0.8% 宽）。亮缘 2px→4px、暗线 1px→2px，v 全高 ⇒ v 无缝
+    //   保持，颜色/alpha/随机序列不动。+0 tri/+0 DC。⚠ 同时是法线高度源，连带影响 normalMap
+    //   （交外审复核观感）。
     ctx.fillStyle = `rgba(214,200,176,${RUT_EDGE_ALPHA.toFixed(3)})`;
-    ctx.fillRect(x0 - 1, 0, 2, H);
-    ctx.fillRect(x1 - 2, 0, 2, H);
+    ctx.fillRect(x0 - 2, 0, 4, H);
+    ctx.fillRect(x1 - 4, 0, 4, H);
     ctx.fillStyle = `rgba(40,34,26,${(RUT_EDGE_ALPHA * 1.15).toFixed(3)})`;
-    ctx.fillRect(x0 + 1, 0, 1, H);
-    ctx.fillRect(x1 - 3, 0, 1, H);
+    ctx.fillRect(x0 + 1, 0, 2, H);
+    ctx.fillRect(x1 - 5, 0, 2, H);
   }
 
   const tex = canvasTexture(canvas);
@@ -421,7 +425,7 @@ export function armcoTexture(anisotropy: number): THREE.CanvasTexture {
     // V95 · 锈斑锐利描边（径向渐变外叠 1px 深色描边，读作锈蚀凸缘锐边，局部单点差>40 目标）
     // V96 · 描边 alpha 直接引用契约常量 RUST_EDGE_ALPHA（数值即契约，防 *0 抵消仍绿）
     ctx.strokeStyle = `rgba(96,74,52,${RUST_EDGE_ALPHA.toFixed(3)})`;
-    ctx.lineWidth = 1;
+    ctx.lineWidth = 2; // V97 · 锈斑锐边描边 1px→2px（审查 §七.3 加宽杠杆，交外审复核观感）
     ctx.beginPath();
     ctx.ellipse(cx, cy, r, r, 0, 0, Math.PI * 2);
     ctx.stroke();

@@ -1585,7 +1585,9 @@ describe('V89 · 护栏弯道弦切曲率余量（防车穿梁，审计实测 Ka
     const L = getTrackFor('nordschleife').length;
     let maxStep = 0;
     let prev = railCurveMargin(0);
-    // V96 · 含闭环接缝 s=0（原漏 s=0；实测 s=0 railCurveMargin=0.101696 反而更大，须入采样）
+    // V97 · 订正（审查 §4.2/§七.5）：本循环只算相邻 1m 连续性（maxStep），不采集 maxMargin；
+    //   V96 改 for(s=0) 只是多一次零差迭代（prev 已是 s=0 值），maxStep 逐位不变 = 落点错。
+    //   闭环接缝 s=0 的真实采样由下方新增断言单独覆盖。
     for (let s = 0; s <= L; s += 1) {
       const cur = railCurveMargin(s);
       maxStep = Math.max(maxStep, Math.abs(cur - prev));
@@ -1593,6 +1595,12 @@ describe('V89 · 护栏弯道弦切曲率余量（防车穿梁，审计实测 Ka
     }
     // 连续：R 大时 margin→0、cos² 平滑，无跳变（防 V88.2 空气墙无跳变契约破坏）
     expect(maxStep).toBeLessThanOrEqual(0.03);
+    // V97 · 闭环接缝真采样：s=0（=s=L 闭环同一物理点）railCurveMargin 实测 0.002190（北环起点，
+    //   平缓段）。⚠ 与 V96 注释「实测 0.101696」不符 —— 该值实为 Karussell 全局最大 0.101437
+    //   @20675（V96 把 Karussell 峰值误记到接缝，方向对落点错）。真实接缝特征：s=0 与 s=L 同值
+    //   ⇒ 闭环连续无跳变（原 V96 只改连续性循环，本断言把接缝真采样独立纳入）。
+    expect(railCurveMargin(0)).toBeCloseTo(railCurveMargin(L), 6);
+    expect(Number.isFinite(railCurveMargin(0))).toBe(true);
     // 弯道内移：Karussell R≈30.8（审计实测 86.6mm，旧公式解析 88.5mm；V90 内半径口径解析 ~102mm）
     const karr = railCurveMargin(20675);
     expect(karr).toBeGreaterThan(0.07);
@@ -2148,11 +2156,15 @@ describe('L · GT3 压路肩/压缘 完整车速×深度包络（V93 · 用户�
     //   仅作次要文档保留。**S4 守卫由以下两项承担**：
     //   ① 绝对锚：gripEndRoad > DRIVE_MODEL.shoulderRearGrip(0.96) —— 真实 0.9729 绿；
     //      常数 grip 0.9 ⇒ 0.9323 红（阈值取 shoulderRearGrip 真源，勿硬编码 0.96 之外魔法数）。
-    //   ② 收敛极差：gripConvergeProbe（2.5s 收敛）扫 lat∈{8.4..10.1} 末帧 rearGrip 极差 > 0.02
-    //      —— 真实 1.0−0.93=0.07 绿；常数 grip 0.9 恒平 ⇒ 0 红（方向与抓常数回归一致）。
+    //   ② 收敛极差：gripConvergeProbe（2.5s 收敛）扫 lat∈{9.0..10.1} 末帧 rearGrip 极差 > 0.02
+    //      —— 真实 0.9602−0.9303=0.0299 绿；常数 grip（0.9/0.9729）⇒ 0 红（方向与抓常数回归一致）。
     expect(gripEndRoad).toBeGreaterThan(DRIVE_MODEL.shoulderRearGrip);
-    // 收敛探针扫跨深度（2.5s，exp(−2.5/0.45)≈0.004 收敛 ⇒ 末帧 ≈ 稳态目标）
-    const depths = [8.4, 9.0, 9.5, 9.8, 10.1];
+    // 收敛探针扫跨深度（2.5s，exp(−2.5/0.45)≈0.004 收敛 ⇒ 末帧 ≈ 稳态目标）。
+    // V97 · 去掉 8.4（路面值：lateral>SHOULDER_START_LAT 为假 ⇒ gripTarget 恒 1，永不进深带；
+    //   否则 convMax−convMin 永远测「1.0 − 深带常数」，只要常数≠1 就 >0.02 恒绿，V96 审查 §5.1
+    //   F 组盲区：常数 grip 抬到 0.9729 全绿）。改后只扫真·路肩带，极差测「深带内部深度梯度」：
+    //   原版 0.9602−0.9303=0.0299 绿；常数 grip（0.9 或 0.9729）⇒ 深带无内部梯度 ⇒ 0 红。
+    const depths = [9.0, 9.5, 9.8, 10.1];
     const conv: number[] = [];
     const convRows: string[] = [];
     for (const lat of depths) {
@@ -2162,8 +2174,14 @@ describe('L · GT3 压路肩/压缘 完整车速×深度包络（V93 · 用户�
     }
     const convMin = Math.min(...conv);
     const convMax = Math.max(...conv);
-    // 跨深度稳态 rearGrip 极差 > 0.02（真实 1.0−0.93=0.07；常数 grip 0.9 恒平 ⇒ 0 红）
+    // 跨深度稳态 rearGrip 极差 > 0.02：原版 0.9602−0.9303=0.0299 绿；常数 grip（0.9/0.9729）
+    //   ⇒ 深带无内部梯度 ⇒ 0 红（方向与抓常数回归一致）。
     expect(convMax - convMin).toBeGreaterThan(0.02);
+    // V97 · 双锚（绝对上界+下界）：F 组把深带抓地抬高到 0.9729（GT3「护栏前脱附」层次消失）
+    //   ⇒ 极差 0 红（上一条）且绝对上界 0.94 也红；下界 0.95 抓低值（E 组 0.9 红）。
+    //   原版 10.1=0.9303 / 9.0=0.9602 均在区间内（审查 §七.1 三选一，推荐第一条+第二条）。
+    expect(conv[conv.length - 1]).toBeLessThan(0.94);
+    expect(conv[0]).toBeGreaterThan(0.95);
     expect(Number.isFinite(convMin) && Number.isFinite(convMax)).toBe(true);
     console.log(
       `[L-2] 压缘→路肩过渡（140km/h steer.5 brake.5 0.6s）:\n${rows.join('\n')}` +
@@ -2172,7 +2190,7 @@ describe('L · GT3 压路肩/压缘 完整车速×深度包络（V93 · 用户�
         ` | 瞬态 minGrip(8.4)=${minGripRoad.toFixed(4)} → 谷 ${minGripDeep.toFixed(4)}（仅记录，damp 瞬态掩盖）` +
         `\n[L-2] S4 守卫①绝对锚 gripEndRoad=${gripEndRoad.toFixed(4)} > DRIVE_MODEL.shoulderRearGrip=${DRIVE_MODEL.shoulderRearGrip}（真实 0.9729 绿 / 常数 0.9→0.9323 红）` +
         `\n[L-2] S4 守卫②收敛极差（gripConvergeProbe 2.5s 收敛矩阵）:\n${convRows.join('\n')}` +
-        `\n[L-2] S4 守卫②收敛极差 max−min=${(convMax - convMin).toFixed(4)} > 0.02（真实 0.07 绿 / 常数 grip 0.9 恒平 0 红）`
+        `\n[L-2] S4 守卫②收敛极差 max−min=${(convMax - convMin).toFixed(4)} > 0.02（真实 0.0299 绿 / 常数 grip 0.9/0.9729 恒平 0 红）`
     );
   });
 
@@ -2280,8 +2298,8 @@ describe('M · GT3 压路肩稳态抓地收敛与制动深度矩阵（V96 · 用
    *        trail-brake（brake 0.6 vs 0）后轴滑移增大表征 —— GT3 车手 trail-brake 入弯偏磨分析。
    * ⚠ 数值即契约，禁改物理常数；分析仅供主理人/外审裁决。
    */
-  it('M-1 · 稳态抓地收敛矩阵：lat{8.4,9,9.5,9.8,10.1} × kmh{100,140,180} —— 深带后轴真正脱附', () => {
-    const lats = [8.4, 9.0, 9.5, 9.8, 10.1];
+  it('M-1 · 稳态抓地收敛：深度平台（lat{9,9.5,9.8,10.1}）+ 速度无关性（100/140/180 逐位一致）', () => {
+    const lats = [9.0, 9.5, 9.8, 10.1]; // V97 · 去 8.4（路面值 gripTarget 恒 1，不进深带）
     const speeds = [100, 140, 180];
     const rows: string[] = [];
     for (const v of speeds) {
@@ -2295,19 +2313,28 @@ describe('M · GT3 压路肩稳态抓地收敛与制动深度矩阵（V96 · 用
       }
       rows.push(`  ${v}km/h: ${cell.join(' | ')}`);
     }
-    // 深度相关性：lat10.1 收敛 < lat8.4 收敛 − 0.02（真实 0.93 vs 1.0 分离 0.07；
-    // 「抓常数回归」grip 恒平 0.9 ⇒ 差值 0 红 —— 方向与抓常数回归一致的守卫）
+    // V97 · 审查 §4.4：100/140/180 三行逐位相同（gripConvergeProbe 中 steer=0/brake=0、每步
+    //   重投影回 offLat，稳态 grip 只由 lateral 决定，车速只影响纵向位移）⇒ 车速维度无效。
+    //   把「稳态后轴抓地与车速解耦」固化成契约：任一 lat 下三速收敛值彼此 toBeCloseTo(3)。
+    for (const lat of lats) {
+      const g140 = gripConvergeProbe(lat, 140, 2.5);
+      for (const v of [100, 180]) {
+        expect(gripConvergeProbe(lat, v, 2.5)).toBeCloseTo(g140, 3);
+      }
+    }
+    // 深度相关性：lat10.1 收敛 < lat9.0 收敛 − 0.02（原版 0.93 vs 0.96 分离 0.03；
+    // 抓常数回归恒平红 —— 与 S4 双锚同向的深度梯度守卫）
     for (const v of speeds) {
-      const g84 = gripConvergeProbe(8.4, v, 2.5);
+      const g90 = gripConvergeProbe(9.0, v, 2.5);
       const g101 = gripConvergeProbe(10.1, v, 2.5);
-      expect(g101).toBeLessThan(g84 - 0.02);
+      expect(g101).toBeLessThan(g90 - 0.02);
     }
     console.log(`[M-1] 稳态后轴抓地收敛矩阵（gripConvergeProbe 2.5s 收敛）:\n${rows.join('\n')}`);
     console.log(
-      `[M-1] 深度相关性：lat10.1 < lat8.4 − 0.02（真实 0.93 vs 1.0 分离 0.07；` +
-        `平台结构 1.0/0.96/0.948/0.93 证明深带后轴真正脱附，抓常数回归恒平红）`
+      `[M-1] 速度无关性：100/140/180 逐位一致（审查 §4.4 固化契约） + 深度相关性：lat10.1 < lat9.0 − 0.02` +
+        `（原版 0.93 vs 0.96 分离 0.03；平台结构 1.0/0.96/0.948/0.93 证明深带后轴真正脱附，抓常数回归恒平红）`
     );
-  }, 30000);
+  });
 
   it('M-2 · 制动×深度矩阵：brake{0,0.3,0.6,1.0} × lat{0,9.5,10.1} —— 摩擦圆纵向铁律 + trail-brake 偏磨分析', () => {
     /**
@@ -2320,6 +2347,9 @@ describe('M · GT3 压路肩稳态抓地收敛与制动深度矩阵（V96 · 用
      *       peakSlip —— 入弯轻刹（brake 0.6 vs 0）后轴滑移增大表征（实测 lat9.5 0.0053→0.0115、
      *       lat10.1 0.0047→0.0109，单调随刹增大）。
      * ⚠ 只分析不改物理；数值即契约。
+     * ⚠ V97 · 口径确认（审查 §七.6）：lat9.5/10.1 整列 decelG 是护栏冲击钳速（连 brake 单调性都
+     *   不成立），对制动调优零信息量 —— 只记录非铁律判据；干净数据是 0.3s 前护栏窗的 slip30
+     *   （车未触栏 lat9.5 触栏≈t0.48）。若要真「路肩制动减速度」需 steer=0（不触栏）单列，另测。
      */
     const brakes = [0, 0.3, 0.6, 1.0];
     const lats = [0, 9.5, 10.1];
@@ -2375,7 +2405,9 @@ describe('M · GT3 压路肩稳态抓地收敛与制动深度矩阵（V96 · 用
     for (const lat of [9.5, 10.1]) {
       const r0 = brakeProbe(lat, 0);
       const r06 = brakeProbe(lat, 0.6);
-      expect(r06.peakSlip30).toBeGreaterThanOrEqual(r0.peakSlip30);
+      // V97 · 收紧（审查 §七.6：原 >= 偏弱，实测 Δ=0.0062 稳定量级，留 2 倍裕度）：
+      //   trail-brake 偏磨表征必须真实增大，防退化为噪声仍绿。
+      expect(r06.peakSlip30).toBeGreaterThan(r0.peakSlip30 + 0.003);
       rows.push(
         `  [trail] lat${lat}: slip30(brake0)=${r0.peakSlip30.toFixed(4)} → slip30(brake0.6)=${r06.peakSlip30.toFixed(4)}` +
           `（Δ=${(r06.peakSlip30 - r0.peakSlip30).toFixed(4)}，入弯轻刹后轴滑移增大 = GT3 trail-brake 偏磨表征）`
@@ -2387,4 +2419,12 @@ describe('M · GT3 压路肩稳态抓地收敛与制动深度矩阵（V96 · 用
         `\n[M-2] trail-brake 偏磨表征（0.3s 前护栏窗，实测 lat9.5 slip30 0.0053→0.0115、lat10.1 0.0047→0.0109，单调随刹增大）`
     );
   }, 30000);
+});
+
+it('V97 · ROAD_COL_X 单一真源（防改回手工字面量仍绿）', () => {
+  // 审查 §4.3/§七.4：V96 只 import 无断言锁「测试列必须来自生产常量」—— 改回 [-7,-3.5,0,3.5,7]
+  //   字面量仍全绿（影子 J）。本断言锁死 ROAD_COL_X 必须等于 ROAD_COLUMNS.map(c=>c.x)，
+  //   且等于设计值（5 列对称，防列数/间距漂移）。
+  expect(ROAD_COL_X).toEqual(ROAD_COLUMNS.map((c) => c.x));
+  expect(ROAD_COL_X).toEqual([-7, -3.5, 0, 3.5, 7]);
 });

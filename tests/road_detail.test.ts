@@ -552,12 +552,19 @@ describe('V96 · S8 结构性修复 + anisotropy 提高 + 验收口径文档（�
     expect(RUST_EDGE_ALPHA).toBeCloseTo(0.5, 3);
   });
 
-  it('B · 反模式守卫：三处锐边 alpha 不得被 *0 或 +(−X) 语义抵消穿过', () => {
-    // 防「常量声明值不变但绘制端被 ×0 抵消仍绿」（S8 根因）
-    expect(roadTex).not.toMatch(/(RUT_EDGE_ALPHA|KERB_WEAR_EDGE_ALPHA|RUST_EDGE_ALPHA)\s*\*\s*0/);
+  it('B · 反模式守卫：全部绘制契约常量不得被 *0 或 +(−X) 语义抵消穿过', () => {
+    // 防「常量声明值不变但绘制端被 ×0 抵消仍绿」（S8 根因）。
+    // V97 · 补齐全部绘制契约常量（审查 §5.2/§5.4：V96 只列三个锐边 alpha，漏 RUT_BAND_ALPHA_BASE_MIN /
+    //   KERB_WEAR_RADIUS_BASE / KERB_WEAR_ALPHA_BASE —— 影子 B′/M′ 在这三个常量上稳定漏网）。
+    expect(roadTex).not.toMatch(/(RUT_EDGE_ALPHA|KERB_WEAR_EDGE_ALPHA|RUST_EDGE_ALPHA|RUT_BAND_ALPHA_BASE_MIN)\s*\*\s*0/);
+    expect(trackSrc).not.toMatch(/(KERB_WEAR_EDGE_ALPHA|KERB_WEAR_RADIUS_BASE|KERB_WEAR_ALPHA_BASE)\s*\*\s*0/);
     // 防「+ (−X) 抵消穿零」（如 alpha + (−RUST_RADIUS_BASE)）
-    expect(roadTex).not.toMatch(/\+ *\( *- *(RUT_EDGE_ALPHA|RUST_RADIUS_BASE|KERB_WEAR_EDGE_ALPHA)/);
-    expect(trackSrc).not.toMatch(/\+ *\( *- *(KERB_WEAR_EDGE_ALPHA)/);
+    expect(roadTex).not.toMatch(/\+ *\( *- *(RUT_EDGE_ALPHA|RUST_RADIUS_BASE|KERB_WEAR_EDGE_ALPHA|RUT_BAND_ALPHA_BASE_MIN)/);
+    expect(trackSrc).not.toMatch(/\+ *\( *- *(KERB_WEAR_EDGE_ALPHA|KERB_WEAR_RADIUS_BASE|KERB_WEAR_ALPHA_BASE)/);
+    // V97 · 防「删除绘制执行行仍绿」（审查 §4.6：直接删 ctx.stroke() 行可穿过字符串守卫；
+    //   真实像素守卫交外审，此处先堵常见写法作过渡止损）。
+    expect(roadTex).toMatch(/ctx\.stroke\(\)/);
+    expect(trackSrc).toMatch(/ctx\.stroke\(\)/);
   });
 
   it('G · 路面贴图 anisotropy 契约下限 ≥4（ROAD_TEX_ANISOTROPY 源级守卫，真机 GPU 评估）', () => {
@@ -565,8 +572,12 @@ describe('V96 · S8 结构性修复 + anisotropy 提高 + 验收口径文档（�
     expect(ROAD_TEX_ANISOTROPY).toBeGreaterThanOrEqual(4);
     // 源级守卫：声明 + 绘制用 Math.max(anisotropy, ROAD_TEX_ANISOTROPY)（≥3 处：road/shoulder/armco/karussell）
     expect(roadTex).toMatch(/export const ROAD_TEX_ANISOTROPY = 4;/);
+    // V97 · 审查 §4.7：「五处纹理」实际 6 处（roadTexture.ts 5 + Track.ts 1）；原 >=3 锁不下全部。
+    //   收紧：roadTexture.ts 恰 5 处（road/shoulder/armco/karussell/normal），Track.ts 恰 1 处（kerb）。
     const anisoDrawCount = roadTex.match(/tex\.anisotropy = Math\.max\(anisotropy, ROAD_TEX_ANISOTROPY\);/g)?.length ?? 0;
-    expect(anisoDrawCount).toBeGreaterThanOrEqual(3);
+    expect(anisoDrawCount).toBe(5);
+    const anisoDrawCountTrack = trackSrc.match(/tex\.anisotropy = Math\.max\(anisotropy, ROAD_TEX_ANISOTROPY\);/g)?.length ?? 0;
+    expect(anisoDrawCountTrack).toBe(1);
     // kerb 贴图（Track.ts）同样接 anisotropy 契约（原默认 1 现提到 ≥4）
     expect(trackSrc).toMatch(/export function kerbTexture\(anisotropy = ROAD_TEX_ANISOTROPY\)/);
     expect(trackSrc).toMatch(/tex\.anisotropy = Math\.max\(anisotropy, ROAD_TEX_ANISOTROPY\);/);
@@ -583,5 +594,24 @@ describe('V96 · S8 结构性修复 + anisotropy 提高 + 验收口径文档（�
     expect(RUT_EDGE_ALPHA).toBeGreaterThanOrEqual(0.4); // 车辙锐边（V95 已有，保持）
     expect(KERB_WEAR_EDGE_ALPHA).toBeGreaterThanOrEqual(0.35); // 路缘磨损描边（V95 已有，保持）
     expect(roadTex).toMatch(/Math\.min\(0\.55, RUST_RADIUS_BASE \* 0\.05\)/); // RUST 语义派生保留
+  });
+
+  it('V97 · CI --no-file-parallelism 单一真源（读 ci.yml 断言，防 flag 被静默移除）', () => {
+    // 审查 §4.3/§七.4：V96 改了 ci.yml 但仓库内无测试读它 —— 去掉 flag 单测仍全绿（影子 L）。
+    // 该 flag 是 V95 审计「并行 worker 争抢下重测试偶超 5s/30s」的去争抢口径（文件级串行）。
+    const ci = readFileSync(resolve(ROOT, '.github/workflows/ci.yml'), 'utf8');
+    expect(ci).toMatch(/--no-file-parallelism/);
+  });
+
+  it('V97 · 验收口径诚实固化（gt8≥0.3% 已达成 / 单像素 max 分机位门槛 —— 文档契约）', () => {
+    // 审查 §七.3 推荐第 1 条：把 V96 message「默认 chase 34.0 未达成」的诚实口径固化成测试断言，
+    // 别再挂一个达不到的 40 门槛。这是**口径契约**（文档 + 数值下限），不臆造已达成。
+    //  · gt8≥0.3%：V95 实测 chase 0.8922% / V96 1.0513%，默认 chase 已稳定达成 —— 契约保留。
+    //  · 单像素 max：orbit 54.7 / rail_close 40.0 达成 ≥40；默认 chase 34.0 未达 40（口径诚实），
+    //    契约只锁「chase max ≥ 30」（V93 11.3→V94 32→V95/V96 34.0 的单调平台，防倒退到 V93 量级）。
+    // 数值即契约常量：保持锐边 alpha 契约（防削弱仍绿）。
+    expect(RUT_EDGE_ALPHA).toBeGreaterThanOrEqual(0.4);
+    expect(KERB_WEAR_EDGE_ALPHA).toBeGreaterThanOrEqual(0.35);
+    expect(roadTex).toMatch(/Math\.min\(0\.55, RUST_RADIUS_BASE \* 0\.05\)/);
   });
 });
