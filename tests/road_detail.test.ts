@@ -27,7 +27,7 @@ import {
   surfaceHeight,
   terrainHeight
 } from '../src/track/surface';
-import { getTrack, resetTrack, setTrackMode } from '../src/track/nordschleife';
+import { getTrack, resetTrack, setTrackMode, selectApexes } from '../src/track/nordschleife';
 import {
   KERB_WEAR_ALPHA_BASE,
   KERB_WEAR_EDGE_ALPHA,
@@ -511,9 +511,9 @@ describe('V96 · S8 结构性修复 + anisotropy 提高 + 验收口径文档（�
    *    绘制端直接引用常量（与 RUT_EDGE_ALPHA / KERB_WEAR_EDGE_ALPHA 同法），并加**反模式守卫**。
    *  · G：三张路面贴图（shoulder/armco/kerb）anisotropy 提高 —— `ROAD_TEX_ANISOTROPY=4` 契约下限，
    *    `Math.max(anisotropy, ROAD_TEX_ANISOTROPY)`（kerb 原默认 1 现提到 ≥4；真机 GPU 评估）。
-   *  · E：验收口径文档 —— **默认 chase gt8≥0.3% 已达成（V95 0.8922%）；单像素 max≥40 仅在
-   *    俯视/近距机位达成（orbit 56.3 / rail_close 40.0），默认 chase 34.0 未达成** —— 文档口径，
-   *    不改代码逻辑，**不要写成已达成**（真实像素守卫交外部审查）。
+   *  · E：验收口径文档 —— **V97 起实测 chase max 51.3→51.0（V101 51.0 / gt8 1.2222%）逐位保持，
+   *    七机位 max 44.0~69.7 全部 ≥40**（实测）；像素守卫进 CI 仍挂账（makeCanvas 需 DOM），
+   *    真 GPU 观感交外部审查。V102 未改锐缘 ⇒ chase 目标保持 **≥45 / gt8 ≥0.9%**。
    * ⚠ 真实像素守卫需 canvas/浏览器（makeCanvas 用 document.createElement，纯 Node 不可行，
    *   本仓无 canvas npm 包）—— **交外部视觉审查**；本块是**结构性守卫**（防手滑改值 + 防常见语义抵消）。
    */
@@ -554,10 +554,11 @@ describe('V96 · S8 结构性修复 + anisotropy 提高 + 验收口径文档（�
     //   收紧：roadTexture.ts 恰 5 处（road/shoulder/armco/karussell/normal），Track.ts 恰 1 处（kerb）。
     // V99 · 法线通道已移除（报告 §七.5）⇒ roadTexture.ts 恰 **4** 处（road/shoulder/armco/karussell），
     //   Track.ts 仍恰 1 处（kerb）。normal 的 anisotropy 随法线导出一并删除。
+    // V102 · 砾石贴图加入后 Track.ts 恰 **2** 处（kerb + gravel；gravelTexture 已改回标准一行）。
     const anisoDrawCount = roadTex.match(/tex\.anisotropy = Math\.max\(anisotropy, ROAD_TEX_ANISOTROPY\);/g)?.length ?? 0;
     expect(anisoDrawCount).toBe(4);
     const anisoDrawCountTrack = trackSrc.match(/tex\.anisotropy = Math\.max\(anisotropy, ROAD_TEX_ANISOTROPY\);/g)?.length ?? 0;
-    expect(anisoDrawCountTrack).toBe(1);
+    expect(anisoDrawCountTrack).toBe(2);
     // kerb 贴图（Track.ts）同样接 anisotropy 契约（原默认 1 现提到 ≥4）
     expect(trackSrc).toMatch(/export function kerbTexture\(anisotropy = ROAD_TEX_ANISOTROPY\)/);
     expect(trackSrc).toMatch(/tex\.anisotropy = Math\.max\(anisotropy, ROAD_TEX_ANISOTROPY\);/);
@@ -565,6 +566,46 @@ describe('V96 · S8 结构性修复 + anisotropy 提高 + 验收口径文档（�
     expect(trackSrc).toMatch(/kerbTexture\(anisotropy\)/);
     expect(trackSrc).toMatch(/shoulderTexture\(anisotropy\)/);
     expect(trackSrc).toMatch(/armcoTexture\(anisotropy\)/);
+  });
+
+  it('V102 · 砾石跑偏带贴图结构护栏（对比度参数 / map 接入 / 几何结构 / LCG 独立 / 反模式）', () => {
+    // V101 起 buildGravelRunoff 砾石带贴图化（+0 tri/+0 DC）。V102 对比度提升（P0 真机肉眼不可见
+    // 修复）：单层 alpha 上限 0.24→~0.85、g 区间拉开、车辙加深 —— 贴图域 mean 2.53→目标 ≥6。
+    // 本护栏沿 V98「具名常量 + 绘制引用 + 反模式守卫」范式，防「改回 V101 近纯色仍全绿」影子。
+    // ① 绘制引用：三档粒径（V102 新 aMax 0.55/0.65/0.75）+ 两条车辙带（u=0.28/0.72）+ 新 alpha
+    expect(trackSrc).toMatch(/\[1500, 1, 0\.55\]/);
+    expect(trackSrc).toMatch(/\[700, 2, 0\.65\]/);
+    expect(trackSrc).toMatch(/\[250, 4, 0\.75\]/);
+    expect(trackSrc).toMatch(/0\.30 \+ rnd\(\) \* aMax/);
+    expect(trackSrc).toMatch(/for \(const u of \[0\.28, 0\.72\]\)/);
+    expect(trackSrc).toMatch(/rgba\(40,34,26,\$\{\(0\.16 \+ rnd\(\) \* 0\.14\)\.toFixed\(3\)\}\)/);
+    // ② map 接入：材质色纯白（与 shoulder/armco 同法：color=白 + map 载色）
+    expect(trackSrc).toMatch(/color: 0xffffff,[\s\S]{0,40}?map: gravelTexture\(anisotropy\)/);
+    // ③ 几何结构（源级，防「删 uv / 改 index 仍绿」）：pos=totalSegs*4*3 / uv=totalSegs*4*2 ⇒
+    //   uv.count===pos.count（同顶点数），index 每 quad 6 索引 ⇒ index.count===totalSegs*6
+    expect(trackSrc).toMatch(/new Float32Array\(totalSegs \* 4 \* 3\)/);
+    expect(trackSrc).toMatch(/new Float32Array\(totalSegs \* 4 \* 2\)/);
+    expect(trackSrc).toMatch(/geo\.setIndex\(index\)/);
+    expect(trackSrc).toMatch(/geo\.setAttribute\('uv', new THREE\.BufferAttribute\(uv, 2\)\)/);
+    expect(trackSrc).toMatch(/index\.push\(base, base \+ 2, base \+ 1, base \+ 1, base \+ 2, base \+ 3\)/);
+    // ③b 每弯段数（GRAVEL_START/END/STEP 源级复算）：80m/4m=20 段；index=apexes*20*6
+    const gStart = Number(trackSrc.match(/const GRAVEL_START = (-?\d+)/)?.[1]);
+    const gEnd = Number(trackSrc.match(/const GRAVEL_END = (-?\d+)/)?.[1]);
+    const gStep = Number(trackSrc.match(/const GRAVEL_STEP = (-?\d+)/)?.[1]);
+    expect(gEnd - gStart).toBe(80);
+    expect(gStep).toBe(4);
+    expect(Math.floor((gEnd - gStart) / gStep)).toBe(20);
+    // 全模式 apex 数 > 0（index.count 结构非空；南环 0.0025 阈值实测 7 个）
+    expect(selectApexes('nordschleife').length).toBeGreaterThan(0);
+    expect(selectApexes('suedschleife').length).toBeGreaterThan(0);
+    // ④ LCG 独立性：gravelTexture 用独立 makeLcg(0x51a7b3)，不共享既有 rnd/RND 序列
+    expect(trackSrc).toMatch(/makeLcg\(0x51a7b3\)/);
+    // ⑤ 反模式：gravelTexture 体内不引用既有序列（RND2/RND4，防污染三张 albedo）
+    const gStartIdx = trackSrc.indexOf('function gravelTexture');
+    const gEndIdx = trackSrc.indexOf('  return tex;', gStartIdx);
+    expect(gStartIdx).toBeGreaterThanOrEqual(0);
+    const gravelFn = trackSrc.slice(gStartIdx, gEndIdx);
+    expect(gravelFn).not.toMatch(/RND2|RND4/);
   });
 
   it('V97 已达成：chase 51.3 / 全机位 45~69 ≥40（不改代码逻辑，仅文档）', () => {

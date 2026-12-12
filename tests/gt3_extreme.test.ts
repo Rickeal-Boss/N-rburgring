@@ -2055,7 +2055,7 @@ describe('V93 · 穿模道路/栏杆复核 + 常驻护栏（用户指令 · 只�
  * （同 wb/2 臂、同 wheelbaseM 分母），生产被同步改坏（臂长缩放）则测试恒绿（B1 影子）。
  * 本参考实现**独立导出**、写死**CAR_HALF_LENGTH 车长臂 + REF_HALF_TRACK 左右轮迹平均端点**：
  *   · 与生产 chordPitchFor 唯一共享输入是 surfaceHeight（物理路面真源），投影算式/臂长/分母
- *     **不引用** chordPitchFor 内部变量（HALF_TRACK_M / wheelbaseM 形参）；
+ *     **不引用** chordPitchFor 内部变量（HALF_TRACK_M；V102 起 wheelbaseM 形参已删）；
  *   · 生产被改回 wb/2 臂、单点端点、或改轮迹半宽 ⇒ 本参考（固定车长臂 + 0.87）与生产
  *     不一致 ⇒ toBeCloseTo(…,9) 红（非自证，行为锁定）；
  *   · 口径必须与任务1生产一致（车长臂 + 轮迹平均端点），否则任务1改完测试即红。
@@ -2071,7 +2071,7 @@ function refChordPitchFor(s: number, lat: number, hOff: number): number {
   return Math.atan2(hF - hR, CAR_HALF_LENGTH * 2);
 }
 
-describe('V100 · 鼻尾不穿地（正确投影口径 + 调用点守卫）', () => {
+describe('V101 · 鼻尾不穿地（车长臂+轮迹平均端点，V101 归因订正）', () => {
   /**
    * 背景（V89 遗留项 2c「车鼻尾 crest 下沉（刚性体固有，Drive 域）」）：车是刚性体，
    * 原俯仰目标 = atan(中心线坡度 f.grade)（Drive step9 pitchTarget）。凹段路面弯上来、
@@ -2107,7 +2107,6 @@ describe('V100 · 鼻尾不穿地（正确投影口径 + 调用点守卫）', ()
   afterEach(() => setTrackMode('nordschleife'));
 
   it('全 s × lat × hOff（含密采样窗）车长臂口径：鼻尾双边偏差 <0.11m / 正常穿地 <0.06m / 悬浮 <0.11m / 同点 ≥2× 改善', () => {
-    const wb = DRIVE_MODEL.wheelbaseM;
     const HALF_TRACK = REF_HALF_TRACK; // 0.87（与 refChordPitchFor 同源）
     let maxPen = 0;
     let maxPenNormal = 0;
@@ -2138,7 +2137,7 @@ describe('V100 · 鼻尾不穿地（正确投影口径 + 调用点守卫）', ()
       const stY = 0.5 * (surfaceHeight(s, lat - HALF_TRACK) + surfaceHeight(s, lat + HALF_TRACK));
       // ③ 弦俯仰（生产函数）+ 端点高（**左右轮迹平均** —— 与生产弦角同口径，B1 裁决口径；
       //    V101 端点单点（prod_single=0.147m）远超 <0.11 契约 ⇒ 必须轮迹平均端点才达标）
-      const chord = chordPitchFor(s, lat, hOff, wb);
+      const chord = chordPitchFor(s, lat, hOff);
       const hN = 0.5 * (surfaceHeight(sn, latn - HALF_TRACK) + surfaceHeight(sn, latn + HALF_TRACK));
       const hT = 0.5 * (surfaceHeight(st, latt - HALF_TRACK) + surfaceHeight(st, latt + HALF_TRACK));
       const yN = stY + Math.sin(chord) * CAR_HALF_LENGTH;
@@ -2212,7 +2211,7 @@ describe('V100 · 鼻尾不穿地（正确投影口径 + 调用点守卫）', ()
     //    裕量 5×）—— 这是弦俯仰真正的价值（在「基线真穿地」的 Karussell 压缘带显著改善）。
     expect(maxPen).toBeLessThan(0.5 * penBaseAtMaxPen);
     console.log(
-      `[V100] 鼻尾双边（车长臂+轮迹平均）穿地 max=${maxPen.toFixed(4)}m @${maxAt}（<0.11）` +
+      `[V101] 鼻尾双边（车长臂+轮迹平均）穿地 max=${maxPen.toFixed(4)}m @${maxAt}（<0.11）` +
         ` | 正常(≤0.3) 穿地 max=${maxPenNormal.toFixed(4)}m @${maxNormalAt}（<0.06）` +
         ` | 悬浮 max=${maxFloat.toFixed(4)}m @${maxFloatAt}（<0.11）` +
         ` | 最坏点同点基线=${penBaseAtMaxPen.toFixed(4)}m ⇒ 同点改善=${(maxPen / Math.max(penBaseAtMaxPen, 1e-9)).toFixed(3)}（<0.5 ⇒ ≥2×）`
@@ -2221,7 +2220,7 @@ describe('V100 · 鼻尾不穿地（正确投影口径 + 调用点守卫）', ()
 
   it('step9 调用点源级守卫：Drive.ts 用 chordPitchFor、不回退到 Math.atan(f.grade)', () => {
     const driveSrc = readFileSync(resolve(ROOT, 'src/core/Drive.ts'), 'utf8');
-    expect(driveSrc).toMatch(/chordPitchFor\(st\.s, st\.lateral, headingOffset, D\.wheelbaseM\)/);
+    expect(driveSrc).toMatch(/chordPitchFor\(st\.s, st\.lateral, headingOffset\)/);
     expect(driveSrc).not.toMatch(/pitchTarget[\s\S]{0,400}Math\.atan\(f\.grade\)/);
   });
 
@@ -2231,7 +2230,6 @@ describe('V100 · 鼻尾不穿地（正确投影口径 + 调用点守卫）', ()
     // s=20625 lat=9.5 hOff=0：该点弦角与 atan(f.grade) 差 4.53°（>4°），若 step9 误回退到
     // atan(f.grade)，pitchBody 收敛到 gradePitch ⇒ |pb−grade|<ε 红；正确则收敛到 chordPitchFor
     // 目标且离 grade 4.5° 以上。
-    const wb = DRIVE_MODEL.wheelbaseM;
     const S = 20625;
     const LAT = 9.5;
     const hOff = 0;
@@ -2253,20 +2251,20 @@ describe('V100 · 鼻尾不穿地（正确投影口径 + 调用点守卫）', ()
     }
     const pb = (d as unknown as { pitchBody: number }).pitchBody;
     const sNow = d.state.s;
-    const target = chordPitchFor(sNow, LAT, hOff, wb);
+    const target = chordPitchFor(sNow, LAT, hOff);
     const gradePitch = Math.atan(getTrack().at(sNow).grade);
     // 收敛到 chordPitchFor 目标（悬挂已收敛；实测 |pb−target| ~5e-6 < 1e-3）
     expect(Math.abs(pb - target)).toBeLessThan(0.001);
     // 且 ≠ atan(f.grade)：该点两者差 4.53°，收敛到目标则离基线 >2°（0.035 rad，裕量 2×）
     expect(Math.abs(pb - gradePitch)).toBeGreaterThan(0.035);
     console.log(
-      `[V100] 行为级守卫 s=${sNow.toFixed(2)} lat=${LAT} hOff=${hOff}：` +
+      `[V101] 行为级守卫 s=${sNow.toFixed(2)} lat=${LAT} hOff=${hOff}：` +
         `pitchBody=${pb.toFixed(6)} target=${target.toFixed(6)} |Δ|=${Math.abs(pb - target).toExponential(2)}` +
         ` | 离基线=${((pb - gradePitch) * 180 / Math.PI).toFixed(2)}°（>4° ⇒ 非 atan(f.grade)）`
     );
   });
 
-  it('V101 元断言：扫描维度防静默砍掉（D1/D2 影子漏洞）', () => {
+  it('V101 元断言 A · 扫描维度防静默砍掉（HOFFS / DENSE / 9 位精度）', () => {
     const src = readFileSync(resolve(ROOT, 'tests/gt3_extreme.test.ts'), 'utf8');
     // HOFFS / DENSE 具名常量锁定（防「砍到 3 档 / 删密窗仍全绿」）
     expect(V100_HOFFS).toEqual([0, 0.15, 0.3, 0.45, 0.6]);
@@ -2278,11 +2276,24 @@ describe('V100 · 鼻尾不穿地（正确投影口径 + 调用点守卫）', ()
     expect(V100_DENSE.some((d) => d.s0 <= 20725 && 20725 <= d.s1)).toBe(true); // 覆盖车长臂最坏点 s=20725
     // 独立重推 9 位精度存在（防「精度放宽仍绿」）
     expect(src).toMatch(/toBeCloseTo\(refChordPitchFor[\s\S]*?,\s*9\)/);
-    // 守卫 it 存在（源级 + 行为级 + 参考实现）
+    // 元断言自身存在（Q4 影子：删掉任一元断言 it 仍全绿；A 锁 B 也在）
+    expect(src.match(/it\('V101 元断言/g)?.length).toBe(2);
+    console.log('[V101] 元断言 A：HOFFS=5档 / DENSE=3窗 / 9位独立重推 / 元断言自身 全锁定');
+  });
+
+  it('V101 元断言 B · 元结构存在性（守卫 it / 独立重推 / ref 独立性 / 元断言自身）', () => {
+    const src = readFileSync(resolve(ROOT, 'tests/gt3_extreme.test.ts'), 'utf8');
+    // refChordPitchFor 存在（参考实现不得被静默删除）
+    expect(src).toMatch(/refChordPitchFor/);
+    // C1 影子独立性：ref 不得改成直接调用生产 `chordPitchFor`（400 字符内不得出现生产调用）——
+    //   否则「独立重推」变复制生产，B1 影子恒绿漏洞复现
+    expect(src).not.toMatch(/refChordPitchFor[\s\S]{0,400}chordPitchFor\(/);
+    // 守卫 it 存在（源级 + 行为级）
     expect(src).toMatch(/step9 调用点源级守卫/);
     expect(src).toMatch(/step9 调用点行为级守卫/);
-    expect(src).toMatch(/refChordPitchFor/);
-    console.log('[V100] 元断言：HOFFS=5档 / DENSE=3窗 / 9位独立重推 / 源级+行为级守卫 全锁定');
+    // 元断言自身存在（Q4 影子：删掉任一元断言 it 仍全绿；B 锁 A 也在）
+    expect(src.match(/it\('V101 元断言/g)?.length).toBe(2);
+    console.log('[V101] 元断言 B：ref 独立性 / 源级+行为级守卫 / 元断言自身 全锁定');
   });
 });
 

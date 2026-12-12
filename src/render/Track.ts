@@ -984,6 +984,7 @@ function gantryTexture(): THREE.CanvasTexture {
 }
 
 /**
+ * V102 · P0 砾石跑偏带贴图对比度提升（真机肉眼可见性修复）。
  * V101 · P1 砾石跑偏带贴图（gravel runoff · 用户指令「道路及路肩-栏杆细节继续细节化」）。
  *
  * 背景（落地审查 Q2-1）：buildGravelRunoff 的砾石带是**全赛道近地面唯一无贴图**的可见表面
@@ -996,11 +997,20 @@ function gantryTexture(): THREE.CanvasTexture {
  * 基色 bake 进贴图（≈0x8a8478），材质色改纯白（与 shoulder/armco 同法：color=白 + map 载色），
  * 顶点色微抖（0.85..1.0，既有 makeLcg(0x9a9a9a) 序列不动）继续乘 ⇒ 原基色观感逐位保持。
  *
+ * ⚠ V102 · 对比度目标（P0 真机肉眼不可见修复）：V101 贴图域「原图 vs 纯色 0x8a8478」mean 仅
+ *   2.53 / max 23.3（锐缘 6.9~8.5 / 72~87 的 1/3），读作近纯色。V102 把单层 alpha 上限从 0.24
+ *   提到 ~0.85（0.30+rnd·aMax，aMax 0.55/0.65/0.75）、g 区间拉开（light 170~240 / dark 68~110，
+ *   明显亮/暗于基色 138）、车辙加深（rgba(40,34,26,0.16~0.30)），目标贴图域 **mean ≥6 / max ≥60**
+ *   （对齐锐缘）。⚠ 口径限定：SwiftShader+low 档真机仍可能受 mip/顶点色压缩（0.85..1.0 相乘），
+ *   真 GPU 观感交外部审查。
+ *
  * 内容：① 深灰砾石基（0x8a8478 同族）+ 三档粒径砾（半径 1/2/4px 圆点，明暗各半，读作
  *       砂砾/中砾/粗石）；② 跑偏区赛车线车辙暗带（两条沿 v 的低 alpha 暗带 @u≈0.28/0.72，
  *       读作轮胎刮砾凹槽，soft 渐变无硬边）。
  * 独立确定性 LCG makeLcg(0x51a7b3)，不扰既有 rnd/RND2/RND4/vertex-dither 序列。
  * 各 ribbon 专属 UV，不共享既有图集 ⇒ 无需 remapUVToRegion（共享贴图才走该铁律）。
+ * ⚠ V102 · anisotropy 改回标准一行 `tex.anisotropy = Math.max(anisotropy, ROAD_TEX_ANISOTROPY)`
+ *   （road_detail.test.ts 断言 Track.ts 恰 2 处该模式：kerb + gravel，计数已同步）。
  */
 function gravelTexture(anisotropy: number): THREE.CanvasTexture {
   const size = 256;
@@ -1009,20 +1019,22 @@ function gravelTexture(anisotropy: number): THREE.CanvasTexture {
   ctx.fillStyle = `#${GRAVEL_COLOR.toString(16).padStart(6, '0')}`;
   ctx.fillRect(0, 0, size, size);
   const rnd = makeLcg(0x51a7b3);
-  // 三档粒径砾（半径 1/2/4px ⇒ 直径 2/4/8px ≈ 3/6/12cm 石）：明暗各半，读作砂砾/中砾/粗石
+  // 三档粒径砾（半径 1/2/4px ⇒ 直径 2/4/8px ≈ 3/6/12cm 石）：明暗各半，读作砂砾/中砾/粗石。
+  // ⚠ V102 · 对比度提升：单层 alpha 上限 0.24→~0.85（aMax 0.55/0.65/0.75），g 区间拉开
+  //   （light 170~240 / dark 68~110，明显亮/暗于基色 138）—— 贴图域 mean 2.53→目标 ≥6。
   const tiers: ReadonlyArray<readonly [number, number, number]> = [
-    [1500, 1, 0.16], // 细砂砾
-    [700, 2, 0.2], // 中砾石
-    [250, 4, 0.24] // 粗石
+    [1500, 1, 0.55], // 细砂砾
+    [700, 2, 0.65], // 中砾石
+    [250, 4, 0.75] // 粗石
   ];
   for (const [count, r, aMax] of tiers) {
     for (let i = 0; i < count; i++) {
       const x = rnd() * size;
       const y = rnd() * size;
       const light = rnd() < 0.5;
-      // 砾石色：亮（浅灰，读受光面）/暗（深灰，读背光/阴影）
-      const g = light ? Math.floor(150 + rnd() * 52) : Math.floor(88 + rnd() * 38);
-      const style = `rgba(${g},${g - 5},${g - 14},${(0.06 + rnd() * aMax).toFixed(3)})`;
+      // 砾石色：亮（浅灰，读受光面）/暗（深灰，读背光/阴影）；V102 拉开明暗区间
+      const g = light ? Math.floor(170 + rnd() * 70) : Math.floor(68 + rnd() * 42);
+      const style = `rgba(${g},${g - 5},${g - 14},${(0.30 + rnd() * aMax).toFixed(3)})`;
       ctx.fillStyle = style;
       ctx.beginPath();
       ctx.ellipse(x, y, r * (0.7 + rnd() * 0.6), r * (0.55 + rnd() * 0.6), rnd() * Math.PI, 0, Math.PI * 2);
@@ -1036,7 +1048,8 @@ function gravelTexture(anisotropy: number): THREE.CanvasTexture {
     const halfW = 10 + rnd() * 8;
     const g = ctx.createLinearGradient(cx - halfW, 0, cx + halfW, 0);
     g.addColorStop(0, 'rgba(0,0,0,0)');
-    g.addColorStop(0.5, `rgba(52,46,38,${(0.08 + rnd() * 0.06).toFixed(3)})`);
+    // V102 · 车辙加深（暗色 + alpha 0.16~0.30）：读作轮胎刮砾凹槽（原 0.08~0.14 太浅）
+    g.addColorStop(0.5, `rgba(40,34,26,${(0.16 + rnd() * 0.14).toFixed(3)})`);
     g.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.fillStyle = g;
     ctx.fillRect(cx - halfW, 0, halfW * 2, size);
@@ -1044,10 +1057,9 @@ function gravelTexture(anisotropy: number): THREE.CanvasTexture {
   const tex = canvasTexture(canvas);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  // 各向异性过滤（掠射角锐度）；两行式避免与 kerb 的 `tex.anisotropy = Math.max(...)` 计数撞线
-  // （road_detail.test.ts 断言 Track.ts 恰 1 处该模式，勿并成一行）。
-  const aniso = Math.max(anisotropy, ROAD_TEX_ANISOTROPY);
-  tex.anisotropy = aniso;
+  // 各向异性过滤（掠射角锐度）；标准一行（与 kerb 同法）。
+  // V102 · road_detail.test.ts 断言 Track.ts 恰 2 处该模式（kerb + gravel），计数已同步。
+  tex.anisotropy = Math.max(anisotropy, ROAD_TEX_ANISOTROPY);
   return tex;
 }
 

@@ -66,15 +66,17 @@ export function roadVibFor(s: number, latAbs: number, speedKmh: number): { roll:
  * 弦角 = atan2(hF − hR, CAR_HALF_LENGTH*2)（车长真源 5.495m）—— 让车身沿**前后鼻尾端点**
  * 路面弦对齐。
  *
- * ⚠ V101 · 三层裁决口径（.qa/v101_b1_probe.ts 全 s×5hOff×3lat×双模式+3密窗复算，
- *   主理人 B1/B2 复算裁决）：
- *     下界（解析最优弦角 · 轮迹平均端点） maxPen = **0.0288m**；
- *     生产旧（wb/2 轴距臂 · 单点端点，V100 现状） maxPen = **0.0991m** @s=20715（prod/下界 3.436）；
- *     B1 口径（wb/2 臂 · 轮迹平均端点） maxPen = **0.0488m**（prod/下界 1.691 > 1.15 不达标，
- *       证明 V100 报告「0.034m 可修」真相是**生产臂长选错**，非口径伪差）；
- *     本函数（CAR_HALF_LENGTH 车长臂 · 轮迹平均端点） maxPen = **0.0299m**（carLen/下界 **1.038**
- *       ≤ 1.15 达标；比生产旧 **3.3×** 好；maxFloat 0.106m < 0.11 双边契约达标）。
- *   故生产**动刀有依据**（非猜测）：臂长从 wb/2 改 CAR_HALF_LENGTH，端点从单点改轮迹平均。
+ * ⚠ V101 归因订正（外审 2×2 口径矩阵独立复算，88,800 采样点 × 14 组合）：
+ *     弦角 \ 端点高       单点(V100口径)     轮迹平均(V101口径)
+ *     生产旧(wb/2臂)      0.101485           0.048774
+ *     本函数(车长臂)      0.147598⚠          0.029946
+ *     解析最优(下界)      0.065748           0.028972
+ *     收益分解：只改端点(单点→轮迹平均,弦角不变) −0.052711m / 73.7%；
+ *       只改臂长(wb/2→车长臂,端点不变) −0.018828m / 26.3%；
+ *       合计 0.101485→0.029946。⇒「真相是臂长选错」只对 26.3%，收益大头是端点口径统一；
+ *       且下界随端点口径变(0.0657 vs 0.0290,差 2.27 倍)。
+ *     ⚠ 只改臂长不改端点口径(0.147598)比 V100 原始还差 45% ⇒ 两个改动必须同批做。
+ *     V100 的 1.513 与 V101 的 1.038 各自口径内成立，不可混比。
  *   ⚠ 弦角差平滑（主理人 P0 裁决复核确认）：车长臂 vs 生产旧 wb/2 臂的弦角差，正常档
  *     （hOff≤0.3）max **0.81°** / mean 0.44°，极端甩尾（hOff=0.6）max **1.66°**，随 s/hOff
  *     平滑无跳变（surfaceHeight 连续 ⇒ 弦角连续）⇒ **无需额外平滑处理**（视觉俯仰无阶跃）。
@@ -85,16 +87,16 @@ export function roadVibFor(s: number, latAbs: number, speedKmh: number): { roll:
  *
  * ⚠ 只作视觉俯仰目标（step9 pitchTarget），**零改** st.y/vy/airborne（step7 垂直动力学）、
  *   摩擦圆/灵魂12/1.1g/路缘破坏/飞坡状态机/rollTarget —— 纯姿态，路径物理全不动。
- * ⚠ 签名 wheelbaseM 参数**保留**（调用点 step9 不动），函数体用 CAR_HALF_LENGTH 臂长；
- *   heading 与路切线夹角 headingOffset 钳 ±0.6（同 rail OBB 口径）。
+ * ⚠ V102 已清理 wheelbaseM 死形参（V101 起该参数被 `void wheelbaseM` 显式忽略，接口谎言；
+ *   V102 删除，行为零变——函数体一律 CAR_HALF_LENGTH）。heading 与路切线夹角 headingOffset
+ *   钳 ±0.6（同 rail OBB 口径）。
  * 纯函数（无 three / 无 DOM），Node 可复算（测试探针同口径）。
  */
-export function chordPitchFor(s: number, lateral: number, headingOffset: number, wheelbaseM: number): number {
+export function chordPitchFor(s: number, lateral: number, headingOffset: number): number {
   // V101 · 车长臂（真实鼻尾 CAR_HALF_LENGTH=2.7475m；原 wb/2=1.715m 轴距臂是生产臂长选错，
   //   弦角离物理最优差 51%（prod/下界 1.691），车长臂后 carLen/下界 1.038 达标）。
-  //   ⚠ wheelbaseM 形参保留（调用点 step9 不改），函数体一律用 CAR_HALF_LENGTH；
-  //     `void wheelbaseM` 显式标记「保留形参、函数体不用」（tsc noUnusedParameters 不报）。
-  void wheelbaseM;
+  // V102 · 已删 wheelbaseM 死形参（V101 起被 `void wheelbaseM` 显式忽略，接口谎言），
+  //   函数体一律用 CAR_HALF_LENGTH 臂长，行为零变。
   const half = CAR_HALF_LENGTH;
   const c = Math.cos(headingOffset);
   const q = Math.sin(headingOffset);
@@ -1413,11 +1415,12 @@ export class Drive {
       // 凹段路面弯上来、凸段弯下去时，鼻尾相对中心线弦向错位 ⇒ 穿地/悬浮伪影；弦俯仰让
       // 车身沿**前后鼻尾端点**路面弦对齐，鼻尾贴路（车长臂 + 轮迹平均端点口径实测上界
       // **0.0299m** @s=20725，carLen/下界 1.038 达标；maxFloat 0.106m < 0.11 双边契约达标）。
-      // ⚠ 旧 V100 口径（wb/2 轴距臂 · 单点端点）上界 0.099m @s=20715 系**生产臂长选错**
-      //   （离物理最优差 51%），本函数已改 CAR_HALF_LENGTH 车长臂 —— 见 chordPitchFor 注释。
+      // ⚠ 旧 V100 口径（wb/2 轴距臂 · 单点端点）上界 0.099m @s=20715；V101 归因订正：收益大头
+      //   是端点口径统一（单点→轮迹平均，73.7%），「臂长选错」只占 26.3% —— 两改动必须同批做
+      //   （见 chordPitchFor 注释 2×2 口径矩阵）。
       // ⚠ 只改视觉俯仰目标（step9），**零改** st.y/vy/airborne（step7 垂直动力学）、摩擦圆/
       //   灵魂12/1.1g/路缘破坏/飞坡状态机/rollTarget —— 纯姿态，路径物理全不动。
-      chordPitchFor(st.s, st.lateral, headingOffset, D.wheelbaseM) +
+      chordPitchFor(st.s, st.lateral, headingOffset) +
       // C · 落地悬挂压缩余韵（复用 pitch 通道；指数衰减 τ~0.25s，幅值已 ≤ pitchLimitRad·0.5）
       this.landPitchKick;
     this.landPitchKick *= Math.exp(-4 * dt);
