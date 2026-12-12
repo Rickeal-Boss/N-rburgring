@@ -42,10 +42,59 @@ jobs:
         with:
           path: dist
 
+  # ── V103 Phase 5 · 像素守卫（受控双态异步 A/B）──
+  # 独立 job（与 build 并行，可独立红）。不改动上方 build job 的
+  # `run: npm test -- --no-file-parallelism`（E2 护栏会红）。
+  #
+  # ⚠ 必须用 vite **dev server**，不是 `vite preview`：
+  #   `window.__game` 只在 `import.meta.env.DEV` 下暴露（src/main.ts:21），生产构建会
+  #   摇树删掉该块 ⇒ `vite preview`（dist）下 `window.__game` 为 undefined，四组脚本
+  #   全部失效。V102 沙箱（vite.log：VITE v7.3.7 → http://127.0.0.1:5183/）就是
+  #   dev server，且脚本内的 `await import('/src/core/Drive.ts')` 等只在 dev server 下
+  #   可解析。dev server 由 `run_visual.mjs` 编排脚本自行 spawn（端口 4173 / strictPort），
+  #   CI 无需单独「后台起服务」步骤。构建产物正确性由 build job 独立把关。
+  visual:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build (validate production bundle)
+        run: npm run build
+
+      # playwright 仅 CI 装（不落 package.json 硬依赖 —— 用户约束：本机不装、不跑浏览器测试）
+      - name: Install Playwright + headless chromium (CI only)
+        run: |
+          npm i --no-save playwright
+          npx playwright install --with-deps chromium
+
+      # 受控双态异步 A/B 像素守卫：build 已验；本步起 dev server、跑 4 组脚本、按阈值断言。
+      # 任一断言失败 → exit 非 0 → job 红 → deploy 被卡（真守卫）。
+      - name: Visual pixel guards (受控双态异步 A/B)
+        run: npm run test:visual
+
+      - name: Upload visual QA artifacts (on failure)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: visual-qa-artifacts
+          path: .qa/visual
+          if-no-files-found: ignore
+
   deploy:
     # 仅 main 分支推送/手动触发时发布到 GitHub Pages
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-    needs: build
+    # V103 Phase 5 · 像素守卫进 CI：Pages 只在「build + visual（受控双态异步 A/B）」
+    # 双绿时发布（真守卫，报告 §七.1「头号交付物的唯一持续防线」）。若 visual 红，
+    # deploy 被卡住 → 线上不更新，杜绝「只靠一次性外审、无持续防线」的回归。
+    needs: [build, visual]
     runs-on: ubuntu-latest
     environment:
       name: github-pages

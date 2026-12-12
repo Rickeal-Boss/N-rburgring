@@ -999,7 +999,8 @@ function gantryTexture(): THREE.CanvasTexture {
  *
  * ⚠ V102 · 对比度目标（P0 真机肉眼不可见修复）：V101 贴图域「原图 vs 纯色 0x8a8478」mean 仅
  *   2.53 / max 23.3（锐缘 6.9~8.5 / 72~87 的 1/3），读作近纯色。V102 把单层 alpha 上限从 0.24
- *   提到 ~0.85（0.30+rnd·aMax，aMax 0.55/0.65/0.75）、g 区间拉开（light 170~240 / dark 68~110，
+ *   提到 ~0.85（0.30+rnd·aMax，aMax 0.55/0.65/0.75，V103 起 Math.min(1,…) 显式钳 ≤1 —— 粗石档
+ *   1.05 越界不再被 CSS 静默饱和）、g 区间拉开（light 170~240 / dark 68~110，
  *   明显亮/暗于基色 138）、车辙加深（rgba(40,34,26,0.16~0.30)），目标贴图域 **mean ≥6 / max ≥60**
  *   （对齐锐缘）。⚠ 口径限定：SwiftShader+low 档真机仍可能受 mip/顶点色压缩（0.85..1.0 相乘），
  *   真 GPU 观感交外部审查。
@@ -1020,7 +1021,8 @@ function gravelTexture(anisotropy: number): THREE.CanvasTexture {
   ctx.fillRect(0, 0, size, size);
   const rnd = makeLcg(0x51a7b3);
   // 三档粒径砾（半径 1/2/4px ⇒ 直径 2/4/8px ≈ 3/6/12cm 石）：明暗各半，读作砂砾/中砾/粗石。
-  // ⚠ V102 · 对比度提升：单层 alpha 上限 0.24→~0.85（aMax 0.55/0.65/0.75），g 区间拉开
+  // ⚠ V102 · 对比度提升：单层 alpha 上限 0.24→~0.85（aMax 0.55/0.65/0.75，V103 起 Math.min(1,…)
+  //   显式钳 ≤1，粗石档 1.05 不再越界饱和），g 区间拉开
   //   （light 170~240 / dark 68~110，明显亮/暗于基色 138）—— 贴图域 mean 2.53→目标 ≥6。
   const tiers: ReadonlyArray<readonly [number, number, number]> = [
     [1500, 1, 0.55], // 细砂砾
@@ -1034,7 +1036,9 @@ function gravelTexture(anisotropy: number): THREE.CanvasTexture {
       const light = rnd() < 0.5;
       // 砾石色：亮（浅灰，读受光面）/暗（深灰，读背光/阴影）；V102 拉开明暗区间
       const g = light ? Math.floor(170 + rnd() * 70) : Math.floor(68 + rnd() * 42);
-      const style = `rgba(${g},${g - 5},${g - 14},${(0.30 + rnd() * aMax).toFixed(3)})`;
+      // V103 · alpha 显式钳位：粗石档 0.30+0.75=1.05 越界，Math.min 钳 ≤1（约 6.67% 样本不再被 CSS 静默饱和）
+      const alpha = Math.min(1, 0.30 + rnd() * aMax);
+      const style = `rgba(${g},${g - 5},${g - 14},${alpha.toFixed(3)})`;
       ctx.fillStyle = style;
       ctx.beginPath();
       ctx.ellipse(x, y, r * (0.7 + rnd() * 0.6), r * (0.55 + rnd() * 0.6), rnd() * Math.PI, 0, Math.PI * 2);

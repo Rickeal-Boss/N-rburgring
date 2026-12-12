@@ -568,50 +568,71 @@ describe('V96 · S8 结构性修复 + anisotropy 提高 + 验收口径文档（�
     expect(trackSrc).toMatch(/armcoTexture\(anisotropy\)/);
   });
 
-  it('V102 · 砾石跑偏带贴图结构护栏（对比度参数 / map 接入 / 几何结构 / LCG 独立 / 反模式）', () => {
-    // V101 起 buildGravelRunoff 砾石带贴图化（+0 tri/+0 DC）。V102 对比度提升（P0 真机肉眼不可见
-    // 修复）：单层 alpha 上限 0.24→~0.85、g 区间拉开、车辙加深 —— 贴图域 mean 2.53→目标 ≥6。
-    // 本护栏沿 V98「具名常量 + 绘制引用 + 反模式守卫」范式，防「改回 V101 近纯色仍全绿」影子。
-    // ① 绘制引用：三档粒径（V102 新 aMax 0.55/0.65/0.75）+ 两条车辙带（u=0.28/0.72）+ 新 alpha
-    expect(trackSrc).toMatch(/\[1500, 1, 0\.55\]/);
-    expect(trackSrc).toMatch(/\[700, 2, 0\.65\]/);
-    expect(trackSrc).toMatch(/\[250, 4, 0\.75\]/);
-    expect(trackSrc).toMatch(/0\.30 \+ rnd\(\) \* aMax/);
-    expect(trackSrc).toMatch(/for \(const u of \[0\.28, 0\.72\]\)/);
-    expect(trackSrc).toMatch(/rgba\(40,34,26,\$\{\(0\.16 \+ rnd\(\) \* 0\.14\)\.toFixed\(3\)\}\)/);
-    // ② map 接入：材质色纯白（与 shoulder/armco 同法：color=白 + map 载色）
-    expect(trackSrc).toMatch(/color: 0xffffff,[\s\S]{0,40}?map: gravelTexture\(anisotropy\)/);
-    // ③ 几何结构（源级，防「删 uv / 改 index 仍绿」）：pos=totalSegs*4*3 / uv=totalSegs*4*2 ⇒
-    //   uv.count===pos.count（同顶点数），index 每 quad 6 索引 ⇒ index.count===totalSegs*6
-    expect(trackSrc).toMatch(/new Float32Array\(totalSegs \* 4 \* 3\)/);
-    expect(trackSrc).toMatch(/new Float32Array\(totalSegs \* 4 \* 2\)/);
-    expect(trackSrc).toMatch(/geo\.setIndex\(index\)/);
-    expect(trackSrc).toMatch(/geo\.setAttribute\('uv', new THREE\.BufferAttribute\(uv, 2\)\)/);
-    expect(trackSrc).toMatch(/index\.push\(base, base \+ 2, base \+ 1, base \+ 1, base \+ 2, base \+ 3\)/);
-    // ③b 每弯段数（GRAVEL_START/END/STEP 源级复算）：80m/4m=20 段；index=apexes*20*6
+  it('V103 · 砾石跑偏带贴图结构护栏（gravelFn/runoffFn 作用域切片 + 执行级 + 几何计数）', () => {
+    // V101 起 buildGravelRunoff 砾石带贴图化（+0 tri/+0 DC）。V102 对比度提升、V103 alpha 显式钳位
+    // （Math.min(1,…)）+ 深带脱附/滚阻（物理另见 gt3_extreme.test.ts）。本护栏沿 V98「具名常量 +
+    // 绘制引用 + 反模式守卫」范式，但**升级为函数体作用域切片 + 执行级 + 几何计数**：
+    //   · gravelFn：绘制执行行（ctx.fill / fillStyle）、三档粒径、V103 钳位、LCG 独立全收进函数体；
+    //   · runoffFn：几何结构（uv / index.push / setAttribute）与材质对象（color+map）收进函数体，
+    //     而非全文正则 —— Track.ts 另有多处同名 uv / color 行，全文匹配会漏改。
+    // 防影子：删绘制行 / 改 `of []` / 删 uv / 改 index / 材质改纯色不带 map 均会在作用域内转红。
+    // ① gravelFn 函数体作用域切片（从 `function gravelTexture` 到其 return tex）
+    const gStartIdx = trackSrc.indexOf('function gravelTexture');
+    const gEndIdx = trackSrc.indexOf('  return tex;', gStartIdx);
+    expect(gStartIdx).toBeGreaterThanOrEqual(0);
+    const gravelFn = trackSrc.slice(gStartIdx, gEndIdx);
+    // ② gravelFn 执行级 + 参数：三档粒径（V102 aMax 0.55/0.65/0.75）+ 循环体存在 + 绘制执行 + V103 钳位
+    expect(gravelFn).toMatch(/for \(const \[count, r, aMax\] of tiers\)/); // 防 S2 `of []`
+    expect(gravelFn).toMatch(/\[1500, 1, 0\.55\]/);
+    expect(gravelFn).toMatch(/\[700, 2, 0\.65\]/);
+    expect(gravelFn).toMatch(/\[250, 4, 0\.75\]/);
+    expect(gravelFn).toMatch(/ctx\.fillStyle = style/); // 防 S3（绘制设置执行在函数内）
+    expect(gravelFn).toMatch(/ctx\.fill\(\)/); // 防 D1（绘制提交执行在函数内）
+    expect(gravelFn).toMatch(/Math\.min\(1, 0\.30 \+ rnd\(\) \* aMax\)/); // 锁 V103 A 钳位
+    expect(gravelFn).toMatch(/for \(const u of \[0\.28, 0\.72\]\)/); // 车辙带双条
+    expect(gravelFn).toMatch(/rgba\(40,34,26,\$\{\(0\.16 \+ rnd\(\) \* 0\.14\)\.toFixed\(3\)\}\)/); // 车辙加深
+    expect(gravelFn).toMatch(/makeLcg\(0x51a7b3\)/); // LCG 独立性（不共享既有 rnd/RND 序列）
+    expect(gravelFn).not.toMatch(/RND2|RND4/); // 反模式：不引用既有序列（防污染三张 albedo）
+    // ③ buildGravelRunoff 函数体作用域切片（非全文 —— Track.ts 另有 3 处同名 uv 行）
+    const rStartIdx = trackSrc.indexOf('private buildGravelRunoff(');
+    const rEndIdx = trackSrc.indexOf('this.group.add(mesh);', rStartIdx);
+    expect(rStartIdx).toBeGreaterThanOrEqual(0);
+    const runoffFn = trackSrc.slice(rStartIdx, rEndIdx);
+    // ③a 几何结构（作用域限定，防 S5/S6）：uv=totalSegs*4*2（同顶点数）+ 每 quad 6 索引
+    expect(runoffFn).toMatch(/new Float32Array\(totalSegs \* 4 \* 2\)/);
+    expect(runoffFn).toMatch(/geo\.setAttribute\('uv', new THREE\.BufferAttribute\(uv, 2\)\)/);
+    expect(runoffFn).toMatch(/geo\.setIndex\(index\)/);
+    expect((runoffFn.match(/index\.push/g) || []).length).toBe(1); // 单处 push（每 quad 6 索引）
+    expect(runoffFn).toMatch(/index\.push\(base, base \+ 2, base \+ 1, base \+ 1, base \+ 2, base \+ 3\)/);
+    // ③b 每弯段数 + index.count 复算：80m/4m=20 段；当前 sudschleife 7 apex ⇒ 140 quad / 280 tri / 560 verts
     const gStart = Number(trackSrc.match(/const GRAVEL_START = (-?\d+)/)?.[1]);
     const gEnd = Number(trackSrc.match(/const GRAVEL_END = (-?\d+)/)?.[1]);
     const gStep = Number(trackSrc.match(/const GRAVEL_STEP = (-?\d+)/)?.[1]);
     expect(gEnd - gStart).toBe(80);
     expect(gStep).toBe(4);
-    expect(Math.floor((gEnd - gStart) / gStep)).toBe(20);
-    // 全模式 apex 数 > 0（index.count 结构非空；南环 0.0025 阈值实测 7 个）
-    expect(selectApexes('nordschleife').length).toBeGreaterThan(0);
-    expect(selectApexes('suedschleife').length).toBeGreaterThan(0);
-    // ④ LCG 独立性：gravelTexture 用独立 makeLcg(0x51a7b3)，不共享既有 rnd/RND 序列
-    expect(trackSrc).toMatch(/makeLcg\(0x51a7b3\)/);
-    // ⑤ 反模式：gravelTexture 体内不引用既有序列（RND2/RND4，防污染三张 albedo）
-    const gStartIdx = trackSrc.indexOf('function gravelTexture');
-    const gEndIdx = trackSrc.indexOf('  return tex;', gStartIdx);
-    expect(gStartIdx).toBeGreaterThanOrEqual(0);
-    const gravelFn = trackSrc.slice(gStartIdx, gEndIdx);
-    expect(gravelFn).not.toMatch(/RND2|RND4/);
+    const segs = Math.floor((gEnd - gStart) / gStep);
+    expect(segs).toBe(20);
+    expect(selectApexes('nordschleife').length).toBeGreaterThan(0); // index.count 结构非空
+    const apexS = selectApexes('suedschleife').length; // 南环 0.0025 阈值实测 7 个
+    expect(apexS).toBeGreaterThan(0);
+    // 复算 index.count（= selectApexes('suedschleife').length * 20 * 6）并锁当前实测几何：
+    //   apexS=7 ⇒ totalSegs=140 quad / idxCount=840 / tri=280 / verts=uv.count=560
+    //   （防「GRAVEL_STEP 改 8 / apex 阈值改」静默改几何计数仍绿 —— 锁绝对值，非仅结构恒等）
+    const totalSegs = apexS * segs;
+    const idxCount = totalSegs * 6;
+    expect(apexS).toBe(7); // 南环 0.0025 阈值实测 7 个（改动即转红，几何计数漂移不可静默）
+    expect(totalSegs).toBe(140);
+    expect(idxCount).toBe(840);
+    expect(idxCount / 3).toBe(280); // tri（当前实测）
+    expect(totalSegs * 4).toBe(560); // verts = uv.count（当前实测）
+    // ③c 材质对象（非全文正则，收进 runoffFn 作用域）：color=白 + map=gravelTexture（载色同源）
+    expect(runoffFn).toMatch(/color: 0xffffff,[\s\S]{0,40}?map: gravelTexture\(anisotropy\)/);
   });
 
-  it('V97 已达成：chase 51.3 / 全机位 45~69 ≥40（不改代码逻辑，仅文档）', () => {
+  it('V103 已达成：chase 51.0 / 全机位 44~68 ≥40（不改代码逻辑，仅文档）', () => {
     // ⚠ 文档口径（审查 §七.1/§七.5，V97 锐缘加宽后**已达成**）：默认 chase gt8≥0.3% 已达成；
-    //   单像素 max 默认 chase 51.3 已达成、全机位 45.0~69.0 均 ≥40（实测）—— 真实像素守卫
-    //   交外部视觉审查（canvas/浏览器）。
+    //   单像素 max 默认 chase 51.0 已达成、全机位 44.0~68.0 均 ≥40（实测）—— V97 原始 51.3、
+    //   V101~V103 实测 51.0。真实像素守卫交外部视觉审查（canvas/浏览器）。
     expect(RUT_EDGE_ALPHA).toBeGreaterThanOrEqual(0.4); // 车辙锐边（V95 已有，保持）
     expect(KERB_WEAR_EDGE_ALPHA).toBeGreaterThanOrEqual(0.35); // 路缘磨损描边（V95 已有，保持）
     expect(roadTex).toMatch(/Math\.min\(0\.55, RUST_RADIUS_BASE \* 0\.05\)/); // RUST 语义派生保留

@@ -1,0 +1,128 @@
+/**
+ * V103 Phase 5 · 像素守卫 —— 编排脚本
+ *
+ * 用法：`npm run test:visual`（= `node tools/visual/run_visual.mjs`）
+ *
+ * 流程：build 已在 CI job 单独跑过（本编排不重复 build）→ 起 vite **dev server**
+ *（端口默认 4173，`--strictPort`）→ 依次跑 4 组脚本（传 VISUAL_BASE/OUT/FIXTURES）
+ * → 任一脚本 exit 非 0 则整体 exit 1（真守卫）→ 结束时杀 server。
+ *
+ * ⚠ 为什么用 **vite dev server** 而不是 `vite preview`：
+ *   `window.__game` 只在 `import.meta.env.DEV` 下暴露（src/main.ts:21），生产构建会
+ *   摇树删掉该块 ⇒ `vite preview`（dist）下 `window.__game` 为 undefined，四组脚本
+ *   全部失效。V102 沙箱（vite.log：VITE v7.3.7 ready → http://127.0.0.1:5183/）就是
+ *   dev server，且脚本里的 `await import('/src/core/Drive.ts')` 等也只在 dev server
+ *   下可解析。构建产物正确性由主 build job 独立把关，二者不冲突。
+ *
+ * 阈值断言在**各脚本内部**（自检，exit 非 0）；本编排只做聚合与 exit 传播。
+ * 首验在 GitHub Actions CI；本机不装 playwright、不跑浏览器（用户约束）。
+ */
+import { spawn } from 'node:child_process';
+import { resolve } from 'node:path';
+import { existsSync } from 'node:fs';
+import { loadEnv } from './lib/common.mjs';
+
+const SCRIPTS = [
+  ['gravel_sanity', 'tools/visual/gravel_sanity.mjs', '纯黑/纯白 12 机位有效性自检'],
+  ['gravel_pairs', 'tools/visual/gravel_pairs.mjs', '受控双态 3×6 砾石 A/B（权威口径）'],
+  ['visual_ab', 'tools/visual/visual_ab.mjs', '锐缘 A_detail 同帧 1×7'],
+  ['chord_visual', 'tools/visual/chord_visual.mjs', 'P0 弦俯仰真同帧 4×7']
+];
+
+const env = loadEnv();
+const viteBin = resolve(env.root, 'node_modules/vite/bin/vite.js');
+let server = null;
+let serverStarted = false;
+
+if (!process.env.VISUAL_BASE) {
+  if (!existsSync(viteBin)) {
+    console.error(`[run_visual] 找不到 vite bin（${viteBin}）。请先 npm ci。`);
+    process.exit(2);
+  }
+  console.log(`[run_visual] 启动 vite dev server @ http://127.0.0.1:${env.port} (strictPort, host=127.0.0.1)`);
+  server = spawn(process.execPath, [viteBin, '--port', String(env.port), '--strictPort', '--host', '127.0.0.1'], {
+    cwd: env.root,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env }
+  });
+  serverStarted = true;
+  server.stdout.on('data', (d) => process.stdout.write(`[vite] ${d}`));
+  server.stderr.on('data', (d) => process.stderr.write(`[vite!] ${d}`));
+}
+
+async function waitReady(base, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const r = await fetch(base + '/', { method: 'GET' });
+      if (r.ok) return true;
+    } catch {
+      /* 未就绪，重试 */
+    }
+    await new Promise((res) => setTimeout(res, 1000));
+  }
+  return false;
+}
+
+function runScript(label, scriptPath) {
+  return new Promise((resolvePromise) => {
+    const child = spawn(process.execPath, [scriptPath], {
+      cwd: env.root,
+      stdio: 'inherit',
+      env: {
+        ...process.env,
+        VISUAL_BASE: env.base,
+        VISUAL_OUT: env.out,
+        VISUAL_FIXTURES: env.fixtures
+      }
+    });
+    child.on('exit', (code) => resolvePromise({ label, code }));
+    child.on('error', (e) => {
+      console.error(`[run_visual] ${label} 启动失败: ${e.message}`);
+      resolvePromise({ label, code: 2 });
+    });
+  });
+}
+
+async function main() {
+  if (serverStarted) {
+    const ready = await waitReady(env.base, 120000);
+    if (!ready) {
+      console.error(`[run_visual] dev server ${env.base} 未就绪（120s 超时）`);
+      process.exitCode = 2;
+      return;
+    }
+    console.log(`[run_visual] dev server 就绪 @ ${env.base}`);
+  }
+
+  const results = [];
+  for (const [label, scriptPath, desc] of SCRIPTS) {
+    console.log(`\n━━━ ${label} · ${desc} ━━━`);
+    const r = await runScript(label, scriptPath);
+    results.push(r);
+    console.log(`─── ${label} exit=${r.code} ${r.code === 0 ? 'PASS' : 'FAIL'}`);
+  }
+
+  const failed = results.filter((r) => r.code !== 0);
+  console.log(`\n[run_visual] ${failed.length === 0 ? 'ALL PASS' : 'FAILED ' + failed.map((f) => f.label).join(', ')}`);
+  process.exitCode = failed.length === 0 ? 0 : 1;
+}
+
+function shutdown() {
+  if (serverStarted && server && !server.killed) {
+    try { server.kill('SIGTERM'); } catch { /* 已退出 */ }
+  }
+}
+
+process.on('SIGINT', () => { shutdown(); process.exit(130); });
+process.on('SIGTERM', () => { shutdown(); process.exit(143); });
+
+main().then(async () => {
+  if (serverStarted) {
+    shutdown();
+    // 给 dev server 一点退出时间，然后兜底 SIGKILL
+    await new Promise((r) => setTimeout(r, 1200));
+    try { if (server && !server.killed) server.kill('SIGKILL'); } catch { /* noop */ }
+  }
+  process.exit(process.exitCode ?? 0);
+});

@@ -221,7 +221,7 @@ export const DRIVE_MODEL = {
    * V80 后轴路肩松散面抓地目标（GT3 极端工况拟真）：压土路肩（|lateral|>8.4）时
    * 后轴抓地目标降到 **0.96** —— 读作「上车肩车尾发飘」：后轴先于前轴失去附着。
    * V82 · 深度渐变：**平台 [8.4,9.6] 恒 0.96**（F(c)/I 块在 9.5 采样处逐位不变），
-   * **(9.6,10.1] 线性渐降至 0.93**（深砾石带更松散，GT3 压到护栏前真正脱附）。
+   * **(9.6,10.1] 线性渐降至 0.90**（深砾石带更松散，GT3 压到护栏前真正脱附；V103 由 0.93 加深）。
    * ⚠ 0.96 为「保持既有 A-H 契约全绿」的最小值：保守初值 0.93 / 回调 0.95 会把
    *    F(c) 镜像恒 0 契约（coast +9.5 vs −9.5 差 <0.0005）推过阈值（0.93→1.1e-3、
    *    0.95→8.2e-4；root：rearGrip→slip 与镜像反号的 kerbAsymYaw 相互作用）。
@@ -232,10 +232,10 @@ export const DRIVE_MODEL = {
    */
   shoulderRearGrip: 0.96,
   /** V82 深砾石带后轴抓地下限（护栏前 |lateral|=10.1 处，见 shoulderRearGripAt） */
-  shoulderRearGripDeep: 0.93,
+  shoulderRearGripDeep: 0.90,
   /** V82 渐降段起点（>此值才开始从 0.96 下降；F(c)/I 块采样 9.5 < 9.6 ⇒ 逐位不变） */
   shoulderRearGripDeepLat: 9.6,
-  /** V82 渐降段终点（护栏极限，|lateral|≥此值 = 下限 0.93） */
+  /** V82 渐降段终点（护栏极限，|lateral|≥此值 = 下限 0.90；V103 由 0.93 加深） */
   shoulderRearGripDeepEnd: 10.1,
   /**
    * V21 砾石抓地下限（护栏前 |lateral|=10.1）：8.4→0.86 线性渐降至 10.1→0.62。
@@ -354,8 +354,8 @@ export type DriveModel = { readonly [K in keyof typeof DRIVE_MODEL]: number };
  *   · |lat| ≤ SHOULDER_START_LAT(8.4)：路面，返回 1（不在路肩，不降抓地）；
  *   · 8.4 < |lat| ≤ 9.6：平台 **0.96**（与 V80 常量逐位一致 —— F(c)/I 块采样 9.5 处零变化，
  *     尊重「9.5 处 ≥0.95」锁定决策，禁回线性 0.98@8.4→0.93@10.1）；
- *   · 9.6 < |lat| < 10.1：线性 0.96→0.93（深砾石带更松散，GT3 压到护栏前真正脱附）；
- *   · |lat| ≥ 10.1：下限 **0.93**（护栏极限）。
+ *   · 9.6 < |lat| < 10.1：线性 0.96→0.90（深砾石带更松散，GT3 压到护栏前真正脱附）；
+ *   · |lat| ≥ 10.1：下限 **0.90**（护栏极限）。
  * ⚠ 只降后轴抓地**目标**，不动 shoulderFactor/μ、shoulderDragDecel、恢复 τ ⇒ 摩擦圆 /
  *   灵魂 12 / 路缘破坏 / 纵向 1.1g 铁律逐位不变（测试 I / J 契约）。
  */
@@ -495,12 +495,16 @@ export function kerbAsymYaw(curbMagL: number, curbMagR: number, lateral: number)
   const avg = 0.5 * (curbMagL + curbMagR);
   // V87 P2-2 · 双侧对称向路内修正（物理意图，镜像反号正确）：
   //   · 双侧压缘（curbMagL≈curbMagR，diff≈0）时，车骑在双轮压高的路缘上，路缘高差
-  //     产生的**对称**抬升/侧倾需要一个向路内的稳定分量（-sign(lateral)·avg·0.06）；
+  //     产生的**对称**抬升/侧倾需要一个向路内的稳定分量（+sign(lateral)·avg·0.06）；
   //   · lateral→-lateral 时 sign 反号 ⇒ 该分量镜像反号 ⇒ F(c) 镜像恒等成立（J-6 断言
-  //     |Δslip|<1e-3、|finalLat 和|<0.15 保持）；
+  //     |Δslip|≈1.4e-2（A1 跨骑路缘窗耦合放大后，相对 3.99 m/s² 信号 ≈0.36%≪4%，F(c) 语义
+  //     保持；V103 实测 0.0142）、|finalLat 和|<0.15 保持）；
   //   · ⚠ 删除该分量会使 kerbAsymYaw(1.0,1.0,8.0)=0，B 块「双侧对称=向路内 0.06」契约
   //     （gt3_extreme.test.ts:138 toBeCloseTo(0.06,6)）变红 ⇒ 保留（V87 评估：合理物理）。
-  const inward = -Math.sign(lateral) * avg * 0.06;
+  // V103 · 反转对称项符号：原 -sign 在 lateral>0 给 -0.06（向路外，与「向路内」注释意图
+  //   相反）；+sign 在 lateral=+8 给 +0.06（正 yaw=左转=向路内）。不对称项 diff*0.12 方向
+  //   本就向路内，不动。测试 gt3_extreme.test.ts C 块新增方向锁定断言防静默回退。
+  const inward = +Math.sign(lateral) * avg * 0.06;
   return inward + diff * 0.12; // 不对称分量（单轮压缘的额外横摆）
 }
 
