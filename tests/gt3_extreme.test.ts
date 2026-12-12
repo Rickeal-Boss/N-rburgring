@@ -568,6 +568,13 @@ describe('F · 压路肩/砾石滚动阻力（V76 GT3 极端工况拟真）', ()
     const bound = SHOULDER.dragDecelMs2 * 1.8 + 0.3;
     expect(bound).toBeCloseTo(4.8, 6);
     expect(bound).toBeGreaterThan(SHOULDER.dragDecelMs2 * 1.2 + 0.3); // 单调：dragDecel↑ ⇒ bound↑
+    // ④b V104 · F(a) 因果标定（外审 §七/§八.3）：上界相对**实测信号**的因果约束。V103 实测
+    //   extra≈3.99 m/s²（lat=9.5 满深度、跨骑路缘窗 + 向路内踢击），上界 4.8 必须落在
+    //   实测信号的 [1.05, 1.25] 带内 —— 锁死派生乘子 1.8 不可随手改（改 2.0 ⇒ 5.3 超 1.25 带红；
+    //   改 1.6 ⇒ 4.3 仍在带内、但 toBeCloseTo(4.8) 已锁绝对值）。相对信号而非绝对，防
+    //   dragDecelMs2 被整体放大后上界仍「看似够大」的无成本放宽。
+    expect(bound).toBeGreaterThan(3.99 * 1.05);
+    expect(bound).toBeLessThan(3.99 * 1.25);
     // ⑤ 镜像残差 / 信号之比 ≪ 4%（V103 实测 0.0142/3.99≈0.36%）—— F(c) 语义仍保持
     const onRoad = coastDecel(0);
     const right = coastDecel(9.5);

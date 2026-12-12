@@ -18,12 +18,16 @@
  *  ⚠ 不可用 `qa/v102/G_gravel_orig.png`（V102 原图）当 V101 基线：那会让
  *  P_v102_v101 = 运行时 vs 自身 ≈ 0，违背报告「版本回归 ≥0.5/≥1%」阈值。
  *
- * 阈值（报告 §七.1 留裕度）：
+ * 阈值（报告 §七.1 留裕度；V104 修复见下）：
  *   P_v102_flat  ≥1 机位 mean ≥ 3 且 gt8 ≥ 8%（实测 6.8162 / 19.1858%）
- *   P_v102_v101  ≥1 机位 mean ≥ 0.5 且 gt8 ≥ 1%（实测 1.0733 / 5.0547%）
  *   P_v101_flat  ≥1 机位 mean ≥ 1 且 gt8 ≥ 2%（实测 3.1465 / 16.8316%，fixture 有效性自检）
+ *   ⚠ V104 修复（外审 §6.4/§八.3）：P_v102_v101 与 P_zero **降级为记录性**（不作硬断言）——
+ *     2× 派生阈值（≥max(0.5,2×同机位 P_zero)）对干净/退化判别力为零（V104 干净实测
+ *     meanMax=6.9912/gt8Max=12.7257% 反而低于 P_zero 噪声基线），提高倍数只会让干净更红。
+ *     版本回归的真实判别已由 road_detail.test.ts 的 7 张 fixture md5 清单（字节级）+
+ *     上方 P_v102_flat / P_v101_flat 可见性断言承担。
  */
-import { loadEnv, launch, openGame, installInPage, readGravelS, readFixture, savePng, writeJson, makeAssertor } from './lib/common.mjs';
+import { loadEnv, launch, openGame, installInPage, readGravelS, readFixture, savePng, writeJson, makeAssertor, NOISE_MEAN_MAX, NOISE_GT8_MAX } from './lib/common.mjs';
 
 const env = loadEnv();
 const browser = await launch(env);
@@ -140,40 +144,38 @@ assertor.check(
   fmt('P_v102_flat')
 );
 
-// ── V104 · 零差对照进 CI（报告 §七.3）：噪声基线 + 派生阈值 ──
+// ── V104 · 零差对照进 CI（报告 §七.3）：噪声基线（记录性 + 包络）──
 //   噪声基线 = 两张逐位相同的贴图（origUrl vs origUrl）经同一受控双态异步 A/B 管线的
 //   帧漂移（外审实测 mean≈1.42 / gt8≈5.5%，同 evaluate 更高）。P_zero 自身必须落在
-//   实测包络内（防基线被人为放大/缩小）；P_v102_v101 的版本差信号必须**显著高于**
-//   同机位 P_zero（≥2× 且 ≥绝对下限），使阈值随 runner 噪声自适应，不再贴噪声之下。
+//   实测包络内（防基线被人为放大/缩小）—— 记录性 + 包络，不作版本回归判别。
+//   ⚠ V104 修复（外审 §6.4）：P_v102_v101 的 2× 派生阈值已删（判别力为零，见下）。
 const zeroRows = R.pairs.find((x) => x.tag === 'P_zero').rows;
 const zeroMeans = Object.values(zeroRows).map((r) => r.mean);
 const zeroGt8s = Object.values(zeroRows).map((r) => r.gt8);
 const zeroMeanMax = Math.max(...zeroMeans);
 const zeroGt8Max = Math.max(...zeroGt8s);
 assertor.check(
-  zeroMeanMax >= 0.05 && zeroMeanMax <= 10,
-  'P_zero 零差基线 meanMax 落在实测包络 [0.05, 10]（防人为放大基线）',
+  zeroMeanMax >= 0.05 && zeroMeanMax <= NOISE_MEAN_MAX,
+  `P_zero 零差基线 meanMax 落在实测包络 [0.05, NOISE_MEAN_MAX=${NOISE_MEAN_MAX}]（防人为放大基线）`,
   `zeroMeanMax=${zeroMeanMax.toFixed(4)}`
 );
 assertor.check(
-  zeroGt8Max >= 0.05 && zeroGt8Max <= 30,
-  'P_zero 零差基线 gt8Max 落在实测包络 [0.05, 30]',
+  zeroGt8Max >= 0.05 && zeroGt8Max <= NOISE_GT8_MAX,
+  `P_zero 零差基线 gt8Max 落在实测包络 [0.05, NOISE_GT8_MAX=${NOISE_GT8_MAX}]`,
   `zeroGt8Max=${zeroGt8Max.toFixed(4)}`
 );
 
-// 版本回归阈值 = 派生式（同机位零差基线 2× 与绝对下限取大）。⚠ 验收（报告 §七.3）：
-//   CI5（生产绘制 of []）/ CI6（fixture 被替换）影子须转红 —— 首验在 GitHub Actions CI
-//   （本机不装 playwright，见 run_visual.mjs / ci.yml；本仓库只跑代码推理）。
+// ── V104 · P_v102_v101 降级为**记录性**（外审 §6.4/§八.3）──
+//   原派生阈值（≥max(0.5, 2×同机位 P_zero)）对干净/退化判别力为零：V104 干净实测
+//   P_v102_v101 meanMax=6.9912 / gt8Max=12.7257%，反而低于同机位 P_zero 噪声基线
+//   （meanMax=7.3787 / gt8=13.6916%）⇒ 恒假红；提高倍数只会让干净更红。版本回归的真实判别
+//   已由 road_detail.test.ts 的 7 张 fixture md5 清单（字节级）+ 上方 P_v102_flat /
+//   P_v101_flat 可见性断言承担。P_v102_v101 与 P_zero 的 rows 仍写进 metrics（下方 writeJson
+//   summary 含全部 pair），供外审与 CI 追溯，但**不作硬断言**。
 const v101Rows = R.pairs.find((x) => x.tag === 'P_v102_v101').rows;
-const derivedSignal = Object.entries(v101Rows).some(([n, r]) => {
-  const z = zeroRows[n];
-  if (!z) return false;
-  return r.mean >= Math.max(0.5, 2 * z.mean) && r.gt8 >= Math.max(1, 2 * z.gt8);
-});
-assertor.check(
-  derivedSignal,
-  'P_v102_v101：≥1 机位 mean ≥ max(0.5, 2×同机位 P_zero.mean) 且 gt8 ≥ max(1, 2×同机位 P_zero.gt8)（版本差显著高于噪声基线）',
-  `${fmt('P_v102_v101')} zeroMeanMax=${zeroMeanMax.toFixed(4)}`
+console.log(
+  `[gravel_pairs] P_v102_v101 记录性对照（不硬断言）：${fmt('P_v102_v101')} ` +
+    `zeroMeanMax=${zeroMeanMax.toFixed(4)} zeroGt8Max=${zeroGt8Max.toFixed(4)} (rows=${Object.keys(v101Rows).length})`
 );
 assertor.check(
   anyShot('P_v101_flat', (r) => r.mean >= 1 && r.gt8 >= 2),

@@ -26,7 +26,7 @@ import { mergeSafe } from '../util/geo';
 import { makeLcg } from '../util/math';
 import { canvasTexture, makeCanvas } from '../util/canvasTex';
 import { terrainPoint } from './Landscape';
-import { mountainRise, SUED_MOUNTAIN } from '../track/surface';
+import { mountainRise, SUED_MOUNTAIN, SHOULDER_OUTER } from '../track/surface';
 import { LodSplitter } from './Track';
 import { createAshlarTexture } from './scene/ashlarTexture';
 
@@ -910,7 +910,7 @@ export class Scenery {
     for (let i = 0; i < SHRUB_COUNT; i++) {
       const s = RND2() * L;
       const side = RND2() < 0.5 ? -1 : 1;
-      const lateral = side * Math.max(13 + RND2() * 15, guardrailLateral(s) + 1.0);
+      const lateral = side * Math.max(SHOULDER_OUTER + 1.4 + RND2() * 15, guardrailLateral(s) + 1.0);
       terrainPoint(s, lateral, p);
       p.y += 0.22;
       e.set(0, RND2() * Math.PI * 2, 0);
@@ -953,7 +953,7 @@ export class Scenery {
     for (let i = 0; i < GRASS_COUNT; i++) {
       const s = RND2() * L;
       const side = RND2() < 0.5 ? -1 : 1;
-      const lateral = side * Math.max(12 + RND2() * 8, guardrailLateral(s) + 0.6);
+      const lateral = side * Math.max(SHOULDER_OUTER + 0.8 + RND2() * 8, guardrailLateral(s) + 0.6);
       terrainPoint(s, lateral, p);
       p.y -= 0.02;
       e.set(0, RND2() * Math.PI * 2, 0);

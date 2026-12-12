@@ -698,6 +698,9 @@ describe('V104 · CI 视觉守卫结构护栏（守卫自身 · 报告 §七.1 P
     expect(ci).toMatch(/Upload visual QA artifacts \(on failure\)/);
     expect(ci).toMatch(/if: failure\(\)/);
     expect(ci).toMatch(/path: \.qa\/visual/);
+    // V104 · playwright 真 pin（防回退无 pin：chromium/SwiftShader 随上游漂移破坏像素守卫）
+    expect(ci).toMatch(/npm i --no-save playwright@\$\{PLAYWRIGHT_PIN\}/);
+    expect(ci).toMatch(/PLAYWRIGHT_PIN: 1\.49\.1/);
   });
 
   it('package.json：test:visual script 存在（CI3 影子：删 script ⇒ job 恒绿）', () => {
@@ -714,25 +717,32 @@ describe('V104 · CI 视觉守卫结构护栏（守卫自身 · 报告 §七.1 P
     expect(runVisual).toMatch(/process\.exitCode = failed\.length === 0 \? 0 : 1/);
   });
 
-  it('gravel_pairs.mjs：阈值字面量不被静默改零 + P_zero 零差对照与派生阈值在（报告 §七.3）', () => {
+  it('gravel_pairs.mjs：阈值字面量不被静默改零 + P_zero 包络(常量单源) + P_v102_v101 降级记录性（报告 §七.3/V104）', () => {
     // P_v102_flat / P_v101_flat 绝对下限（保留，防改 0 恒真）
     expect(gravelPairs).toMatch(/r\.mean >= 3 && r\.gt8 >= 8/);
     expect(gravelPairs).toMatch(/r\.mean >= 1 && r\.gt8 >= 2/);
-    // P_zero 零差对照（V104 新增）—— 阈值本身锁定
+    // P_zero 零差对照（V104 新增）—— 仍作记录性 + 包络（不删 pair）
     expect(gravelPairs).toMatch(/\['P_zero', '零差对照：origUrl vs origUrl/);
-    // 派生阈值：2×同机位 P_zero（防「阈值改 0」恒真）
-    expect(gravelPairs).toMatch(/Math\.max\(0\.5, 2 \* z\.mean\)/);
-    expect(gravelPairs).toMatch(/Math\.max\(1, 2 \* z\.gt8\)/);
-    // P_zero 包络断言（防基线被人为放大）
-    expect(gravelPairs).toMatch(/zeroMeanMax >= 0\.05 && zeroMeanMax <= 10/);
-    expect(gravelPairs).toMatch(/zeroGt8Max >= 0\.05 && zeroGt8Max <= 30/);
+    // P_v102_v101 仍记录进 metrics（pair 保留），但不再作派生硬断言
+    expect(gravelPairs).toMatch(/\['P_v102_v101', 'V102 原图 vs V101 原图贴图/);
+    // V104 · 派生阈值已删（外审 §6.4：判别力为零）—— 锁「不出现」，防回退恒假红
+    expect(gravelPairs).not.toMatch(/Math\.max\(0\.5, 2 \* z\.mean\)/);
+    expect(gravelPairs).not.toMatch(/Math\.max\(1, 2 \* z\.gt8\)/);
+    // P_zero 包络断言（防基线被人为放大）—— 统一噪声常量单源化
+    expect(gravelPairs).toMatch(/zeroMeanMax >= 0\.05 && zeroMeanMax <= NOISE_MEAN_MAX/);
+    expect(gravelPairs).toMatch(/zeroGt8Max >= 0\.05 && zeroGt8Max <= NOISE_GT8_MAX/);
+    // 统一噪声常量单源（common.mjs 必须导出，防字面量散落回 10/30）
+    expect(common).toMatch(/export const NOISE_MEAN_MAX = 10/);
+    expect(common).toMatch(/export const NOISE_GT8_MAX = 30/);
   });
 
-  it('visual_ab.mjs：A_detail 阈值 + D_v103 零差对照 + 法线通道移除（报告 §七.2）', () => {
+  it('visual_ab.mjs：A_detail 阈值 + D_v103 宽松包络 + 法线通道移除（报告 §七.2/V104）', () => {
     expect(visualAb).toMatch(/chase\.gt8 >= 0\.9 && chase\.max >= 45/);
-    // D_v103：生产锐缘 albedo 零差对照（ALBEDO_SWAP 影子须转红）
+    // D_v103：生产锐缘 albedo 零差对照（ALBEDO_SWAP 影子须转红）—— V104 降级为宽松包络
     expect(visualAb).toMatch(/D_v103/);
-    expect(visualAb).toMatch(/d103Chase\.mean < 0\.01/);
+    expect(visualAb).toMatch(/d103Chase\.mean < NOISE_MEAN_MAX/);
+    // 零差不再断言 mean<0.01（噪声不兼容，外审 §6.4）—— 锁「不出现」
+    expect(visualAb).not.toMatch(/d103Chase\.mean < 0\.01/);
     // 法线通道移除断言（V99 契约，防回退）
     expect(visualAb).toMatch(/hasNormalMap/);
     expect(visualAb).toMatch(/NORMAL_STRENGTH/);
@@ -785,5 +795,71 @@ describe('V104 · 像素守卫基准 md5 清单（防基准被整体替换 · �
       expect(createHash('md5').update(buf).digest('hex')).toBe(md5);
       expect(buf.length).toBe(bytes);
     }
+  });
+});
+
+describe('V104 · 元断言（守卫的守卫 · 报告 §七.1 P0）', () => {
+  /**
+   * 背景（外审 §4.1 / §八.3 + V103 元断言范式）：V104 在 road_detail.test.ts 加了
+   * 「CI 视觉守卫结构护栏」describe（7 it）与「像素守卫基准 md5 清单」describe（1 it），
+   * 在 gt3_extreme.test.ts 加了「(e) F(e) 基线重定因果账本」it —— 但这三个目标自身无护栏
+   * （删掉任何一个，其余单测仍全绿 ⇒ 影子）。本块按 V103 的 A↔B 双向互锁范式给这三个目标
+   * 装「存在性 + 计数」元断言：
+   *   · 元断言 A：锁结构护栏 describe（出现 1 次 + 块内 it( 计数 7）+ 锁 F(e) it（1 次）+ 锁 B 反自证；
+   *   · 元断言 B：锁 md5 清单 describe（出现 1 次 + 块内 it( 计数 1）+ 锁 F(e) it（1 次）+ 锁 A 反自证。
+   * 互锁：A 体内抽 B 函数体切片断言含关键串，B 体内抽 A 函数体切片断言含关键串（防「删任一
+   * 目标仍全绿」与「留名清空体」两阶段绕过）。⚠ 定位声明串用**字符串拼接**（V103 元断言范式），
+   * 避免元断言体内同名子串自证。验收：删除任意一个 describe/it → 单测红。
+   */
+  const SRC = readFileSync(resolve(ROOT, 'tests/road_detail.test.ts'), 'utf8');
+  const GT = readFileSync(resolve(ROOT, 'tests/gt3_extreme.test.ts'), 'utf8');
+  // 字符串拼接：const 定义在源码里被拆成两段，完整声明串只出现在真实 describe/it 声明处，
+  // 使下面的 indexOf/split 不会被本块自身的常量定义自证命中。
+  const GUARD_MARK = "describe('V104 · CI 视觉守卫" + "结构护栏";
+  const MD5_MARK = "describe('V104 · 像素守卫基准" + " md5 清单";
+  const FE_MARK = "it('(e) V104 · 基线重定" + "因果账本";
+
+  it('V104 元断言 A · 锁结构护栏 describe(1×/7it) + 锁 F(e) 因果账本 it(1×) + 锁 B 反自证', () => {
+    // ① 结构护栏 describe：出现 1 次，块内 it( 计数 = 7
+    expect(SRC.split(GUARD_MARK).length - 1).toBe(1);
+    const gStart = SRC.indexOf(GUARD_MARK);
+    expect(gStart).toBeGreaterThanOrEqual(0);
+    const gEnd = SRC.indexOf('\n});', gStart);
+    expect(gEnd).toBeGreaterThan(gStart);
+    const gBody = SRC.slice(gStart, gEnd);
+    expect((gBody.match(/\n  it\(/g) || []).length).toBe(7);
+    // ② F(e) 因果账本 it：出现 1 次（gt3_extreme.test.ts）
+    expect(GT.split(FE_MARK).length - 1).toBe(1);
+    // ③ 反自证（B3/C1b）：锁 B（md5 describe）函数体切片含关键串 —— 防「B 留名清空体」两阶段绕过
+    const bStart = SRC.indexOf(MD5_MARK);
+    expect(bStart).toBeGreaterThanOrEqual(0);
+    const bEnd = SRC.indexOf('\n});', bStart);
+    expect(bEnd).toBeGreaterThan(bStart);
+    expect(SRC.slice(bStart, bEnd)).toMatch(/V104 · 像素守卫基准/);
+    // ④ 元断言自身存在（Q4 影子：删掉任一元断言 it 仍全绿；A 锁 B 也在）
+    expect(SRC.match(/it\('V104 元断言 [AB] ·/g)?.length).toBe(2);
+    console.log('[V104] 元断言 A：结构护栏 describe=1×/7it · F(e)=1× · 锁 B 反自证 全锁定');
+  });
+
+  it('V104 元断言 B · 锁 md5 清单 describe(1×/1it) + 锁 F(e) 因果账本 it(1×) + 锁 A 反自证', () => {
+    // ① md5 清单 describe：出现 1 次，块内 it( 计数 = 1
+    expect(SRC.split(MD5_MARK).length - 1).toBe(1);
+    const mStart = SRC.indexOf(MD5_MARK);
+    expect(mStart).toBeGreaterThanOrEqual(0);
+    const mEnd = SRC.indexOf('\n});', mStart);
+    expect(mEnd).toBeGreaterThan(mStart);
+    const mBody = SRC.slice(mStart, mEnd);
+    expect((mBody.match(/\n  it\(/g) || []).length).toBe(1);
+    // ② F(e) 因果账本 it：出现 1 次（gt3_extreme.test.ts）
+    expect(GT.split(FE_MARK).length - 1).toBe(1);
+    // ③ 反自证（B3/C1b）：锁 A（结构护栏 describe）函数体切片含关键串 —— 防「A 留名清空体」
+    const aStart = SRC.indexOf(GUARD_MARK);
+    expect(aStart).toBeGreaterThanOrEqual(0);
+    const aEnd = SRC.indexOf('\n});', aStart);
+    expect(aEnd).toBeGreaterThan(aStart);
+    expect(SRC.slice(aStart, aEnd)).toMatch(/V104 · CI 视觉守卫/);
+    // ④ 元断言自身存在（Q4 影子：删掉任一元断言 it 仍全绿；B 锁 A 也在）
+    expect(SRC.match(/it\('V104 元断言 [AB] ·/g)?.length).toBe(2);
+    console.log('[V104] 元断言 B：md5 清单 describe=1×/1it · F(e)=1× · 锁 A 反自证 全锁定');
   });
 });

@@ -50,15 +50,52 @@ if (!process.env.VISUAL_BASE) {
   server.stderr.on('data', (d) => process.stderr.write(`[vite!] ${d}`));
 }
 
+/**
+ * V104 · `#loading` 遮罩预探（报告 §七.6）：HTTP 200 只说明 dev server 已响应，不代表页面
+ * 已挂载 app 壳（`#loading` 遮罩仍在 / 首帧未编译）。⚠ 编排进程是纯 Node、无浏览器，无法探
+ * DOM 的 `#loading.done` 类（那是运行时由 src/main.ts 在 Game 就绪后添加）—— 此预探只能做
+ * **壳级**检查：fetch 页面 HTML，确认含 `id="loading"`（加载遮罩元素 = app 壳已服务，非错误页），
+ * 防止在 dev server 返回错误页/尚未服务 app 壳时提前 spawn 脚本截图拍到 loading 遮罩。
+ * 真正的 `.done` 就绪栅栏由各脚本 `openGame` 的 waitForFunction（240s/420s 超时）兜底。
+ * ⚠ 本预探**尽力而为**（若 200 已就绪可跳过）：壳级检查失败不阻断就绪判定，仅记录警告。
+ */
+async function probeLoadingShell(base) {
+  try {
+    const r = await fetch(base + '/', { method: 'GET' });
+    if (!r.ok) return { ok: false, reason: `HTTP ${r.status}` };
+    const html = await r.text();
+    return html.includes('id="loading"')
+      ? { ok: true, reason: 'app shell served（含 #loading 遮罩元素）' }
+      : { ok: false, reason: 'app shell 缺 id="loading"' };
+  } catch (e) {
+    return { ok: false, reason: String(e?.message ?? e) };
+  }
+}
+
 async function waitReady(base, timeoutMs) {
   // ⚠ 报告 §七.6：只探 HTTP 200 不等 vite optimize deps —— 真正的就绪栅栏由各脚本
   // `openGame` 内的 `#loading.done` waitForFunction（240s/420s 超时）兜底；此处只需确认
   // dev server 已起（spawn 后未 crash），避免脚本在 server 未就绪时提前失败。
   const deadline = Date.now() + timeoutMs;
+  let shellProbed = false;
   while (Date.now() < deadline) {
     try {
       const r = await fetch(base + '/', { method: 'GET' });
-      if (r.ok) return true;
+      if (r.ok) {
+        // V104 · `#loading` 遮罩预探（一次性，尽力而为）：HTTP 200 后做一次壳级检查，确认
+        // dev server 已服务含 `id="loading"` 的 app 壳（非错误页），避免 spawn 脚本时页面仍在
+        // loading 遮罩/未编译。真正的 `.done` 栅栏由各脚本 openGame 兜底。
+        if (!shellProbed) {
+          shellProbed = true;
+          const shell = await probeLoadingShell(base);
+          if (shell.ok) {
+            console.log(`[run_visual] ${shell.reason}`);
+          } else {
+            console.warn(`[run_visual] #loading 遮罩预探未通过（${shell.reason}）—— 继续（真栅栏由 openGame 兜底）`);
+          }
+        }
+        return true;
+      }
     } catch {
       /* 未就绪，重试 */
     }

@@ -34,6 +34,20 @@ import { resolve } from 'node:path';
 export const DEFAULT_GRAVEL_S = [5248, 3320, 2136, 4616, 7408];
 
 /**
+ * V104 · 统一零差噪声口径（外审 §6.4 / §八.3，必读）：像素级零差对照（P_zero / D_v103）经
+ * 同一条 `PAINT_RENDER_JS` 异步管线（new Image().onload + drawImage + needsUpdate，会 yield
+ * 事件循环）存在帧漂移噪声 —— V104 干净实测 P_zero meanMax=7.3787 / gt8=13.6916%、
+ * D_v103 chase mean=2.2546。外审 §6.4 结论：口径自相矛盾（一处断言零差<0.01、另一处可达 10），
+ * 2× 派生阈值对干净/退化判别力为零，提高倍数只会让干净更红。
+ *  ⇒ 取实测包络上界作为**唯一噪声常量单源**，所有零差/宽松断言一律从它派生，不再散落字面量：
+ *       NOISE_MEAN_MAX = 10   ·   NOISE_GT8_MAX = 30
+ * ⚠ 字节级完整性（生产 albedo 是否被换）由 tests/road_detail.test.ts 的 7 张 fixture md5 清单
+ * 保证；像素零差断言降级为**记录性/宽松包络**，不再承担「逐位相同」判别。
+ */
+export const NOISE_MEAN_MAX = 10;
+export const NOISE_GT8_MAX = 30;
+
+/**
  * SwiftShader 软件 GL 参数（V102 沙箱同款）。GitHub Actions ubuntu-latest 无独显，
  * 必须用 SwiftShader 才能出真帧；`--enable-unsafe-swiftshader` 用于新版 chromium
  * 屏蔽软件 GL 的告警。

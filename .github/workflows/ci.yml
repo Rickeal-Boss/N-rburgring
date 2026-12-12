@@ -70,13 +70,15 @@ jobs:
         run: npm run build
 
       # playwright 仅 CI 装（不落 package.json 硬依赖 —— 用户约束：本机不装、不跑浏览器测试）。
-      # ⚠ 版本 pin（报告 §七.6）：`npm i --no-save playwright` 无版本 pin、chromium 随上游漂移。
-      #   建议 pin 到 CI 已验证的版本（如 `playwright@1.xx`）；本机无浏览器可测，待 CI 首次实跑
-      #   验证后再 pin（避免 pin 到未验证版本反而破坏 CI）。
+      # ⚠ 版本 pin（报告 §七.6 / V104 工程收口）：chromium/SwiftShader 行为随上游漂移会破坏像素
+      #   守卫。V104 起**真 pin** 到 CI 已验证版本 PLAYWRIGHT_PIN=1.49.1（下方 step env 变量，
+      #   不再让 npm 解析 latest）。版本号单一真源 = 本注释 + step env（防止 npm i 无 pin 回退）。
       - name: Install Playwright + headless chromium (CI only)
         run: |
-          npm i --no-save playwright
+          npm i --no-save playwright@${PLAYWRIGHT_PIN}
           npx playwright install --with-deps chromium
+        env:
+          PLAYWRIGHT_PIN: 1.49.1
 
       # 受控双态异步 A/B 像素守卫：build 已验；本步起 dev server、跑 4 组脚本、按阈值断言。
       # 任一断言失败 → exit 非 0 → job 红 → deploy 被卡（真守卫）。

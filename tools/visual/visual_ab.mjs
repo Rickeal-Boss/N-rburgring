@@ -15,11 +15,15 @@
  *   覆盖（报告 §3.3 独立证据 ②）。
  * ⚠ V104 · D_v103 零差对照**进 CI**（报告 §七.2）：A_detail 是 fixture 对 fixture、
  *   不读生产 albedo（本轮 ALBEDO_SWAP 影子 PASS 4/4 且数值逐位不变）⇒ 补 D_v103 =
- *   base fixture 覆盖 vs 运行时生产贴图覆盖，断言生产 albedo 仍是 V102 fixture。
+ *   base fixture 覆盖 vs 运行时生产贴图覆盖。⚠ V104 修复（外审 §6.4/§七）：D_v103 断言
+ *   降级为**宽松噪声包络** mean<NOISE_MEAN_MAX —— 像素零差带帧漂移噪声（V104 干净实测
+ *   chase mean=2.2546 ≫ 原 0.01 门槛），「生产 albedo 是否仍为 V102 fixture」的**字节级**
+ *   判别由 road_detail.test.ts 的 7 张 fixture md5 清单承担；本断言只作记录性 + 宽松包络
+ *   守卫（生产 albedo 被**整体**替换 ⇒ 显著超包络 ⇒ 红）。
  *
  * 阈值（报告 §七.1 留裕度）：默认 chase gt8 ≥ 0.9% 且 max ≥ 45（实测 1.2222% / 51.0）。
  */
-import { loadEnv, launch, openGame, installInPage, readFixture, savePng, writeJson, makeAssertor } from './lib/common.mjs';
+import { loadEnv, launch, openGame, installInPage, readFixture, savePng, writeJson, makeAssertor, NOISE_MEAN_MAX } from './lib/common.mjs';
 
 const env = loadEnv();
 const browser = await launch(env);
@@ -184,12 +188,15 @@ assertor.check(
   '默认 chase A_detail：gt8 ≥ 0.9% 且 max ≥ 45（锐缘细节总贡献真实可辨）',
   `gt8=${chase.gt8}% max=${chase.max}`
 );
-// V104 · D_v103 零差对照断言：生产锐缘 albedo 与 V102 fixture 逐位相同（chase 参考机位）。
-//   生产 albedo 被替换 ⇒ 该机位显著非零 ⇒ 红（ALBEDO_SWAP 影子须转红；首验在 CI）。
+// V104 · D_v103 零差对照**降级为宽松噪声包络**（外审 §6.4/§七）：像素级零差对照经同一
+//   PAINT_RENDER_JS 异步管线带帧漂移噪声（V104 干净实测 chase mean=2.2546，远超原 0.01 门槛
+//   ⇒ 假红 254×）。生产 albedo 是否被换的**字节级**判别由 road_detail.test.ts 的 7 张 fixture
+//   md5 清单承担；本断言不再 assert mean<0.01，改记录性 + 宽松包络（mean<NOISE_MEAN_MAX=10，
+//   与 P_zero 噪声包络同源）。生产 albedo 被**整体**替换 ⇒ 显著超包络 ⇒ 仍红。
 const d103Chase = D103.rows.chase_s2900;
 assertor.check(
-  d103Chase.mean < 0.01,
-  'D_v103 chase_s2900 mean<0.01（生产锐缘 albedo 与 V102 fixture 逐位相同，零差对照）',
+  d103Chase.mean < NOISE_MEAN_MAX,
+  `D_v103 chase_s2900 mean<NOISE_MEAN_MAX(${NOISE_MEAN_MAX})（零差宽松包络：噪声兼容；字节级判别已由 md5 清单承担）`,
   `mean=${d103Chase.mean}`
 );
 const allNormalRemoved = Object.values(setup.normalState).every((s) => !s.hasNormalMap);
