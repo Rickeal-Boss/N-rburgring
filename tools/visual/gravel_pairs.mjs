@@ -68,7 +68,11 @@ if (!setup.found) {
 const pairs = [
   ['P_v102_flat', 'V102 原图 vs 纯色（受控双态 Image.onload）', ['origUrl', 'flatUrl']],
   ['P_v101_flat', 'V101 原图贴图 vs 纯色（受控双态 Image.onload）', ['v101Tex', 'flatUrl']],
-  ['P_v102_v101', 'V102 原图 vs V101 原图贴图（受控双态 Image.onload）', ['origUrl', 'v101Tex']]
+  ['P_v102_v101', 'V102 原图 vs V101 原图贴图（受控双态 Image.onload）', ['origUrl', 'v101Tex']],
+  // V104 · 报告 §七.3 · 零差对照：origUrl vs origUrl（逐位相同）经同一受控双态异步 A/B
+  // 管线，量出**同机位**帧漂移噪声基线（外审实测 mean≈1.42 / gt8≈5.5%）。版本回归阈值
+  // 不再贴噪声之下，而是「信号 ≥ 2× 同机位零差基线」（随 runner 噪声自适应）。
+  ['P_zero', '零差对照：origUrl vs origUrl（受控双态帧漂移噪声基线）', ['origUrl', 'origUrl']]
 ];
 
 const R = {
@@ -135,10 +139,41 @@ assertor.check(
   'P_v102_flat：≥1 机位 mean≥3 且 gt8≥8%（V102 贴图清晰可见）',
   fmt('P_v102_flat')
 );
+
+// ── V104 · 零差对照进 CI（报告 §七.3）：噪声基线 + 派生阈值 ──
+//   噪声基线 = 两张逐位相同的贴图（origUrl vs origUrl）经同一受控双态异步 A/B 管线的
+//   帧漂移（外审实测 mean≈1.42 / gt8≈5.5%，同 evaluate 更高）。P_zero 自身必须落在
+//   实测包络内（防基线被人为放大/缩小）；P_v102_v101 的版本差信号必须**显著高于**
+//   同机位 P_zero（≥2× 且 ≥绝对下限），使阈值随 runner 噪声自适应，不再贴噪声之下。
+const zeroRows = R.pairs.find((x) => x.tag === 'P_zero').rows;
+const zeroMeans = Object.values(zeroRows).map((r) => r.mean);
+const zeroGt8s = Object.values(zeroRows).map((r) => r.gt8);
+const zeroMeanMax = Math.max(...zeroMeans);
+const zeroGt8Max = Math.max(...zeroGt8s);
 assertor.check(
-  anyShot('P_v102_v101', (r) => r.mean >= 0.5 && r.gt8 >= 1),
-  'P_v102_v101：≥1 机位 mean≥0.5 且 gt8≥1%（V102 对比度相对 V101 真实提升）',
-  fmt('P_v102_v101')
+  zeroMeanMax >= 0.05 && zeroMeanMax <= 10,
+  'P_zero 零差基线 meanMax 落在实测包络 [0.05, 10]（防人为放大基线）',
+  `zeroMeanMax=${zeroMeanMax.toFixed(4)}`
+);
+assertor.check(
+  zeroGt8Max >= 0.05 && zeroGt8Max <= 30,
+  'P_zero 零差基线 gt8Max 落在实测包络 [0.05, 30]',
+  `zeroGt8Max=${zeroGt8Max.toFixed(4)}`
+);
+
+// 版本回归阈值 = 派生式（同机位零差基线 2× 与绝对下限取大）。⚠ 验收（报告 §七.3）：
+//   CI5（生产绘制 of []）/ CI6（fixture 被替换）影子须转红 —— 首验在 GitHub Actions CI
+//   （本机不装 playwright，见 run_visual.mjs / ci.yml；本仓库只跑代码推理）。
+const v101Rows = R.pairs.find((x) => x.tag === 'P_v102_v101').rows;
+const derivedSignal = Object.entries(v101Rows).some(([n, r]) => {
+  const z = zeroRows[n];
+  if (!z) return false;
+  return r.mean >= Math.max(0.5, 2 * z.mean) && r.gt8 >= Math.max(1, 2 * z.gt8);
+});
+assertor.check(
+  derivedSignal,
+  'P_v102_v101：≥1 机位 mean ≥ max(0.5, 2×同机位 P_zero.mean) 且 gt8 ≥ max(1, 2×同机位 P_zero.gt8)（版本差显著高于噪声基线）',
+  `${fmt('P_v102_v101')} zeroMeanMax=${zeroMeanMax.toFixed(4)}`
 );
 assertor.check(
   anyShot('P_v101_flat', (r) => r.mean >= 1 && r.gt8 >= 2),
@@ -147,7 +182,7 @@ assertor.check(
 );
 assertor.check(errors.length === 0, '无 pageerror / requestfailed', `errors=${errors.length}`);
 
-writeJson(env.out, 'gravel_pairs_metrics.json', { ok: assertor.results.every((r) => r.ok), summary, setup, errors });
+writeJson(env.out, 'gravel_pairs_metrics.json', { ok: assertor.results.every((r) => r.ok), summary, setup, errors, zeroEnvelope: { meanMax: +zeroMeanMax.toFixed(4), gt8Max: +zeroGt8Max.toFixed(4) } });
 const ok = assertor.results.every((r) => r.ok);
 console.log(`\n[gravel_pairs] ${ok ? 'PASS' : 'FAIL'} · ${assertor.results.filter((r) => r.ok).length}/${assertor.results.length}`);
 await browser.close();

@@ -202,17 +202,10 @@ export const METRIC_JS = `
   });
 `;
 
-/** gravelS：优先读 OUT/V12_gravel.json 的 setup.gravelS，缺失用默认 [5248,3320,2136,4616,7408] */
+/** gravelS：CI 恒定走 DEFAULT_GRAVEL_S（报告 §4.6/§七.6 —— 原读历史名 V12_gravel.json
+ *  的外审产物分支已删，避免后人误以为 CI 依赖外审产物；env 保留签名稳定，调用方不变）。 */
 export function readGravelS(env) {
-  const f = resolve(env.out, 'V12_gravel.json');
-  if (existsSync(f)) {
-    try {
-      const gj = JSON.parse(readFileSync(f, 'utf8'));
-      if (Array.isArray(gj?.setup?.gravelS) && gj.setup.gravelS.length >= 4) return gj.setup.gravelS;
-    } catch {
-      /* 解析失败走默认 */
-    }
-  }
+  void env;
   return DEFAULT_GRAVEL_S;
 }
 

@@ -12,7 +12,10 @@
  *   证据包 `v101_baseline/` 只有 G_gravel_orig.png（V101 砾石），**没有**
  *   `D_detail_base_tex_*.png`（V101 锐缘 albedo）⇒ 无 V101 基线可提交。
  *   「三张锐缘 albedo 逐位相同（P0 零改）」已由 `road_detail.test.ts` 冻结契约锚
- *   覆盖（报告 §3.3 独立证据 ②），且 CI 阈值（§七.1）只要求 chase A_detail。
+ *   覆盖（报告 §3.3 独立证据 ②）。
+ * ⚠ V104 · D_v103 零差对照**进 CI**（报告 §七.2）：A_detail 是 fixture 对 fixture、
+ *   不读生产 albedo（本轮 ALBEDO_SWAP 影子 PASS 4/4 且数值逐位不变）⇒ 补 D_v103 =
+ *   base fixture 覆盖 vs 运行时生产贴图覆盖，断言生产 albedo 仍是 V102 fixture。
  *
  * 阈值（报告 §七.1 留裕度）：默认 chase gt8 ≥ 0.9% 且 max ≥ 45（实测 1.2222% / 51.0）。
  */
@@ -50,6 +53,14 @@ const setup = await page.evaluate(async (payload) => {
   try { rt = await import('/src/render/scene/roadTexture.ts'); } catch { /* dev server 上应有 */ }
   window.__mats = mats;
   window.__imgs = payload; // dataURL 字典（paint 经 window.__paint 异步 Image.onload 路径）
+  // V104 · D_v103 零差对照（报告 §七.2）：捕获**运行时生产贴图** —— A_detail 循环会把
+  //   map 覆盖为 fixture，故必须在任何 paint 前捕获。生产未变 ⇒ 与 V102 fixture 逐位相同
+  //   ⇒ D_v103=0；生产 albedo 被替换 ⇒ 显著非零（ALBEDO_SWAP 影子须转红）。
+  window.__rt = {
+    shoulder: mats.shoulder?.map.image.toDataURL('image/png'),
+    armco: mats.armco?.map.image.toDataURL('image/png'),
+    kerb: mats.kerb?.map.image.toDataURL('image/png')
+  };
   const normalState = {};
   for (const [k, m] of Object.entries(mats)) {
     normalState[k] = {
@@ -130,12 +141,56 @@ for (const [name, mode, s] of shots) {
   console.log(`[visual_ab] done shot ${name}`);
 }
 
+// ── V104 · D_v103 零差对照（报告 §七.2）──
+//   A_detail 是 fixture 对 fixture（不读生产 albedo —— 本轮 ALBEDO_SWAP 影子 PASS 4/4 且
+//   gt8/max 逐位不变）。D_v103 = 已入库 base fixture 覆盖 vs **运行时生产贴图**覆盖，同帧 A/B：
+//   生产未变（fixture == 运行时 canvas 逐位）⇒ 0；生产 albedo 被任意替换 ⇒ 显著非零。
+//   口径与 A_detail 同（单次 evaluate 内成对渲染，无跨进程往返 ⇒ 真同帧）。
+const D103 = { rows: {} };
+for (const [name, mode, s] of shots) {
+  await page.evaluate(({ mode, s }) => {
+    const g = window.__game;
+    g.rig.setMode(mode);
+    if (g.drive?.teleportTo) g.drive.teleportTo(s);
+    if ('snapPose' in g.rig) g.rig.snapPose = true;
+  }, { mode, s });
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(r)))));
+  const out = await page.evaluate(async () => {
+    const g = window.__game, mats = window.__mats, imgs = window.__imgs, rt = window.__rt;
+    const paint = async (src) => {
+      for (const [k, m] of Object.entries(mats)) {
+        const url = src[k];
+        if (url && m.map) await window.__paint(m.map, url);
+      }
+    };
+    const base = { shoulder: imgs.base_shoulder, armco: imgs.base_armco, kerb: imgs.base_kerb };
+    await paint(base); // fixture（= 生产应逐位相同）
+    const a = window.__render(g);
+    await paint({ shoulder: rt.shoulder, armco: rt.armco, kerb: rt.kerb }); // 运行时生产贴图
+    const b = window.__render(g);
+    await paint(base); // 恢复
+    return { a, b, m: await window.__metric(a, b) };
+  });
+  savePng(env.out, `D_v103_fixture_${name}.png`, out.a);
+  savePng(env.out, `D_v103_runtime_${name}.png`, out.b);
+  D103.rows[name] = out.m;
+  console.log(`[visual_ab] D_v103 shot ${name} mean=${out.m.mean}`);
+}
+
 const assertor = makeAssertor('visual_ab');
 const chase = R.rows.chase_s2900;
 assertor.check(
   chase.gt8 >= 0.9 && chase.max >= 45,
   '默认 chase A_detail：gt8 ≥ 0.9% 且 max ≥ 45（锐缘细节总贡献真实可辨）',
   `gt8=${chase.gt8}% max=${chase.max}`
+);
+// V104 · D_v103 零差对照断言：生产锐缘 albedo 与 V102 fixture 逐位相同（chase 参考机位）。
+//   生产 albedo 被替换 ⇒ 该机位显著非零 ⇒ 红（ALBEDO_SWAP 影子须转红；首验在 CI）。
+const d103Chase = D103.rows.chase_s2900;
+assertor.check(
+  d103Chase.mean < 0.01,
+  'D_v103 chase_s2900 mean<0.01（生产锐缘 albedo 与 V102 fixture 逐位相同，零差对照）',
+  `mean=${d103Chase.mean}`
 );
 const allNormalRemoved = Object.values(setup.normalState).every((s) => !s.hasNormalMap);
 assertor.check(allNormalRemoved, '法线通道已移除（全部材质无 normalMap 槽）', JSON.stringify(setup.normalState));
@@ -147,6 +202,7 @@ writeJson(env.out, 'visual_ab_metrics.json', {
   ok: assertor.results.every((r) => r.ok),
   chase,
   rows: R.rows,
+  D_v103: D103.rows,
   setup: { mats: setup.mats, normalState: setup.normalState, exportedSymbols: setup.exportedSymbols }
 });
 const ok = assertor.results.every((r) => r.ok);

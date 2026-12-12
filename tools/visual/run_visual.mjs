@@ -51,6 +51,9 @@ if (!process.env.VISUAL_BASE) {
 }
 
 async function waitReady(base, timeoutMs) {
+  // ⚠ 报告 §七.6：只探 HTTP 200 不等 vite optimize deps —— 真正的就绪栅栏由各脚本
+  // `openGame` 内的 `#loading.done` waitForFunction（240s/420s 超时）兜底；此处只需确认
+  // dev server 已起（spawn 后未 crash），避免脚本在 server 未就绪时提前失败。
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     try {

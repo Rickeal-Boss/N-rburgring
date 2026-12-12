@@ -14,6 +14,7 @@
  * ⚠ 不断言像素（铁律：拟真符号/幅值必须数值化，vision/像素对 <1° 细动作不可靠）。
  */
 import { describe, expect, it } from 'vitest';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
@@ -666,5 +667,123 @@ describe('V96 · S8 结构性修复 + anisotropy 提高 + 验收口径文档（�
     // ④ 锈斑（armco）/磨损斑（kerb）描边宽均引用 SHARP_STROKE_PX（V99 拆常量）
     expect(roadTex).toMatch(/ctx\.lineWidth = SHARP_STROKE_PX/);
     expect(trackSrc).toMatch(/ctx\.lineWidth = SHARP_STROKE_PX/);
+  });
+});
+
+describe('V104 · CI 视觉守卫结构护栏（守卫自身 · 报告 §七.1 P0）', () => {
+  /**
+   * 背景（报告 §4.1 / §5.2）：V103 把像素验收写进 ci.yml / package.json / tools/visual/*.mjs，
+   * 但 289 个单测里没有一条断言锁住这些新资产本身 —— CI1~CI4 四个影子实测全绿
+   * （deploy.needs 改回 build、删 visual job 的 run、删 test:visual script、阈值全改 0），
+   * 即「守卫自身」无护栏。本块把 CI 资产本身纳入源级锁定（沿用 V98 具名常量/反模式 +
+   * V103 函数体切片范式）。⚠ 本块只做源码级结构护栏；真实像素守卫进 CI 实跑（报告 §七.1
+   * 验收：CI1~CI4 影子须转红）首验在 GitHub Actions CI（本机不装 playwright）。
+   */
+  const ci = readFileSync(resolve(ROOT, '.github/workflows/ci.yml'), 'utf8');
+  const pkg = JSON.parse(readFileSync(resolve(ROOT, 'package.json'), 'utf8'));
+  const runVisual = readFileSync(resolve(ROOT, 'tools/visual/run_visual.mjs'), 'utf8');
+  const gravelPairs = readFileSync(resolve(ROOT, 'tools/visual/gravel_pairs.mjs'), 'utf8');
+  const visualAb = readFileSync(resolve(ROOT, 'tools/visual/visual_ab.mjs'), 'utf8');
+  const chordVisual = readFileSync(resolve(ROOT, 'tools/visual/chord_visual.mjs'), 'utf8');
+  const gravelSanity = readFileSync(resolve(ROOT, 'tools/visual/gravel_sanity.mjs'), 'utf8');
+  const common = readFileSync(resolve(ROOT, 'tools/visual/lib/common.mjs'), 'utf8');
+
+  it('ci.yml：deploy 依赖 build+visual、visual job 真跑像素守卫、失败上传 QA 产物', () => {
+    // CI1：deploy.needs 必须含 visual（防「Pages 在像素守卫红时照发」）
+    expect(ci).toMatch(/^\s*needs:\s*\[build, visual\]\s*$/m);
+    // CI2：visual job 的 run 必须真跑 test:visual（防「job 恒绿、deploy 恒通」）
+    expect(ci).toMatch(/- name: Visual pixel guards/);
+    expect(ci).toMatch(/^\s*run:\s*npm run test:visual\s*$/m);
+    // 失败上传 QA 产物（防静默吞掉失败证据）
+    expect(ci).toMatch(/Upload visual QA artifacts \(on failure\)/);
+    expect(ci).toMatch(/if: failure\(\)/);
+    expect(ci).toMatch(/path: \.qa\/visual/);
+  });
+
+  it('package.json：test:visual script 存在（CI3 影子：删 script ⇒ job 恒绿）', () => {
+    expect(pkg.scripts['test:visual']).toBe('node tools/visual/run_visual.mjs');
+  });
+
+  it('run_visual.mjs：SCRIPTS 四脚本齐全 + exitCode 聚合传播（防编排吞掉失败 exit）', () => {
+    // SCRIPTS 必须含四组（gravel_sanity / gravel_pairs / visual_ab / chord_visual）
+    expect(runVisual).toMatch(/\['gravel_sanity', 'tools\/visual\/gravel_sanity\.mjs'/);
+    expect(runVisual).toMatch(/\['gravel_pairs', 'tools\/visual\/gravel_pairs\.mjs'/);
+    expect(runVisual).toMatch(/\['visual_ab', 'tools\/visual\/visual_ab\.mjs'/);
+    expect(runVisual).toMatch(/\['chord_visual', 'tools\/visual\/chord_visual\.mjs'/);
+    // 聚合 exit：failed.length===0 ? 0 : 1（CI4 影子：恒 0 ⇒ job 恒绿、deploy 恒通）
+    expect(runVisual).toMatch(/process\.exitCode = failed\.length === 0 \? 0 : 1/);
+  });
+
+  it('gravel_pairs.mjs：阈值字面量不被静默改零 + P_zero 零差对照与派生阈值在（报告 §七.3）', () => {
+    // P_v102_flat / P_v101_flat 绝对下限（保留，防改 0 恒真）
+    expect(gravelPairs).toMatch(/r\.mean >= 3 && r\.gt8 >= 8/);
+    expect(gravelPairs).toMatch(/r\.mean >= 1 && r\.gt8 >= 2/);
+    // P_zero 零差对照（V104 新增）—— 阈值本身锁定
+    expect(gravelPairs).toMatch(/\['P_zero', '零差对照：origUrl vs origUrl/);
+    // 派生阈值：2×同机位 P_zero（防「阈值改 0」恒真）
+    expect(gravelPairs).toMatch(/Math\.max\(0\.5, 2 \* z\.mean\)/);
+    expect(gravelPairs).toMatch(/Math\.max\(1, 2 \* z\.gt8\)/);
+    // P_zero 包络断言（防基线被人为放大）
+    expect(gravelPairs).toMatch(/zeroMeanMax >= 0\.05 && zeroMeanMax <= 10/);
+    expect(gravelPairs).toMatch(/zeroGt8Max >= 0\.05 && zeroGt8Max <= 30/);
+  });
+
+  it('visual_ab.mjs：A_detail 阈值 + D_v103 零差对照 + 法线通道移除（报告 §七.2）', () => {
+    expect(visualAb).toMatch(/chase\.gt8 >= 0\.9 && chase\.max >= 45/);
+    // D_v103：生产锐缘 albedo 零差对照（ALBEDO_SWAP 影子须转红）
+    expect(visualAb).toMatch(/D_v103/);
+    expect(visualAb).toMatch(/d103Chase\.mean < 0\.01/);
+    // 法线通道移除断言（V99 契约，防回退）
+    expect(visualAb).toMatch(/hasNormalMap/);
+    expect(visualAb).toMatch(/NORMAL_STRENGTH/);
+  });
+
+  it('chord_visual.mjs / gravel_sanity.mjs：阈值字面量（防改 0 恒真）', () => {
+    expect(chordVisual).toMatch(/maxMean\('toV100'\) >= 0\.5/);
+    expect(chordVisual).toMatch(/maxMean\('toGrade'\) >= 1\.0/);
+    expect(chordVisual).toMatch(/maxMean\('lift03'\) >= 1\.0/);
+    expect(chordVisual).toMatch(/maxMean\('sanity'\) >= 1\.0/);
+    expect(gravelSanity).toMatch(/blackMax >= 1/);
+    expect(gravelSanity).toMatch(/whiteMax >= 1/);
+  });
+
+  it('common.mjs：PAINT_RENDER_JS 走异步 Image.onload + drawImage + needsUpdate，禁同步 fillRect 伪阴性', () => {
+    // 异步路径（报告 §七.1：受控双态 A/B 必须异步，禁同步 fillRect 后立刻 render）
+    expect(common).toMatch(/PAINT_RENDER_JS/);
+    expect(common).toMatch(/new Image\(\)/);
+    expect(common).toMatch(/im\.onload/);
+    expect(common).toMatch(/drawImage/);
+    expect(common).toMatch(/needsUpdate/);
+    // 反模式：PAINT_RENDER_JS 内不得有 fillRect（同步纯色影子 —— V101 报告「砾石真机
+    //   几乎看不见」伪阴性根因，V102 已撤回该判定）。提取 PAINT_RENDER_JS 模板体检查。
+    const paintBlock = common.match(/PAINT_RENDER_JS = `([\s\S]*?)`;/)?.[1] ?? '';
+    expect(paintBlock).not.toMatch(/fillRect/);
+  });
+});
+
+describe('V104 · 像素守卫基准 md5 清单（防基准被整体替换 · 报告 §七.2/§七.3）', () => {
+  /**
+   * 背景（报告 §1.3 / §4.2 / §5.4）：7 张 CI fixture 与外审基准 md5 逐位相同（V103 已证）。
+   *   ⚠ 但这些 fixture 的 md5 未登记进仓库 —— CI6 影子（把 gravel_v101.png 换成 V103 原图）
+   *   实测 `gravel_pairs` 仍 PASS 4/4（版本对照基准失效零告警）。本块把 7 张 fixture 的
+   *   md5 + 字节数锁进单测（防基准被整体替换）。⚠ V104 不动 fixture 本身（报告 §8.1）。
+   */
+  const FIXTURES_DIR = resolve(ROOT, 'tests/visual/fixtures');
+  const EXPECTED = {
+    'gravel_v101.png': ['e29af27a361af15cf363939f1fdce7a4', 69173],
+    'detail_v102_base_shoulder.png': ['da44706cb69224e07565615173a6af16', 377808],
+    'detail_v102_base_armco.png': ['9c9ae51031b63b044d4a8736fc8873c4', 54337],
+    'detail_v102_base_kerb.png': ['af78ac17da30c03e6a4f8ce84313f402', 47653],
+    'detail_shadow_shoulder.png': ['a6a1f73bc67ed38b52c1b0e609ea41f0', 383550],
+    'detail_shadow_armco.png': ['ca7ea9b9ea3b8f1c386006ee12ada48e', 43405],
+    'detail_shadow_kerb.png': ['eb3e8fb08094e5f9a3845ddff191f98b', 29105]
+  };
+
+  it('7 张 fixture 的 md5 + 字节数与 V103 外审基准逐位相同（基准被整体替换即红）', () => {
+    for (const [name, [md5, bytes]] of Object.entries(EXPECTED)) {
+      const buf = readFileSync(resolve(FIXTURES_DIR, name));
+      expect(createHash('md5').update(buf).digest('hex')).toBe(md5);
+      expect(buf.length).toBe(bytes);
+    }
   });
 });

@@ -69,7 +69,10 @@ jobs:
       - name: Build (validate production bundle)
         run: npm run build
 
-      # playwright 仅 CI 装（不落 package.json 硬依赖 —— 用户约束：本机不装、不跑浏览器测试）
+      # playwright 仅 CI 装（不落 package.json 硬依赖 —— 用户约束：本机不装、不跑浏览器测试）。
+      # ⚠ 版本 pin（报告 §七.6）：`npm i --no-save playwright` 无版本 pin、chromium 随上游漂移。
+      #   建议 pin 到 CI 已验证的版本（如 `playwright@1.xx`）；本机无浏览器可测，待 CI 首次实跑
+      #   验证后再 pin（避免 pin 到未验证版本反而破坏 CI）。
       - name: Install Playwright + headless chromium (CI only)
         run: |
           npm i --no-save playwright

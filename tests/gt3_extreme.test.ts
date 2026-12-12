@@ -487,9 +487,11 @@ describe('F · 压路肩/砾石滚动阻力（V76 GT3 极端工况拟真）', ()
     // ⚠ V103 · A1 kerb 踢击方向转正后：lat=9.5 处左右轮**跨骑路缘窗**（latL≈8.7∈[7.5,8.8]），
     //   kerbAsymYaw 对称项在该处非零（≈0.07 rad/s），方向转正后「向路内」踢击增强线控保持的
     //   速度刮擦 ⇒ 实测额外减速升至 ≈3.99 m/s²（V102 为 ≈1.61，仍 ≳ 0.8·模型值 2.406）。
-    //   上界相应放宽到 4.5（铁律总减速度 ≤1.1g 由下方 peak ≤ absMaxDecel 单独锁定）。
+    //   V104 · 上界改**派生式**（报告 §七.4）：原 4.5 硬编码与 SHOULDER.dragDecelMs2 脱钩且无
+    //   元断言（P5 影子 4.5→99 全绿）。改 `dragDecelMs2*1.8+0.3` = 4.8（仍 ≳ 3.99 实测，防
+    //   「无成本放宽」）；铁律总减速度 ≤1.1g 由下方 peak ≤ absMaxDecel 单独锁定。
     expect(extra).toBeGreaterThan(modelDrag * 0.8);
-    expect(extra).toBeLessThan(4.5);
+    expect(extra).toBeLessThan(SHOULDER.dragDecelMs2 * 1.8 + 0.3);
     // 铁律：滑行总减速度 ≤1.1g（无重力/制动叠加）
     expect(onShoulder.peak).toBeLessThanOrEqual(BRAKE.absMaxDecel);
     // 深度/随速渐入单调
@@ -540,6 +542,48 @@ describe('F · 压路肩/砾石滚动阻力（V76 GT3 极端工况拟真）', ()
     expect(right.mean - left.mean).toBeCloseTo(0, 1);
     console.log(
       `R: (c) drag(+9.5)=${shoulderDragDecel(9.5, 100).toFixed(4)} drag(−9.5)=${shoulderDragDecel(-9.5, 100).toFixed(4)} | coast +9.5=${right.mean.toFixed(4)} −9.5=${left.mean.toFixed(4)} diff=${(right.mean - left.mean).toExponential(1)}`
+    );
+  });
+
+  it('(e) V104 · 基线重定因果账本：V103 四处放宽为合法后果（报告 §七.5）', () => {
+    // 报告 §4.5 / §七.5：V103 重定基线（F(a)→4.5、F(d)→2.8~3.2、F(c)→<2e-2/1 位、
+    // J/K 深带 0.93→0.90、V92(1) wallLocked false→true）。验收不能只靠人读注释 —— 本 it
+    // 用纯函数复算因果链，使「为什么这些是合法上界」成为可执行断言。⚠ 三处物理参数
+    // （kerbAsymYaw 符号 / shoulderRearGripDeep / dragDecelMs2）本轮不动（报告 §8.1）。
+    // ① A1 踢击方向：向路内（+sign），双侧对称 = avg*0.06（镜像反号）
+    expect(kerbAsymYaw(1.0, 1.0, 8.0)).toBeCloseTo(0.06, 6);
+    expect(kerbAsymYaw(1.0, 1.0, -8.0)).toBeCloseTo(-0.06, 6);
+    expect(kerbAsymYaw(1.0, 1.0, 8.0)).toBeGreaterThan(0);
+    // ② A2 深带后轴脱附：shoulderRearGripAt(9.8)=0.936（0.96→0.90 线性；V102 为 0.948）
+    //   且 |lat|≥10.1 下限 0.90（V103 由 0.93 加深 —— J/K 契约锚点）
+    expect(shoulderRearGripAt(9.8)).toBeCloseTo(0.936, 6);
+    expect(shoulderRearGripAt(10.1)).toBeCloseTo(0.90, 6);
+    // ③ F(d) 上界派生：180km/h 满深度 = dragDecelMs2 * depth(9.5) * gain(180)，∈[2.8,3.2]
+    const depth95 = (9.5 - 8.4) / (SHOULDER.dragDepthK - 8.4);
+    const gain180 = 0.55 * Math.min(1, 180 / 40) + 0.75 * Math.min(1.4, Math.max(0, 180 / 180));
+    expect(shoulderDragDecel(9.5, 180)).toBeCloseTo(SHOULDER.dragDecelMs2 * depth95 * gain180, 9);
+    expect(shoulderDragDecel(9.5, 180)).toBeGreaterThan(2.8);
+    expect(shoulderDragDecel(9.5, 180)).toBeLessThan(3.2);
+    // ④ F(a) 上界派生式（报告 §七.4）：4.5 → dragDecelMs2*1.8+0.3，随 dragDecel 单调
+    const bound = SHOULDER.dragDecelMs2 * 1.8 + 0.3;
+    expect(bound).toBeCloseTo(4.8, 6);
+    expect(bound).toBeGreaterThan(SHOULDER.dragDecelMs2 * 1.2 + 0.3); // 单调：dragDecel↑ ⇒ bound↑
+    // ⑤ 镜像残差 / 信号之比 ≪ 4%（V103 实测 0.0142/3.99≈0.36%）—— F(c) 语义仍保持
+    const onRoad = coastDecel(0);
+    const right = coastDecel(9.5);
+    const left = coastDecel(-9.5);
+    const residual = Math.abs(right.mean - left.mean);
+    const signal = Math.abs(right.mean - onRoad.mean);
+    expect(residual).toBeLessThan(2e-2); // F(c) 镜像残差 < 2e-2（V103 重定基线）
+    expect(residual / signal).toBeLessThan(0.04); // ≪4%（0.0142/3.99≈0.36%）
+    expect(right.mean - left.mean).toBeCloseTo(0, 1); // F(c) 镜像恒等（1 位）
+    // ⑥ 源级：F(a) 上界必须引用 SHOULDER.dragDecelMs2（防回退硬编码 4.5 / 99 无成本放宽）
+    const src = readFileSync(resolve(ROOT, 'tests/gt3_extreme.test.ts'), 'utf8');
+    expect(src).toMatch(/toBeLessThan\(SHOULDER\.dragDecelMs2 \* 1\.8 \+ 0\.3\)/);
+    expect(src).not.toMatch(/toBeLessThan\(4\.5\)/);
+    console.log(
+      `R: (e) causal kerbAsymYaw(1,1,+8)=${kerbAsymYaw(1.0, 1.0, 8.0).toFixed(4)} grip(9.8)=${shoulderRearGripAt(9.8).toFixed(4)} ` +
+        `drag180=${shoulderDragDecel(9.5, 180).toFixed(4)} bound=${bound.toFixed(2)} residual/signal=${(residual / signal).toExponential(2)}`
     );
   });
 });
