@@ -42,8 +42,11 @@ const payload = {
   shadow_kerb: readFixture(env, 'detail_shadow_kerb.png')
 };
 
-const setup = await page.evaluate(async (payload, shadow) => {
-  const SHADOW = shadow;
+// ⚠ playwright page.evaluate 只接受**单个**参数（多值必须包成对象，否则抛
+//   "Too many arguments"——V108 CI 首验实测）。故 V108 的 shadow 标志与 payload 一起包进 ctx。
+const setup = await page.evaluate(async (ctx) => {
+  const payload = ctx.payload;
+  const SHADOW = ctx.shadow;
   const g = window.__game;
   const names = { shoulder: 'shoulder', armco: 'guardrail-beam', kerb: 'kerb' };
   const mats = {};
@@ -126,7 +129,7 @@ const setup = await page.evaluate(async (payload, shadow) => {
       }
     } : null
   };
-}, payload, SHADOW);
+}, { payload, shadow: SHADOW });
 console.log('setup', JSON.stringify(setup));
 if (Object.keys(setup.mats).length < 3) {
   console.error('[visual_ab] 锐缘材质未找齐（shoulder/guardrail-beam/kerb）—— 无法执行守卫');
