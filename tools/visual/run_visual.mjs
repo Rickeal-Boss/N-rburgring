@@ -22,12 +22,17 @@ import { resolve } from 'node:path';
 import { existsSync } from 'node:fs';
 import { loadEnv } from './lib/common.mjs';
 
-const SCRIPTS = [
+const BASE_SCRIPTS = [
   ['gravel_sanity', 'tools/visual/gravel_sanity.mjs', '纯黑/纯白 12 机位有效性自检'],
   ['gravel_pairs', 'tools/visual/gravel_pairs.mjs', '受控双态 3×6 砾石 A/B（权威口径）'],
   ['visual_ab', 'tools/visual/visual_ab.mjs', '锐缘 A_detail 同帧 1×7'],
   ['chord_visual', 'tools/visual/chord_visual.mjs', 'P0 弦俯仰真同帧 4×7']
 ];
+// V108 · 行为级判别力自证：VISUAL_SHADOW_ALBEDO=black 时只跑 visual_ab（其内部断言切到
+//   d104Max ≥ 0.5），避免重复跑其它三脚本浪费 CI 时间。正常态跑全量四脚本。
+const SCRIPTS = process.env.VISUAL_SHADOW_ALBEDO === 'black'
+  ? BASE_SCRIPTS.filter(([label]) => label === 'visual_ab')
+  : BASE_SCRIPTS;
 
 const env = loadEnv();
 const viteBin = resolve(env.root, 'node_modules/vite/bin/vite.js');

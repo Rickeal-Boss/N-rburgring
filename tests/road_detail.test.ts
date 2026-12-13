@@ -15,7 +15,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
 import {
@@ -701,6 +701,10 @@ describe('V104 · CI 视觉守卫结构护栏（守卫自身 · 报告 §七.1 P
     // V104 · playwright 真 pin（防回退无 pin：chromium/SwiftShader 随上游漂移破坏像素守卫）
     expect(ci).toMatch(/npm i --no-save playwright@\$\{PLAYWRIGHT_PIN\}/);
     expect(ci).toMatch(/PLAYWRIGHT_PIN: 1\.49\.1/);
+    // V108 · 行为级判别力自证 step + artifact 形状口径注释（外审 §七.2/§七.1）
+    expect(ci).toMatch(/Visual pixel guard shadow self-check/);
+    expect(ci).toMatch(/VISUAL_SHADOW_ALBEDO: black/);
+    expect(ci).toMatch(/D_v103\/D_v104 = \{rows, keys\} 包装/);
   });
 
   it('package.json：test:visual script 存在（CI3 影子：删 script ⇒ job 恒绿）', () => {
@@ -715,6 +719,11 @@ describe('V104 · CI 视觉守卫结构护栏（守卫自身 · 报告 §七.1 P
     expect(runVisual).toMatch(/\['chord_visual', 'tools\/visual\/chord_visual\.mjs'/);
     // 聚合 exit：failed.length===0 ? 0 : 1（CI4 影子：恒 0 ⇒ job 恒绿、deploy 恒通）
     expect(runVisual).toMatch(/process\.exitCode = failed\.length === 0 \? 0 : 1/);
+    // V108 · shadow 自证只跑 visual_ab（外审 §七.2 ①）
+    expect(runVisual).toMatch(/VISUAL_SHADOW_ALBEDO === 'black'/);
+    expect(runVisual).toMatch(/BASE_SCRIPTS\.filter/);
+    // V108 · artifact 复核脚本存在（外审 §七.1 ②）
+    expect(existsSync(resolve(ROOT, 'tools/visual/artifact_audit.mjs'))).toBe(true);
   });
 
   it('gravel_pairs.mjs：阈值字面量不被静默改零 + P_zero 包络(常量单源) + P_v102_v101 降级记录性（报告 §七.3/V104）', () => {
@@ -731,6 +740,9 @@ describe('V104 · CI 视觉守卫结构护栏（守卫自身 · 报告 §七.1 P
     // P_zero 包络断言（防基线被人为放大）—— V107 改同次实跑派生式（外审 §七.1 方案 A）
     expect(gravelPairs).toMatch(/zeroMeanMax >= 0\.05 && zeroMeanMax <= derivedMeanMax/);
     expect(gravelPairs).toMatch(/1\.5 \* otherMeanMax/);
+    // V108 · 派生式整行锁（外审 §七.3）：整行 + otherMeanMax 三项来源，防语义等价改写
+    expect(gravelPairs).toMatch(/const derivedMeanMax = Math\.max\(NOISE_MEAN_MAX, 1\.5 \* otherMeanMax\)/);
+    expect(gravelPairs).toMatch(/const otherMeanMax = Math\.max\(summary\.P_v102_flat\.meanMax, summary\.P_v101_flat\.meanMax, summary\.P_v102_v101\.meanMax\)/);
     expect(gravelPairs).toMatch(/zeroGt8Max >= 0\.05 && zeroGt8Max <= NOISE_GT8_MAX/);
     // 统一噪声常量单源（common.mjs 必须导出，防字面量散落回 10/30）
     expect(common).toMatch(/export const NOISE_MEAN_MAX = 10/);
@@ -742,6 +754,10 @@ describe('V104 · CI 视觉守卫结构护栏（守卫自身 · 报告 §七.1 P
     // V106 · D_v104：真同帧零差对照进 CI 承担字节级判别（外审真同帧 D_v104 全 0.0000）
     expect(visualAb).toMatch(/D_v104/);
     expect(visualAb).toMatch(/d104Max < 0\.01/);
+    // V108 · {rows,keys} 包装结构断言（外审 §七.1 ③：防下次静默换形状）+ shadow 分支源锁
+    expect(visualAb).toMatch(/D_v104: \{ rows: D104\.rows, keys: Object\.keys\(D104\.rows\) \}/);
+    expect(visualAb).toMatch(/VISUAL_SHADOW_ALBEDO/);
+    expect(visualAb).toMatch(/d104Max >= 0\.5/);
     // V107 · D_v104 行为级元断言（外审 §七.3 ①）：锁 D_v104 数据流链 —— 执行循环真的跑过
     // （paintSync('rt') + D104.rows 赋值 + 保存 fixture/runtime 证据图 同时出现）。
     // S1/S13 影子（删七机位循环改全 0 桩）⇒ 三项同时消失 ⇒ 红。

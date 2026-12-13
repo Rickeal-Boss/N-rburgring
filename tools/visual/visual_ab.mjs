@@ -19,12 +19,15 @@
  *   帧漂移噪声（V104 干净实测 chase mean=2.2546 ≫ 0.01），字节级判别改由 D_v104 真同帧零差
  *   + road_detail.test.ts 的 7 张 fixture md5 清单承担。
  * 历史演进（V103→V106）见各版报告；D_v103 纯记录性、D_v104 真同帧零差，勿再焊回硬断言。
+ * V108（外审 §七.2 ①）：VISUAL_SHADOW_ALBEDO=black 自证判别力 —— D_v104 由「fixture vs 生产」
+ *   变「fixture vs 纯黑 shoulder」，要求 d104Max ≥ 0.5（B1b 影子实测 0.854）；正常态 <0.01 保持。
  *
  * 阈值（报告 §七.1 留裕度）：默认 chase gt8 ≥ 0.9% 且 max ≥ 45（实测 1.2222% / 51.0）。
  */
 import { loadEnv, launch, openGame, installInPage, readFixture, savePng, writeJson, makeAssertor } from './lib/common.mjs';
 
 const env = loadEnv();
+const SHADOW = process.env.VISUAL_SHADOW_ALBEDO === 'black'; // V108 · 行为级判别力自证（外审 §七.2 ①）
 const browser = await launch(env);
 const { page, errors } = await openGame(browser, env, 'autostart&quality=low&gpufake=software&track=suedschleife&view=chase&s=2900&noprewarm');
 await installInPage(page);
@@ -39,7 +42,8 @@ const payload = {
   shadow_kerb: readFixture(env, 'detail_shadow_kerb.png')
 };
 
-const setup = await page.evaluate(async (payload) => {
+const setup = await page.evaluate(async (payload, shadow) => {
+  const SHADOW = shadow;
   const g = window.__game;
   const names = { shoulder: 'shoulder', armco: 'guardrail-beam', kerb: 'kerb' };
   const mats = {};
@@ -64,6 +68,17 @@ const setup = await page.evaluate(async (payload) => {
     armco: mats.armco?.map.image.toDataURL('image/png'),
     kerb: mats.kerb?.map.image.toDataURL('image/png')
   };
+  // V108 · VISUAL_SHADOW_ALBEDO=black：把生产 shoulder albedo 覆盖成同尺寸纯黑 dataURL
+  //   （在捕获 __rt 之后、任何 paint 之前）—— D_v104 由「fixture vs 生产」变成「fixture vs 黑」，
+  //   用于自证 D_v104 载体有真实判别力（B1b 影子实测 d104Max=0.854 ≥ 0.5）。仅覆盖 shoulder。
+  if (SHADOW && mats.shoulder) {
+    const c = mats.shoulder.map.image;
+    const x = document.createElement('canvas');
+    x.width = c.width; x.height = c.height;
+    const cx = x.getContext('2d');
+    cx.fillStyle = '#000000'; cx.fillRect(0, 0, c.width, c.height);
+    window.__rt.shoulder = x.toDataURL('image/png');
+  }
   // V106 · D_v104 真同帧零差对照（报告 §七.1）：预解码全部所需 Image（HTMLImageElement）。
   //   base fixture 三张（payload）+ 运行时生产三张（window.__rt）。⚠ 必须在任何 A_detail/D_v103
   //   paint 覆盖 map 前 decode —— decode 的 dataURL 是字符串，不受后续 paint 影响，但 decode
@@ -111,7 +126,7 @@ const setup = await page.evaluate(async (payload) => {
       }
     } : null
   };
-}, payload);
+}, payload, SHADOW);
 console.log('setup', JSON.stringify(setup));
 if (Object.keys(setup.mats).length < 3) {
   console.error('[visual_ab] 锐缘材质未找齐（shoulder/guardrail-beam/kerb）—— 无法执行守卫');
@@ -267,8 +282,10 @@ console.log('[visual_ab] D_v103 记录性对照（不硬断言）：' + JSON.str
 const d104Means = Object.values(D104.rows).map((r) => r.mean);
 const d104Max = Math.max(...d104Means);
 assertor.check(
-  d104Max < 0.01,
-  'D_v104 真同帧零差对照：全 7 机位 mean 最大 < 0.01（生产 albedo 与 base fixture 逐位一致）',
+  SHADOW ? d104Max >= 0.5 : d104Max < 0.01,
+  SHADOW
+    ? 'D_v104 行为级判别力自证：VISUAL_SHADOW_ALBEDO=black 下 d104Max ≥ 0.5（生产 shoulder 覆盖纯黑能被检出）'
+    : 'D_v104 真同帧零差对照：全 7 机位 mean 最大 < 0.01（生产 albedo 与 base fixture 逐位一致）',
   `d104Max=${d104Max}`
 );
 const allNormalRemoved = Object.values(setup.normalState).every((s) => !s.hasNormalMap);

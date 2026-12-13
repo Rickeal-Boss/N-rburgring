@@ -82,8 +82,21 @@ jobs:
       - name: Visual pixel guards (受控双态异步 A/B)
         run: npm run test:visual
 
+      # V108 · D_v104 行为级判别力自证（外审 §七.2 ①）：正常态 d104Max<0.01 只证「无差异」，
+      # 不证「有差异时能检出」。此步 VISUAL_SHADOW_ALBEDO=black 把生产 shoulder albedo 覆盖纯黑，
+      # 要求 D_v104 检出 d104Max ≥ 0.5（B1b 影子实测 0.854）。S13' 组合影子（7 键全 0 桩）在此步
+      # 转红 ⇒ visual job 不再被桩骗过。产物单独落 .qa/visual-shadow 防覆盖主证据。
+      - name: Visual pixel guard shadow self-check (VISUAL_SHADOW_ALBEDO=black)
+        run: npm run test:visual
+        env:
+          VISUAL_SHADOW_ALBEDO: black
+          VISUAL_OUT: .qa/visual-shadow
+
       # 成功/失败均上传 .qa/visual（含两份 metrics JSON 与 A/B PNG）—— 成功时也上传，
       # 供外审 artifact 复核（metrics JSON 是 CI 唯一可追溯的数值证据）。
+      #   ⚠ 口径（V108 文档化）：visual_ab_metrics.json 的 D_v103/D_v104 = {rows, keys} 包装，
+      #   七机位数值在 .rows 下，.keys 为机位名清单（V106 及之前是扁平 rows，旧复核工具需适配）。
+      #   可运行 `node tools/visual/artifact_audit.mjs` 自动复核。
       - name: Upload visual QA artifacts (all runs)
         if: always()
         uses: actions/upload-artifact@v4
