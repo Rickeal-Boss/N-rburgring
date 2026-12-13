@@ -20,10 +20,15 @@
  *   chase mean=2.2546 ≫ 原 0.01 门槛），「生产 albedo 是否仍为 V102 fixture」的**字节级**
  *   判别由 road_detail.test.ts 的 7 张 fixture md5 清单承担；本断言只作记录性 + 宽松包络
  *   守卫（生产 albedo 被**整体**替换 ⇒ 显著超包络 ⇒ 红）。
+ * ⚠ V106（报告 §七.1）：D_v104 真同帧零差对照**进 CI**承担字节级判别 —— base fixture vs
+ *   运行时生产贴图，预解码 + 同步 drawImage paint + 连续两次 render（中间无 await）⇒ 真同帧
+ *   零差（全 7 机位 mean 最大 < 0.01）。D_v103 降级为**纯记录性**（不硬断言）—— 其异步管线带
+ *   帧漂移噪声（V104 干净实测 chase mean=2.2546 ≫ 0.01），字节级判别改由 D_v104 真同帧零差
+ *   + road_detail.test.ts 的 7 张 fixture md5 清单承担。
  *
  * 阈值（报告 §七.1 留裕度）：默认 chase gt8 ≥ 0.9% 且 max ≥ 45（实测 1.2222% / 51.0）。
  */
-import { loadEnv, launch, openGame, installInPage, readFixture, savePng, writeJson, makeAssertor, NOISE_MEAN_MAX } from './lib/common.mjs';
+import { loadEnv, launch, openGame, installInPage, readFixture, savePng, writeJson, makeAssertor } from './lib/common.mjs';
 
 const env = loadEnv();
 const browser = await launch(env);
@@ -65,6 +70,27 @@ const setup = await page.evaluate(async (payload) => {
     armco: mats.armco?.map.image.toDataURL('image/png'),
     kerb: mats.kerb?.map.image.toDataURL('image/png')
   };
+  // V106 · D_v104 真同帧零差对照（报告 §七.1）：预解码全部所需 Image（HTMLImageElement）。
+  //   base fixture 三张（payload）+ 运行时生产三张（window.__rt）。⚠ 必须在任何 A_detail/D_v103
+  //   paint 覆盖 map 前 decode —— decode 的 dataURL 是字符串，不受后续 paint 影响，但 decode
+  //   动作必须在此一次完成（后续 D_v104 循环只做同步 drawImage，两 render 间无 await ⇒ 真同帧）。
+  const dec = {};
+  const decUrls = {
+    base_shoulder: payload.base_shoulder,
+    base_armco: payload.base_armco,
+    base_kerb: payload.base_kerb,
+    rt_shoulder: window.__rt.shoulder,
+    rt_armco: window.__rt.armco,
+    rt_kerb: window.__rt.kerb
+  };
+  for (const [key, url] of Object.entries(decUrls)) {
+    if (!url) continue;
+    const im = new Image();
+    im.src = url;
+    await im.decode();
+    dec[key] = im;
+  }
+  window.__dec = dec;
   const normalState = {};
   for (const [k, m] of Object.entries(mats)) {
     normalState[k] = {
@@ -181,6 +207,46 @@ for (const [name, mode, s] of shots) {
   console.log(`[visual_ab] D_v103 shot ${name} mean=${out.m.mean}`);
 }
 
+// ── V106 · D_v104 真同帧零差对照（报告 §七.1 P0）──
+//   base fixture vs 运行时生产贴图（window.__rt，setup 时已捕获 dataURL）。与 A_detail/D_v103
+//   不同：这里用**预解码 Image + 同步 drawImage paint + 连续两次 render**（中间无任何 await）
+//   ⇒ 真同帧零差。生产 albedo 与 base fixture 逐位一致 ⇒ 全 7 机位 mean ≈ 0；被任意替换 ⇒ 显著非零。
+//   外部权威实现（外审真同帧 D_v104，全 0.0000）：qa/v105/v105_visual_ab.mjs。
+const D104 = { rows: {} };
+for (const [name, mode, s] of shots) {
+  await page.evaluate(({ mode, s }) => {
+    const g = window.__game;
+    g.rig.setMode(mode);
+    if (g.drive?.teleportTo) g.drive.teleportTo(s);
+    if ('snapPose' in g.rig) g.rig.snapPose = true;
+  }, { mode, s });
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(r)))));
+  const out = await page.evaluate(async () => {
+    const g = window.__game, mats = window.__mats, dec = window.__dec;
+    const paintSync = (prefix) => {
+      for (const [k, m] of Object.entries(mats)) {
+        const im = dec[prefix + '_' + k];
+        if (im && m.map) {
+          const c = m.map.image, ctx = c.getContext('2d');
+          ctx.clearRect(0, 0, c.width, c.height);
+          ctx.drawImage(im, 0, 0, c.width, c.height);
+          m.map.needsUpdate = true;
+        }
+      }
+    };
+    paintSync('base');           // 基准 fixture
+    const a = window.__render(g);
+    paintSync('rt');             // 运行时生产贴图（真同帧：两 render 间无 await）
+    const b = window.__render(g);
+    paintSync('base');           // 恢复
+    return { a, b, m: await window.__metric(a, b) };
+  });
+  savePng(env.out, `D_v104_fixture_${name}.png`, out.a);
+  savePng(env.out, `D_v104_runtime_${name}.png`, out.b);
+  D104.rows[name] = out.m;
+  console.log(`[visual_ab] D_v104 shot ${name} mean=${out.m.mean}`);
+}
+
 const assertor = makeAssertor('visual_ab');
 const chase = R.rows.chase_s2900;
 assertor.check(
@@ -188,16 +254,20 @@ assertor.check(
   '默认 chase A_detail：gt8 ≥ 0.9% 且 max ≥ 45（锐缘细节总贡献真实可辨）',
   `gt8=${chase.gt8}% max=${chase.max}`
 );
-// V104 · D_v103 零差对照**降级为宽松噪声包络**（外审 §6.4/§七）：像素级零差对照经同一
-//   PAINT_RENDER_JS 异步管线带帧漂移噪声（V104 干净实测 chase mean=2.2546，远超原 0.01 门槛
-//   ⇒ 假红 254×）。生产 albedo 是否被换的**字节级**判别由 road_detail.test.ts 的 7 张 fixture
-//   md5 清单承担；本断言不再 assert mean<0.01，改记录性 + 宽松包络（mean<NOISE_MEAN_MAX=10，
-//   与 P_zero 噪声包络同源）。生产 albedo 被**整体**替换 ⇒ 显著超包络 ⇒ 仍红。
-const d103Chase = D103.rows.chase_s2900;
+// V106 · D_v103 降级为纯记录性（报告 §七.1）：像素级零差对照经异步管线带帧漂移噪声
+//   （V104 干净实测 chase mean=2.2546，远超原 0.01 门槛 ⇒ 假红 254×）。D_v103 不再硬断言
+//   mean<NOISE_MEAN_MAX；字节级「生产 albedo 是否仍为 V102 fixture」判别由 road_detail.test.ts
+//   的 7 张 fixture md5 清单 + 下面 D_v104 真同帧零差承担。
+console.log('[visual_ab] D_v103 记录性对照（不硬断言）：' + JSON.stringify(Object.fromEntries(Object.entries(D103.rows).map(([k, v]) => [k, v.mean]))));
+// V106 · D_v104 真同帧零差对照（报告 §七.1 P0）：base fixture vs 运行时生产贴图，预解码 +
+//   同步 drawImage paint + 连续两次 render（中间无 await）⇒ 真同帧零差。生产 albedo 与 base
+//   fixture 逐位一致 ⇒ 全 7 机位 mean ≈ 0（< 0.01）；生产 albedo 被任意替换 ⇒ 显著非零。
+const d104Means = Object.values(D104.rows).map((r) => r.mean);
+const d104Max = Math.max(...d104Means);
 assertor.check(
-  d103Chase.mean < NOISE_MEAN_MAX,
-  `D_v103 chase_s2900 mean<NOISE_MEAN_MAX(${NOISE_MEAN_MAX})（零差宽松包络：噪声兼容；字节级判别已由 md5 清单承担）`,
-  `mean=${d103Chase.mean}`
+  d104Max < 0.01,
+  'D_v104 真同帧零差对照：全 7 机位 mean 最大 < 0.01（生产 albedo 与 base fixture 逐位一致）',
+  `d104Max=${d104Max}`
 );
 const allNormalRemoved = Object.values(setup.normalState).every((s) => !s.hasNormalMap);
 assertor.check(allNormalRemoved, '法线通道已移除（全部材质无 normalMap 槽）', JSON.stringify(setup.normalState));
@@ -210,6 +280,7 @@ writeJson(env.out, 'visual_ab_metrics.json', {
   chase,
   rows: R.rows,
   D_v103: D103.rows,
+  D_v104: D104.rows,
   setup: { mats: setup.mats, normalState: setup.normalState, exportedSymbols: setup.exportedSymbols }
 });
 const ok = assertor.results.every((r) => r.ok);

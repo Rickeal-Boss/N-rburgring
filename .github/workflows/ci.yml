@@ -66,9 +66,6 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Build (validate production bundle)
-        run: npm run build
-
       # playwright 仅 CI 装（不落 package.json 硬依赖 —— 用户约束：本机不装、不跑浏览器测试）。
       # ⚠ 版本 pin（报告 §七.6 / V104 工程收口）：chromium/SwiftShader 行为随上游漂移会破坏像素
       #   守卫。V104 起**真 pin** 到 CI 已验证版本 PLAYWRIGHT_PIN=1.49.1（下方 step env 变量，

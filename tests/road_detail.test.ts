@@ -736,11 +736,13 @@ describe('V104 · CI 视觉守卫结构护栏（守卫自身 · 报告 §七.1 P
     expect(common).toMatch(/export const NOISE_GT8_MAX = 30/);
   });
 
-  it('visual_ab.mjs：A_detail 阈值 + D_v103 宽松包络 + 法线通道移除（报告 §七.2/V104）', () => {
+  it('visual_ab.mjs：A_detail 阈值 + D_v104 真同帧零差 + 法线通道移除（报告 §七.1/V106）', () => {
     expect(visualAb).toMatch(/chase\.gt8 >= 0\.9 && chase\.max >= 45/);
-    // D_v103：生产锐缘 albedo 零差对照（ALBEDO_SWAP 影子须转红）—— V104 降级为宽松包络
-    expect(visualAb).toMatch(/D_v103/);
-    expect(visualAb).toMatch(/d103Chase\.mean < NOISE_MEAN_MAX/);
+    // V106 · D_v104：真同帧零差对照进 CI 承担字节级判别（外审真同帧 D_v104 全 0.0000）
+    expect(visualAb).toMatch(/D_v104/);
+    expect(visualAb).toMatch(/d104Max < 0\.01/);
+    // V106 · D_v103 已降级为纯记录性（不硬断言）—— 锁「不出现」，防回退成硬断言/宽松包络
+    expect(visualAb).not.toMatch(/d103Chase\.mean < NOISE_MEAN_MAX/);
     // 零差不再断言 mean<0.01（噪声不兼容，外审 §6.4）—— 锁「不出现」
     expect(visualAb).not.toMatch(/d103Chase\.mean < 0\.01/);
     // 法线通道移除断言（V99 契约，防回退）
@@ -838,7 +840,7 @@ describe('V104 · 元断言（守卫的守卫 · 报告 §七.1 P0）', () => {
     expect(SRC.slice(bStart, bEnd)).toMatch(/V104 · 像素守卫基准/);
     // ④ 元断言自身存在（Q4 影子：删掉任一元断言 it 仍全绿；A 锁 B 也在）
     expect(SRC.match(/it\('V104 元断言 [AB] ·/g)?.length).toBe(2);
-    console.log('[V104] 元断言 A：结构护栏 describe=1×/7it · F(e)=1× · 锁 B 反自证 全锁定');
+    console.log('[V106] 元断言 A：结构护栏 describe=1×/7it · F(e)=1× · 锁 B 反自证 全锁定');
   });
 
   it('V104 元断言 B · 锁 md5 清单 describe(1×/1it) + 锁 F(e) 因果账本 it(1×) + 锁 A 反自证', () => {
@@ -860,6 +862,37 @@ describe('V104 · 元断言（守卫的守卫 · 报告 §七.1 P0）', () => {
     expect(SRC.slice(aStart, aEnd)).toMatch(/V104 · CI 视觉守卫/);
     // ④ 元断言自身存在（Q4 影子：删掉任一元断言 it 仍全绿；B 锁 A 也在）
     expect(SRC.match(/it\('V104 元断言 [AB] ·/g)?.length).toBe(2);
-    console.log('[V104] 元断言 B：md5 清单 describe=1×/1it · F(e)=1× · 锁 A 反自证 全锁定');
+    console.log('[V106] 元断言 B：md5 清单 describe=1×/1it · F(e)=1× · 锁 A 反自证 全锁定');
+  });
+});
+
+describe('V106 · 草地单源化与路肩间距契约（报告 §七.3 P0）', () => {
+  it('草簇下限单源化 SHOULDER_OUTER+0.8 不回退 12；底缘离路肩 >0.45m 契约', () => {
+    const scenery = readFileSync(resolve(ROOT, 'src/render/Scenery.ts'), 'utf8');
+    // ① 表达式锁定（防字面量回退）
+    expect(scenery).toMatch(/Math\.max\(SHOULDER_OUTER \+ 0\.8 \+ RND2\(\) \* 8, guardrailLateral\(s\) \+ 0\.6\)/);
+    expect(scenery).toMatch(/Math\.max\(SHOULDER_OUTER \+ 1\.4 \+ RND2\(\) \* 15, guardrailLateral\(s\) \+ 1\.0\)/);
+    // ② 防回退旧字面量（S15 影子：回退 12+RND2()*8 即红；S16 纯单源化回退 13+ 即红）
+    expect(scenery).not.toMatch(/Math\.max\(12 \+ RND2\(\) \* 8/);
+    expect(scenery).not.toMatch(/Math\.max\(13 \+ RND2\(\) \* 15/);
+    // ③ 契约：底缘（min|lat| − 锥半径×最大scale）必须离路肩外缘 >0.45m。
+    //    实测 12.4012(min|lat|) − 0.308(0.22×1.4) = 12.0932 > 11.6+0.45=12.05 ✓
+    expect(SHOULDER_OUTER).toBe(11.6);
+    const coneRadius = 0.22;            // ConeGeometry(0.22,0.5,4,1,true)
+    const maxScale = 0.7 + 0.7;         // gs = 0.7+RND2()*0.7 → max 1.4
+    const minLat = SHOULDER_OUTER + 0.8; // 草簇下限
+    expect(minLat - coneRadius * maxScale).toBeGreaterThan(SHOULDER_OUTER + 0.45);
+  });
+});
+
+describe('V106 · 砾石绘制结构护栏（报告 §七.4 P1）', () => {
+  it('Track.ts gravelTexture tiers 三档循环 + 椭圆绘制存在（防绘制被废）', () => {
+    const track = readFileSync(resolve(ROOT, 'src/render/Track.ts'), 'utf8');
+    expect(track).toMatch(/const tiers: ReadonlyArray<readonly \[number, number, number\]> = \[/);
+    expect(track).toMatch(/\[1500, 1, 0\.55\], \/\/ 细砂砾/);
+    expect(track).toMatch(/\[700, 2, 0\.65\], \/\/ 中砾石/);
+    expect(track).toMatch(/\[250, 4, 0\.75\] \/\/ 粗石/);
+    expect(track).toMatch(/for \(const \[count, r, aMax\] of tiers\)/);
+    expect(track).toMatch(/ctx\.ellipse\(x, y, r \* \(0\.7 \+ rnd\(\) \* 0\.6\), r \* \(0\.55 \+ rnd\(\) \* 0\.6\), rnd\(\) \* Math\.PI, 0, Math\.PI \* 2\)/);
   });
 });
