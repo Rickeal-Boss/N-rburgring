@@ -154,9 +154,16 @@ const zeroMeans = Object.values(zeroRows).map((r) => r.mean);
 const zeroGt8s = Object.values(zeroRows).map((r) => r.gt8);
 const zeroMeanMax = Math.max(...zeroMeans);
 const zeroGt8Max = Math.max(...zeroGt8s);
+// V107 · P_zero 包络改同次实跑派生式（外审 §七.1 方案 A）：不再用固定上界当「零差」判据
+//   （V105→V106 两次假红同源：10 不是全域噪声上界，本机 12.2018 已破界）。改由本次其它
+//   pair 的实测 meanMax 派生：zeroMeanMax <= max(NOISE_MEAN_MAX, 1.5 × 其它pair meanMax)。
+//   ⚠ 1.5× 派生阈值对「基线人为放大」仍有判别力（放大到 50 ⇒ 50 > 15.49 ⇒ 红），
+//   且随 runner 噪声自适应；≥0.05 下界保留防人为清零。gt8 保持固定 [0.05, NOISE_GT8_MAX]。
+const otherMeanMax = Math.max(summary.P_v102_flat.meanMax, summary.P_v101_flat.meanMax, summary.P_v102_v101.meanMax);
+const derivedMeanMax = Math.max(NOISE_MEAN_MAX, 1.5 * otherMeanMax);
 assertor.check(
-  zeroMeanMax >= 0.05 && zeroMeanMax <= NOISE_MEAN_MAX,
-  `P_zero 零差基线 meanMax 落在实测包络 [0.05, NOISE_MEAN_MAX=${NOISE_MEAN_MAX}]（防人为放大基线）`,
+  zeroMeanMax >= 0.05 && zeroMeanMax <= derivedMeanMax,
+  `P_zero 零差基线 meanMax 落在同次实跑派生包络 [0.05, max(NOISE_MEAN_MAX=${NOISE_MEAN_MAX}, 1.5×其它pair meanMax=${otherMeanMax.toFixed(4)})=${derivedMeanMax.toFixed(4)}]（防人为放大基线）`,
   `zeroMeanMax=${zeroMeanMax.toFixed(4)}`
 );
 assertor.check(

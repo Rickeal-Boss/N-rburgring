@@ -43,6 +43,9 @@ export const DEFAULT_GRAVEL_S = [5248, 3320, 2136, 4616, 7408];
  *       NOISE_MEAN_MAX = 10   ·   NOISE_GT8_MAX = 30
  * ⚠ 字节级完整性（生产 albedo 是否被换）由 tests/road_detail.test.ts 的 7 张 fixture md5 清单
  * 保证；像素零差断言降级为**记录性/宽松包络**，不再承担「逐位相同」判别。
+ *   ⚠ V107（外审 §六/§七.1）：NOISE_MEAN_MAX 不再是 P_zero 的固定上界 —— P_zero 包络改同次
+ *   实跑派生式（max(NOISE_MEAN_MAX, 1.5×其它pair meanMax)，见 gravel_pairs.mjs）；本常量仍作
+ *   派生下限与 D_v103 记录性口径。NOISE_GT8_MAX=30 保持（本机 21.66，余量 8.34）。
  */
 export const NOISE_MEAN_MAX = 10;
 export const NOISE_GT8_MAX = 30;

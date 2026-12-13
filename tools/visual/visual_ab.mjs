@@ -13,18 +13,12 @@
  *   `D_detail_base_tex_*.png`（V101 锐缘 albedo）⇒ 无 V101 基线可提交。
  *   「三张锐缘 albedo 逐位相同（P0 零改）」已由 `road_detail.test.ts` 冻结契约锚
  *   覆盖（报告 §3.3 独立证据 ②）。
- * ⚠ V104 · D_v103 零差对照**进 CI**（报告 §七.2）：A_detail 是 fixture 对 fixture、
- *   不读生产 albedo（本轮 ALBEDO_SWAP 影子 PASS 4/4 且数值逐位不变）⇒ 补 D_v103 =
- *   base fixture 覆盖 vs 运行时生产贴图覆盖。⚠ V104 修复（外审 §6.4/§七）：D_v103 断言
- *   降级为**宽松噪声包络** mean<NOISE_MEAN_MAX —— 像素零差带帧漂移噪声（V104 干净实测
- *   chase mean=2.2546 ≫ 原 0.01 门槛），「生产 albedo 是否仍为 V102 fixture」的**字节级**
- *   判别由 road_detail.test.ts 的 7 张 fixture md5 清单承担；本断言只作记录性 + 宽松包络
- *   守卫（生产 albedo 被**整体**替换 ⇒ 显著超包络 ⇒ 红）。
  * ⚠ V106（报告 §七.1）：D_v104 真同帧零差对照**进 CI**承担字节级判别 —— base fixture vs
  *   运行时生产贴图，预解码 + 同步 drawImage paint + 连续两次 render（中间无 await）⇒ 真同帧
  *   零差（全 7 机位 mean 最大 < 0.01）。D_v103 降级为**纯记录性**（不硬断言）—— 其异步管线带
  *   帧漂移噪声（V104 干净实测 chase mean=2.2546 ≫ 0.01），字节级判别改由 D_v104 真同帧零差
  *   + road_detail.test.ts 的 7 张 fixture md5 清单承担。
+ * 历史演进（V103→V106）见各版报告；D_v103 纯记录性、D_v104 真同帧零差，勿再焊回硬断言。
  *
  * 阈值（报告 §七.1 留裕度）：默认 chase gt8 ≥ 0.9% 且 max ≥ 45（实测 1.2222% / 51.0）。
  */
@@ -248,6 +242,14 @@ for (const [name, mode, s] of shots) {
 }
 
 const assertor = makeAssertor('visual_ab');
+// V107 · D_v104 行为级自检（外审 §七.3 ②）：删 D_v104 七机位循环/改全 0 桩即红 ——
+//   断言 rows 键集合与 shots 一致（7 机位齐全），并把键集合写进 metrics 供复核。
+assertor.check(
+  Object.keys(D104.rows).length === shots.length &&
+    shots.every(([name]) => Object.prototype.hasOwnProperty.call(D104.rows, name)),
+  'D_v104 行为级自检：rows 键集合与 shots 一致（7 机位，删循环/改桩即红）',
+  `n=${Object.keys(D104.rows).length} keys=${Object.keys(D104.rows).join(',')}`
+);
 const chase = R.rows.chase_s2900;
 assertor.check(
   chase.gt8 >= 0.9 && chase.max >= 45,
@@ -279,8 +281,8 @@ writeJson(env.out, 'visual_ab_metrics.json', {
   ok: assertor.results.every((r) => r.ok),
   chase,
   rows: R.rows,
-  D_v103: D103.rows,
-  D_v104: D104.rows,
+  D_v104: { rows: D104.rows, keys: Object.keys(D104.rows) },
+  D_v103: { rows: D103.rows, keys: Object.keys(D103.rows) },
   setup: { mats: setup.mats, normalState: setup.normalState, exportedSymbols: setup.exportedSymbols }
 });
 const ok = assertor.results.every((r) => r.ok);

@@ -82,8 +82,10 @@ jobs:
       - name: Visual pixel guards (受控双态异步 A/B)
         run: npm run test:visual
 
-      - name: Upload visual QA artifacts (on failure)
-        if: failure()
+      # 成功/失败均上传 .qa/visual（含两份 metrics JSON 与 A/B PNG）—— 成功时也上传，
+      # 供外审 artifact 复核（metrics JSON 是 CI 唯一可追溯的数值证据）。
+      - name: Upload visual QA artifacts (all runs)
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: visual-qa-artifacts
