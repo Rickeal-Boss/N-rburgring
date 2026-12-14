@@ -705,6 +705,27 @@ describe('V104 · CI 视觉守卫结构护栏（守卫自身 · 报告 §七.1 P
     expect(ci).toMatch(/Visual pixel guard shadow self-check/);
     expect(ci).toMatch(/VISUAL_SHADOW_ALBEDO: black/);
     expect(ci).toMatch(/D_v103\/D_v104 = \{rows, keys\} 包装/);
+    // V109 · artifact 自动复核两 step + shadow 产物上传（外审 §七.1/§七.2/§七.3）：
+    // 复核链接线进 CI——正常态主证据自动复核 + shadow 自证态产物复核，exit 0/1 参与 job 判定。
+    expect(ci).toMatch(/- name: Artifact audit \(normal\)/);
+    expect(ci).toMatch(/- name: Artifact audit \(shadow\)/);
+    expect(ci).toMatch(/run: node tools\/visual\/artifact_audit\.mjs/);
+    expect(ci).toMatch(/ARTIFACT_MODE: shadow/);
+    // V109 · shadow 自证态产物上传（外审 §七.2 P0）：d104Max 七机位明细与 A/B PNG 进 artifact
+    expect(ci).toMatch(/Upload visual shadow QA artifacts/);
+    expect(ci).toMatch(/visual-shadow-qa-artifacts/);
+    expect(ci).toMatch(/path: \.qa\/visual-shadow/);
+    // V109 · step 顺序断言（复核链时序不可乱：正常态跑完才审计，shadow 自检完才审 shadow）
+    const iGuards = ci.indexOf('Visual pixel guards');
+    const iAuditN = ci.indexOf('Artifact audit (normal)');
+    const iShadow = ci.indexOf('Visual pixel guard shadow self-check');
+    const iAuditS = ci.indexOf('Artifact audit (shadow)');
+    const iUpload = ci.indexOf('Upload visual QA artifacts');
+    expect(iGuards).toBeGreaterThanOrEqual(0);
+    expect(iAuditN).toBeGreaterThan(iGuards);
+    expect(iShadow).toBeGreaterThan(iAuditN);
+    expect(iAuditS).toBeGreaterThan(iShadow);
+    expect(iUpload).toBeGreaterThan(iAuditS);
   });
 
   it('package.json：test:visual script 存在（CI3 影子：删 script ⇒ job 恒绿）', () => {
@@ -740,13 +761,17 @@ describe('V104 · CI 视觉守卫结构护栏（守卫自身 · 报告 §七.1 P
     // P_zero 包络断言（防基线被人为放大）—— V107 改同次实跑派生式（外审 §七.1 方案 A）
     expect(gravelPairs).toMatch(/zeroMeanMax >= 0\.05 && zeroMeanMax <= derivedMeanMax/);
     expect(gravelPairs).toMatch(/1\.5 \* otherMeanMax/);
-    // V108 · 派生式整行锁（外审 §七.3）：整行 + otherMeanMax 三项来源，防语义等价改写
-    expect(gravelPairs).toMatch(/const derivedMeanMax = Math\.max\(NOISE_MEAN_MAX, 1\.5 \* otherMeanMax\)/);
+    // V108 · 派生式整行锁（外审 §七.3）→ V109 升级（外审 §七.4）：整行套绝对兜底 cap
+    //   + otherMeanMax 三项来源，防语义等价改写（退回无 cap 旧式即红）
+    expect(gravelPairs).toMatch(/const derivedMeanMax = Math\.min\(ZERO_ENVELOPE_ABS_CAP, Math\.max\(NOISE_MEAN_MAX, 1\.5 \* otherMeanMax\)\)/);
     expect(gravelPairs).toMatch(/const otherMeanMax = Math\.max\(summary\.P_v102_flat\.meanMax, summary\.P_v101_flat\.meanMax, summary\.P_v102_v101\.meanMax\)/);
     expect(gravelPairs).toMatch(/zeroGt8Max >= 0\.05 && zeroGt8Max <= NOISE_GT8_MAX/);
     // 统一噪声常量单源（common.mjs 必须导出，防字面量散落回 10/30）
     expect(common).toMatch(/export const NOISE_MEAN_MAX = 10/);
     expect(common).toMatch(/export const NOISE_GT8_MAX = 30/);
+    // V109 · 派生式上界绝对兜底 cap（外审 §七.4）：cap=20 高于历轮干净噪声上界 7.40~12.20，
+    //   E1 影子 zeroMeans.push(40) 被纯派生式放过（40 ≤ 1.5×28.6=42.9），cap 后 40 > 20 转红
+    expect(common).toMatch(/export const ZERO_ENVELOPE_ABS_CAP = 20/);
   });
 
   it('visual_ab.mjs：A_detail 阈值 + D_v104 真同帧零差 + 法线通道移除（报告 §七.1/V106）', () => {
@@ -775,6 +800,11 @@ describe('V104 · CI 视觉守卫结构护栏（守卫自身 · 报告 §七.1 P
     // 法线通道移除断言（V99 契约，防回退）
     expect(visualAb).toMatch(/hasNormalMap/);
     expect(visualAb).toMatch(/NORMAL_STRENGTH/);
+    // V109 · page.evaluate 单参数行为锁（外审 §七.6 P2）：playwright 只接受 1 参，
+    //   payload+shadow 必须包成单对象传（V108 CI 首验 "Too many arguments"）；
+    //   S9 影子退两参数 `}, payload, SHADOW)` 即红。
+    expect(visualAb).toMatch(/payload, shadow: SHADOW/);
+    expect(visualAb).not.toMatch(/\}, payload, SHADOW\)/);
   });
 
   it('chord_visual.mjs / gravel_sanity.mjs：阈值字面量（防改 0 恒真）', () => {
@@ -849,6 +879,7 @@ describe('V104 · 元断言（守卫的守卫 · 报告 §七.1 P0）', () => {
   const FE_MARK = "it('(e) V104 · 基线重定" + "因果账本";
   const GRASS_MARK = "describe('V106 · 草地单源化" + "与路肩间距契约";
   const GRAVEL_MARK = "describe('V106 · 砾石绘制结构护栏" + "（报告 §七.4 P1）";
+  const AUDIT_MARK = "describe('V109 · artifact 复核链" + "内容护栏";
 
   it('V104 元断言 A · 锁结构护栏 describe(1×/7it) + 锁 F(e) 因果账本 it(1×) + 锁 B 反自证', () => {
     // ① 结构护栏 describe：出现 1 次，块内 it( 计数 = 7
@@ -880,6 +911,11 @@ describe('V104 · 元断言（守卫的守卫 · 报告 §七.1 P0）', () => {
     expect((SRC.slice(grStart, grEnd).match(/\n  it\(/g) || []).length).toBe(1);
     expect(SRC.slice(gvStart, gvEnd)).toMatch(/for \\\(const \\\[count, r, aMax\\\] of tiers\\\)/);
     expect((SRC.slice(gvStart, gvEnd).match(/\n  it\(/g) || []).length).toBe(1);
+    // ⑥ V109 · artifact 复核链内容护栏 describe 纳入互锁（外审 §七.5）：1×/1it + 反自证
+    expect(SRC.split(AUDIT_MARK).length - 1).toBe(1);
+    const auStartA = SRC.indexOf(AUDIT_MARK), auEndA = SRC.indexOf('\n});', auStartA);
+    expect(SRC.slice(auStartA, auEndA)).toMatch(/artifact_audit\.mjs/);
+    expect((SRC.slice(auStartA, auEndA).match(/\n  it\(/g) || []).length).toBe(1);
     console.log('[V106] 元断言 A：结构护栏 describe=1×/7it · F(e)=1× · 锁 B 反自证 全锁定');
   });
 
@@ -913,6 +949,11 @@ describe('V104 · 元断言（守卫的守卫 · 报告 §七.1 P0）', () => {
     expect((SRC.slice(grStart, grEnd).match(/\n  it\(/g) || []).length).toBe(1);
     expect(SRC.slice(gvStart, gvEnd)).toMatch(/for \\\(const \\\[count, r, aMax\\\] of tiers\\\)/);
     expect((SRC.slice(gvStart, gvEnd).match(/\n  it\(/g) || []).length).toBe(1);
+    // ⑥ V109 · artifact 复核链内容护栏 describe 纳入互锁（外审 §七.5）：1×/1it + 反自证
+    expect(SRC.split(AUDIT_MARK).length - 1).toBe(1);
+    const auStartB = SRC.indexOf(AUDIT_MARK), auEndB = SRC.indexOf('\n});', auStartB);
+    expect(SRC.slice(auStartB, auEndB)).toMatch(/artifact_audit\.mjs/);
+    expect((SRC.slice(auStartB, auEndB).match(/\n  it\(/g) || []).length).toBe(1);
     console.log('[V106] 元断言 B：md5 清单 describe=1×/1it · F(e)=1× · 锁 A 反自证 全锁定');
   });
 });
@@ -945,5 +986,34 @@ describe('V106 · 砾石绘制结构护栏（报告 §七.4 P1）', () => {
     expect(track).toMatch(/\[250, 4, 0\.75\] \/\/ 粗石/);
     expect(track).toMatch(/for \(const \[count, r, aMax\] of tiers\)/);
     expect(track).toMatch(/ctx\.ellipse\(x, y, r \* \(0\.7 \+ rnd\(\) \* 0\.6\), r \* \(0\.55 \+ rnd\(\) \* 0\.6\), rnd\(\) \* Math\.PI, 0, Math\.PI \* 2\)/);
+  });
+});
+
+describe('V109 · artifact 复核链内容护栏（外审 §七.1/§七.3/§七.5）', () => {
+  /**
+   * 背景（外审 §七.5）：artifact_audit.mjs 是 CI artifact 复核链的执行体（V109 起
+   * normal/shadow 两态 audit step 都进 ci.yml）。若它被「留名清空体」（保留文件/函数名、
+   * 清空判据）静默废掉，CI 的 audit step 恒绿 ⇒ 复核链名存实亡且无告警。本块锁其内容：
+   * rows_of 双分支、正常态五判据、shadow 自证态判据、派生式 cap 复算行、exit(1) 结尾。
+   * ⚠ 本 describe 已纳入 V104 元断言 A/B 互锁（删除/清空整个 describe 也红）。
+   */
+  const audit = readFileSync(resolve(ROOT, 'tools/visual/artifact_audit.mjs'), 'utf8');
+  it('artifact_audit.mjs：rows_of 双分支 + 正常态五判据 + shadow 判据 + cap 复算 + exit(1)（留名清空体即红）', () => {
+    // rows_of 兼容 V106 扁平 rows 与 V107 {rows, keys} 包装（WRAPPED/FLAT 双分支）
+    expect(audit).toMatch(/function rows_of\(json, key\)/);
+    expect(audit).toMatch(/shape: 'WRAPPED'/);
+    expect(audit).toMatch(/shape: 'FLAT'/);
+    // 正常态五判据（problems.push 全在，缺一即复核链漏判）
+    expect(audit).toMatch(/gravel\.ok === true/);
+    expect(audit).toMatch(/visual\.ok === true/);
+    expect(audit).toMatch(/d104meta\.shape !== 'WRAPPED'/);
+    expect(audit).toMatch(/d104meta\.keys\.length !== 7/);
+    expect(audit).toMatch(/d104MeanMax < 0\.01/);
+    // shadow 自证态判据（外审 §七.3）：ARTIFACT_MODE 开关 + d104Max ≥ 0.5 判别力硬证
+    expect(audit).toMatch(/ARTIFACT_MODE === 'shadow'/);
+    expect(audit).toMatch(/d104MeanMax >= 0\.5/);
+    // 派生式上界复算 cap 行（与 gravel_pairs.mjs 同源整行，外审 §七.4）+ exit(1) 结尾
+    expect(audit).toMatch(/const derivedMeanMax = Math\.min\(ZERO_ENVELOPE_ABS_CAP, Math\.max\(NOISE_MEAN_MAX, 1\.5 \* otherMeanMax\)\)/);
+    expect(audit).toMatch(/process\.exit\(1\)/);
   });
 });

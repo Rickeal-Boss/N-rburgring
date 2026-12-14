@@ -51,6 +51,17 @@ export const NOISE_MEAN_MAX = 10;
 export const NOISE_GT8_MAX = 30;
 
 /**
+ * V109 · 派生式上界的绝对兜底 cap（外审 §七.4 + E 组影子实测）：P_zero 派生包络
+ * `min(ZERO_ENVELOPE_ABS_CAP, max(NOISE_MEAN_MAX, 1.5×其它pair meanMax))`。
+ * 依据：历轮干净噪声上界 7.4038 / 12.0230 / 12.2018 / 12.07、E3 影子实测 7.3855，
+ * cap=20 高于全部实测上界（余量 ≥ 7.8）。为什么必须有 cap：纯派生式对「基线整体抬高」
+ * 无判别力 —— E1 影子 zeroMeans.push(40) 时 otherMeanMax 同步被抬高到 28.6，
+ * 40 ≤ 1.5×28.6=42.9 ⇒ 纯派生式假绿；加 cap 后 40 > 20 转红、干净 12.02 ≤ 20 仍绿。
+ * ⚠ 不得随手调低：低于干净噪声上界（≈12.2）会重蹈 V104 固定 10 假红。
+ */
+export const ZERO_ENVELOPE_ABS_CAP = 20;
+
+/**
  * SwiftShader 软件 GL 参数（V102 沙箱同款）。GitHub Actions ubuntu-latest 无独显，
  * 必须用 SwiftShader 才能出真帧；`--enable-unsafe-swiftshader` 用于新版 chromium
  * 屏蔽软件 GL 的告警。

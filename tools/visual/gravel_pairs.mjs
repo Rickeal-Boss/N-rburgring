@@ -27,7 +27,7 @@
  *     版本回归的真实判别已由 road_detail.test.ts 的 7 张 fixture md5 清单（字节级）+
  *     上方 P_v102_flat / P_v101_flat 可见性断言承担。
  */
-import { loadEnv, launch, openGame, installInPage, readGravelS, readFixture, savePng, writeJson, makeAssertor, NOISE_MEAN_MAX, NOISE_GT8_MAX } from './lib/common.mjs';
+import { loadEnv, launch, openGame, installInPage, readGravelS, readFixture, savePng, writeJson, makeAssertor, NOISE_MEAN_MAX, NOISE_GT8_MAX, ZERO_ENVELOPE_ABS_CAP } from './lib/common.mjs';
 
 const env = loadEnv();
 const browser = await launch(env);
@@ -159,11 +159,15 @@ const zeroGt8Max = Math.max(...zeroGt8s);
 //   pair 的实测 meanMax 派生：zeroMeanMax <= max(NOISE_MEAN_MAX, 1.5 × 其它pair meanMax)。
 //   ⚠ 1.5× 派生阈值对「基线人为放大」仍有判别力（放大到 50 ⇒ 50 > 15.49 ⇒ 红），
 //   且随 runner 噪声自适应；≥0.05 下界保留防人为清零。gt8 保持固定 [0.05, NOISE_GT8_MAX]。
+// V109 · 派生式上界加绝对兜底 cap（外审 §七.4 + E 组影子实测）：纯派生式对「基线整体抬高」
+//   无判别力（E1 影子 zeroMeans.push(40)：40 ≤ 1.5×28.6=42.9 ⇒ 假绿），故再套
+//   min(ZERO_ENVELOPE_ABS_CAP=20, …)：40 > 20 转红、干净实测 12.02 ≤ 20 仍绿。
+//   cap 依据见 common.mjs ZERO_ENVELOPE_ABS_CAP 注释（历轮干净上界 7.40~12.20，cap=20）。
 const otherMeanMax = Math.max(summary.P_v102_flat.meanMax, summary.P_v101_flat.meanMax, summary.P_v102_v101.meanMax);
-const derivedMeanMax = Math.max(NOISE_MEAN_MAX, 1.5 * otherMeanMax);
+const derivedMeanMax = Math.min(ZERO_ENVELOPE_ABS_CAP, Math.max(NOISE_MEAN_MAX, 1.5 * otherMeanMax));
 assertor.check(
   zeroMeanMax >= 0.05 && zeroMeanMax <= derivedMeanMax,
-  `P_zero 零差基线 meanMax 落在同次实跑派生包络 [0.05, max(NOISE_MEAN_MAX=${NOISE_MEAN_MAX}, 1.5×其它pair meanMax=${otherMeanMax.toFixed(4)})=${derivedMeanMax.toFixed(4)}]（防人为放大基线）`,
+  `P_zero 零差基线 meanMax 落在同次实跑派生包络 [0.05, min(ZERO_ENVELOPE_ABS_CAP=${ZERO_ENVELOPE_ABS_CAP}, max(NOISE_MEAN_MAX=${NOISE_MEAN_MAX}, 1.5×其它pair meanMax=${otherMeanMax.toFixed(4)}))=${derivedMeanMax.toFixed(4)}]（防人为放大基线；cap 绝对兜底见 common.mjs V109 注释）`,
   `zeroMeanMax=${zeroMeanMax.toFixed(4)}`
 );
 assertor.check(

@@ -82,6 +82,13 @@ jobs:
       - name: Visual pixel guards (受控双态异步 A/B)
         run: npm run test:visual
 
+      # V109 · artifact 自动复核（外审 §七.1 P0）：正常态主证据自动复核，exit 0/1 参与 job 判定。
+      # 默认 success 语义（前面失败则跳过，job 已红）；upload 仍 if: always() 保留证据。
+      - name: Artifact audit (normal)
+        run: node tools/visual/artifact_audit.mjs
+        env:
+          VISUAL_OUT: .qa/visual
+
       # V108 · D_v104 行为级判别力自证（外审 §七.2 ①）：正常态 d104Max<0.01 只证「无差异」，
       # 不证「有差异时能检出」。此步 VISUAL_SHADOW_ALBEDO=black 把生产 shoulder albedo 覆盖纯黑，
       # 要求 D_v104 检出 d104Max ≥ 0.5（B1b 影子实测 0.854）。S13' 组合影子（7 键全 0 桩）在此步
@@ -91,6 +98,13 @@ jobs:
         env:
           VISUAL_SHADOW_ALBEDO: black
           VISUAL_OUT: .qa/visual-shadow
+
+      # V109 · shadow 自证态产物复核（外审 §七.3 P1）：判据切到 d104Max ≥ 0.5（判别力硬证）。
+      - name: Artifact audit (shadow)
+        run: node tools/visual/artifact_audit.mjs
+        env:
+          VISUAL_OUT: .qa/visual-shadow
+          ARTIFACT_MODE: shadow
 
       # 成功/失败均上传 .qa/visual（含两份 metrics JSON 与 A/B PNG）—— 成功时也上传，
       # 供外审 artifact 复核（metrics JSON 是 CI 唯一可追溯的数值证据）。
@@ -103,6 +117,16 @@ jobs:
         with:
           name: visual-qa-artifacts
           path: .qa/visual
+          if-no-files-found: ignore
+
+      # V109 · shadow 自证态产物上传（外审 §七.2 P0）：d104Max 七机位明细与 A/B PNG
+      # 成功/失败都进 artifact，复核链在自证态不再断。
+      - name: Upload visual shadow QA artifacts (all runs)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: visual-shadow-qa-artifacts
+          path: .qa/visual-shadow
           if-no-files-found: ignore
 
   deploy:
