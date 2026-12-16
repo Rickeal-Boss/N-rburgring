@@ -5,7 +5,8 @@
  *
  *   · 正常态（默认；CI step「Artifact audit (normal)」）：读 VISUAL_OUT（默认 .qa/visual）下的
  *     gravel_pairs_metrics.json + visual_ab_metrics.json 两份证据，要求 gravel.ok===true +
- *     visual.ok===true + D_v104 WRAPPED/7键 + d104MeanMax < 0.01（真同帧零差）。
+ *     visual.ok===true + D_v104 WRAPPED/7键 + d104MeanMax<0.01（真同帧零差）。
+ *     ⚠ V110：本行判据写法不带空格，使「d104MeanMax<0.01」字面在源码中唯一（判据去重计数锁）。
  *   · shadow 自证态（CI step「Artifact audit (shadow)」，ARTIFACT_MODE=shadow 或
  *     VISUAL_SHADOW_ALBEDO=black）：**只读 visual_ab_metrics.json**（shadow 态 run_visual
  *     只跑 visual_ab，不产生 gravel_pairs_metrics.json），要求 visual.ok===true +
@@ -21,12 +22,17 @@
  * exit 0 当且仅当当前态全部判据成立（见上），否则打印清晰原因并 exit 1（文件缺失给具体路径）。
  */
 import { existsSync, readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { loadEnv, NOISE_MEAN_MAX, ZERO_ENVELOPE_ABS_CAP } from './lib/common.mjs';
+import { resolve, basename } from 'node:path';
+import { loadEnv, NOISE_MEAN_MAX, ZERO_ENVELOPE_ABS_CAP, writeJson } from './lib/common.mjs';
 
 // V109 · 双态开关（外审 §七.3）：CI 显式 ARTIFACT_MODE=shadow，或复用 run_visual 的
 //   VISUAL_SHADOW_ALBEDO=black 环境自动进入自证态（两处入口同一口径，防漂移）。
 const SHADOW = process.env.ARTIFACT_MODE === 'shadow' || process.env.VISUAL_SHADOW_ALBEDO === 'black';
+
+// V110 · 双态口径显式化（外审 §七.2 / §4.3）：mode 标签提到启动打印之前，运行即打印
+//   mode + 绝对产物目录，防「判据口径与实际读的产物目录不一致」被误读（shadow 判据读正常态
+//   产物 ⇒ 必红，但此前无任何提示，只能靠人猜）。
+const MODE_LABEL = SHADOW ? 'shadow 自证态' : '正常态';
 
 /**
  * 兼容 V106 扁平 rows 与 V107 {rows, keys} 包装。
@@ -46,9 +52,39 @@ function readJson(path) {
   return JSON.parse(readFileSync(path, 'utf8'));
 }
 
+/**
+ * V110 · D_v104 判据抽取（外审 §七.3 / §4.5）：正常态与 shadow 自证态的「shape/keys/meanMax」
+ * 三判据 + 三行打印原逐字重复约 20 行 ×2，抽一处防两态判据漂移（改一处漏另一处仍绿）。
+ * @param visual visual_ab_metrics.json 解析结果
+ * @param op 'lt' = 正常态 `< 0.01`（真同帧零差）；'ge' = shadow 自证态 `>= 0.5`（判别力硬证）
+ * @returns {{problems: string[], meanMax: number, shape: string, keys: string[]}}
+ */
+function checkD104(visual, op) {
+  const [d104rows, d104meta] = rows_of(visual, 'D_v104');
+  const d104Means = Object.values(d104rows).map((r) => r.mean);
+  const d104MeanMax = d104Means.length ? Math.max(...d104Means) : NaN;
+  console.log(`    D_v104 shape=${d104meta.shape} n=${d104meta.keys.length}`);
+  console.log(`    D_v104 d104MeanMax=${d104MeanMax}`);
+  console.log(`    D_v104 每机位 mean：${JSON.stringify(Object.fromEntries(Object.entries(d104rows).map(([k, v]) => [k, v.mean])))}`);
+  const probs = [];
+  if (d104meta.shape !== 'WRAPPED') probs.push(`D_v104 shape=${d104meta.shape}（应 WRAPPED {rows,keys} 包装）`);
+  if (d104meta.keys.length !== 7) probs.push(`D_v104 keys 长度=${d104meta.keys.length}（应 7 机位）`);
+  if (op === 'lt') {
+    if (!(d104MeanMax < 0.01)) probs.push(`D_v104 d104MeanMax=${d104MeanMax}（应 < 0.01，正常态真同帧零差）`);
+  } else {
+    if (!(d104MeanMax >= 0.5)) probs.push(`D_v104 d104MeanMax=${d104MeanMax}（shadow 自证态应 ≥ 0.5：生产 shoulder 覆盖纯黑必须被 D_v104 检出，判别力硬证）`);
+  }
+  return { problems: probs, meanMax: d104MeanMax, shape: d104meta.shape, keys: d104meta.keys };
+}
+
 const env = loadEnv();
 const out = env.out;
 const problems = [];
+// V110 · audit 结论随产物落盘（外审 §七.2 / §4.3）：报告与 metrics 一起进 CI artifact，
+//   外审可在 artifact 里直接读到判定与两态口径，而非只能翻 job 日志。
+let d104Report = null;
+let zeroReport = null;
+console.log(`[artifact_audit] mode=${MODE_LABEL} out=${out}`);
 
 let visual = null;
 try {
@@ -62,21 +98,22 @@ if (SHADOW) {
   //   shadow 态 run_visual 只跑 visual_ab（BASE_SCRIPTS.filter），不产生
   //   gravel_pairs_metrics.json —— 不要求它，否则复核链在自证态恒断。
   //   判据切到 d104MeanMax ≥ 0.5（判别力硬证）。
+  // V110 · 双态口径硬提示（外审 §七.2 / §4.3）：shadow 判据读正常态产物必红，此处显式告知，
+  //   不再让人靠「d104MeanMax 超小 ⇒ 判据错」反推口径配错。
+  //   ⚠ V110 回归补丁：判据只看**末级目录名**（basename），不对绝对路径做子串匹配 —— 否则
+  //   仓库/runner 路径本身含 `shadow`（如 …/shadow-repo/…）时校验静默失效（假 PASS）。
+  if (!basename(out).toLowerCase().includes('shadow')) {
+    problems.push(`ARTIFACT_MODE=shadow 但 VISUAL_OUT=${out} 未指向 shadow 产物目录（会按自证判据读正常态产物 ⇒ 必红；请同时设 VISUAL_OUT=.qa/visual-shadow）`);
+  }
   if (visual) {
     if (visual.ok === true) {
       console.log('① visual_ab ok=true（shadow 自证态）');
     } else {
       problems.push(`visual_ab ok=${visual.ok}（应 true）`);
     }
-    const [d104rows, d104meta] = rows_of(visual, 'D_v104');
-    const d104Means = Object.values(d104rows).map((r) => r.mean);
-    const d104MeanMax = d104Means.length ? Math.max(...d104Means) : NaN;
-    console.log(`    D_v104 shape=${d104meta.shape} n=${d104meta.keys.length}`);
-    console.log(`    D_v104 d104MeanMax=${d104MeanMax}`);
-    console.log(`    D_v104 每机位 mean：${JSON.stringify(Object.fromEntries(Object.entries(d104rows).map(([k, v]) => [k, v.mean])))}`);
-    if (d104meta.shape !== 'WRAPPED') problems.push(`D_v104 shape=${d104meta.shape}（应 WRAPPED {rows,keys} 包装）`);
-    if (d104meta.keys.length !== 7) problems.push(`D_v104 keys 长度=${d104meta.keys.length}（应 7 机位）`);
-    if (!(d104MeanMax >= 0.5)) problems.push(`D_v104 d104MeanMax=${d104MeanMax}（shadow 自证态应 ≥ 0.5：生产 shoulder 覆盖纯黑必须被 D_v104 检出，判别力硬证）`);
+    const r = checkD104(visual, 'ge');
+    problems.push(...r.problems);
+    d104Report = { meanMax: r.meanMax, shape: r.shape, keys: r.keys };
   }
 } else {
   // ── 正常态（外审 §七.1）：gravel_pairs + visual_ab 双证据 ──
@@ -104,8 +141,23 @@ if (SHADOW) {
     //   对「基线整体抬高」无判别力（E1 影子 40 ≤ 1.5×28.6=42.9 假绿），套 cap=20 后
     //   40 > 20 转红、干净 12.02 ≤ 20 仍绿。依据见 common.mjs ZERO_ENVELOPE_ABS_CAP 注释。
     const derivedMeanMax = Math.min(ZERO_ENVELOPE_ABS_CAP, Math.max(NOISE_MEAN_MAX, 1.5 * otherMeanMax));
-    console.log(`    zeroEnvelope meanMax=${zero.meanMax ?? '?'} gt8Max=${zero.gt8Max ?? '?'}`);
-    console.log(`    otherMeanMax=${otherMeanMax} derivedMeanMax=${derivedMeanMax}（cap=${ZERO_ENVELOPE_ABS_CAP}）`);
+    // V110 · 派生包络在 audit 层生效（外审 §七.1 / §4.2 P1）：cap 原只在 gravel_pairs.mjs 内部
+    //   判，audit 只 console.log 复算值 ⇒ 影子 S2（gravel.ok=true + zeroEnvelope.meanMax=40）
+    //   实测 audit PASS，属「证据伪造」纵深缺口。此处复算 derivedMeanMax 后**同步判** metrics 里
+    //   自报的 zeroEnvelope.meanMax —— 防基线人为放大 + ok 字段同步伪造（两者一起改也过不了）。
+    const zeroMeanMax = Number(zero.meanMax);
+    console.log(`    zeroEnvelope meanMax=${zeroMeanMax} gt8Max=${zero.gt8Max ?? '?'} derivedMeanMax=${derivedMeanMax}（cap=${ZERO_ENVELOPE_ABS_CAP}, otherMeanMax=${otherMeanMax}）`);
+    if (!Number.isFinite(zeroMeanMax)) {
+      problems.push(`zeroEnvelope.meanMax=${zero.meanMax}（应为有限数值，metrics 形状异常）`);
+    } else if (zeroMeanMax > derivedMeanMax) {
+      problems.push(`zeroEnvelope.meanMax=${zeroMeanMax} > derivedMeanMax=${derivedMeanMax}（派生包络在 audit 层生效：防基线人为放大 + ok 字段同步伪造）`);
+    }
+    zeroReport = {
+      meanMax: Number.isFinite(zeroMeanMax) ? zeroMeanMax : null,
+      gt8Max: zero.gt8Max ?? null,
+      derivedMeanMax,
+      otherMeanMax
+    };
   }
 
   // ── ② visual_ab：D_v103/D_v104 shape/n/meanMax + 每机位 mean ──
@@ -115,23 +167,25 @@ if (SHADOW) {
     } else {
       problems.push(`visual_ab ok=${visual.ok}（应 true）`);
     }
-    const [d104rows, d104meta] = rows_of(visual, 'D_v104');
-    const d104Means = Object.values(d104rows).map((r) => r.mean);
-    const d104MeanMax = d104Means.length ? Math.max(...d104Means) : NaN;
-    console.log(`    D_v104 shape=${d104meta.shape} n=${d104meta.keys.length}`);
-    console.log(`    D_v104 d104MeanMax=${d104MeanMax}`);
-    console.log(`    D_v104 每机位 mean：${JSON.stringify(Object.fromEntries(Object.entries(d104rows).map(([k, v]) => [k, v.mean])))}`);
+    const r = checkD104(visual, 'lt');
+    problems.push(...r.problems);
+    d104Report = { meanMax: r.meanMax, shape: r.shape, keys: r.keys };
     const [d103rows, d103meta] = rows_of(visual, 'D_v103');
     console.log(`    D_v103 shape=${d103meta.shape} n=${d103meta.keys.length} d103MeanMax=${(Object.values(d103rows).length ? Math.max(...Object.values(d103rows).map((r) => r.mean)) : NaN)}`);
-
-    if (d104meta.shape !== 'WRAPPED') problems.push(`D_v104 shape=${d104meta.shape}（应 WRAPPED {rows,keys} 包装）`);
-    if (d104meta.keys.length !== 7) problems.push(`D_v104 keys 长度=${d104meta.keys.length}（应 7 机位）`);
-    if (!(d104MeanMax < 0.01)) problems.push(`D_v104 d104MeanMax=${d104MeanMax}（应 < 0.01，正常态真同帧零差）`);
   }
 }
 
 // ── ③ 结论（打印区分两态，防误读判据口径）──
-const MODE_LABEL = SHADOW ? 'shadow 自证态' : '正常态';
+// V110 · 结论落盘（外审 §七.2 / §4.3）：判定写进 OUT 下 artifact_audit_report.json，随 metrics
+//   一起进 CI artifact（writeJson 自带 best-effort mkdir，失败仅警告不阻断判定）。
+writeJson(out, 'artifact_audit_report.json', {
+  mode: MODE_LABEL,
+  shadow: SHADOW,
+  out,
+  problems,
+  d104: d104Report,
+  zero: zeroReport
+});
 if (problems.length === 0) {
   console.log(`\n[artifact_audit] PASS（${MODE_LABEL}）· ${SHADOW ? 'visual_ab ok + D_v104 WRAPPED/7键/d104MeanMax≥0.5' : 'gravel_pairs ok + visual_ab ok + D_v104 WRAPPED/7键/d104MeanMax<0.01'} 全符合`);
   process.exit(0);

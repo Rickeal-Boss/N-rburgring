@@ -18,8 +18,8 @@
  * 首验在 GitHub Actions CI；本机不装 playwright、不跑浏览器（用户约束）。
  */
 import { spawn } from 'node:child_process';
-import { resolve } from 'node:path';
-import { existsSync } from 'node:fs';
+import { resolve, sep } from 'node:path';
+import { existsSync, rmSync } from 'node:fs';
 import { loadEnv } from './lib/common.mjs';
 
 const BASE_SCRIPTS = [
@@ -34,10 +34,30 @@ const SCRIPTS = process.env.VISUAL_SHADOW_ALBEDO === 'black'
   ? BASE_SCRIPTS.filter(([label]) => label === 'visual_ab')
   : BASE_SCRIPTS;
 
+/**
+ * V110 · 证据目录先清（环境细节收口，非外审条目）：audit 读的是 VISUAL_OUT 下的 metrics JSON，若上一轮残留
+ * （本轮脚本中途崩/提前 exit 没写新 metrics），audit 会把**旧 metrics 当本轮证据** ⇒ 假绿。
+ * ⚠ 只清 .qa 之内：out 必须等于 .qa 或其子目录；VISUAL_OUT 误配成源码目录时**跳过**并警告，
+ *   防 rmSync 删源码（本函数不触碰 .qa 之外任何路径）。
+ */
+function cleanOut(env) {
+  const qaRoot = resolve(env.root, '.qa');
+  const out = resolve(env.out);
+  if (out === qaRoot || out.startsWith(qaRoot + sep)) {
+    rmSync(out, { recursive: true, force: true });
+    console.log(`[run_visual] 清理证据目录 ${out}（防上一轮残留 metrics 被 audit 误读）`);
+  } else {
+    console.warn(`[run_visual] VISUAL_OUT=${out} 不在 .qa 内，跳过清理（防误删源码）`);
+  }
+}
+
 const env = loadEnv();
 const viteBin = resolve(env.root, 'node_modules/vite/bin/vite.js');
 let server = null;
 let serverStarted = false;
+
+// V110 · 起 dev server 之前先清证据目录（顺序敏感：清完再跑脚本才保证本轮证据自洽）。
+cleanOut(env);
 
 if (!process.env.VISUAL_BASE) {
   if (!existsSync(viteBin)) {

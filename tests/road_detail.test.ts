@@ -1015,5 +1015,35 @@ describe('V109 · artifact 复核链内容护栏（外审 §七.1/§七.3/§七.
     // 派生式上界复算 cap 行（与 gravel_pairs.mjs 同源整行，外审 §七.4）+ exit(1) 结尾
     expect(audit).toMatch(/const derivedMeanMax = Math\.min\(ZERO_ENVELOPE_ABS_CAP, Math\.max\(NOISE_MEAN_MAX, 1\.5 \* otherMeanMax\)\)/);
     expect(audit).toMatch(/process\.exit\(1\)/);
+    // ── V110 · 工具链纵深补丁（外审 §七.1/§七.2/§七.3）追加护栏（同一 it 内追加，不新增 it）──
+    // ③ 抽 checkD104 消两态重复：函数体存在 + 两态各恰 1 次调用（'lt' 正常态 / 'ge' shadow 自证态）
+    expect(audit).toMatch(/function checkD104\(/);
+    expect((audit.match(/checkD104\(visual, 'lt'\)/g) || []).length).toBe(1);
+    expect((audit.match(/checkD104\(visual, 'ge'\)/g) || []).length).toBe(1);
+    // ③ 判据文案去重锁：抽函数后两态判据字面各恰 1 次（防判据再分叉成两份）
+    expect((audit.match(/d104MeanMax < 0\.01/g) || []).length).toBe(1);
+    expect((audit.match(/d104MeanMax >= 0\.5/g) || []).length).toBe(1);
+    // ① cap 在 audit 层生效（外审 §七.1/§4.2）：复算 derivedMeanMax 后同步判 zeroEnvelope.meanMax
+    //   （影子 S2：gravel.ok=true + zeroEnvelope.meanMax=40 此前 audit PASS 的证据伪造缺口）
+    expect(audit).toMatch(/zeroMeanMax > derivedMeanMax/);
+    expect(audit).toMatch(/zeroEnvelope\.meanMax/);
+    // ② 双态口径显式化（外审 §七.2/§4.3）：shadow 态 VISUAL_OUT 未指向 shadow 产物目录即显式转红
+    //   ⚠ V110 回归补丁：判据必须对**末级目录名**（basename）判，不对绝对路径子串判 ——
+    //   父路径含 shadow（如 …/shadow-repo/…）时子串判会静默失效（假 PASS）。
+    expect(audit).toMatch(/import \{ resolve, basename \} from 'node:path'/);
+    expect(audit).toMatch(/!basename\(out\)\.toLowerCase\(\)\.includes\('shadow'\)/);
+    // ② 结论随产物落盘（artifact_audit_report.json 随 metrics 一起进 CI artifact）
+    expect(audit).toMatch(/artifact_audit_report\.json/);
+    // ④ run_visual 证据目录先清（防上一轮残留 metrics 被 audit 当本轮证据 ⇒ 假绿；且限 .qa 之内）
+    const runVisualSrc = readFileSync(resolve(ROOT, 'tools/visual/run_visual.mjs'), 'utf8');
+    expect(runVisualSrc).toMatch(/rmSync\(out, \{ recursive: true, force: true \}\)/);
+    expect(runVisualSrc).toMatch(/startsWith\(qaRoot \+ sep\)/);
+    // 调用点锁（V110 回归补丁）：函数体存在 ≠ 被调用 —— 删掉 `cleanOut(env);` 调用行后行为级
+    // 反证为「上一轮残留 metrics 被 audit 当本轮证据」⇒ 假绿完整复活，而此处若不锁调用点则全绿。
+    expect((runVisualSrc.match(/cleanOut\(env\);/g) || []).length).toBe(1);
+    // ⑤ ci.yml job 超时上限（防 dev server 挂死烧满 runner 6h；顺序/needs/step 名不动）
+    const ciSrc = readFileSync(resolve(ROOT, '.github/workflows/ci.yml'), 'utf8');
+    expect(ciSrc).toMatch(/timeout-minutes: 25/);
+    expect(ciSrc).toMatch(/timeout-minutes: 60/);
   });
 });

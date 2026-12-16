@@ -18,6 +18,9 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    # V110 · job 超时上限（环境细节收口，非外审条目）：防挂死烧满 runner 6h。build 侧
+    # tsc+vite build+vitest 实测 <10min，25min 留 2× 余量，异常时快速失败。
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
 
@@ -55,6 +58,9 @@ jobs:
   #   CI 无需单独「后台起服务」步骤。构建产物正确性由 build job 独立把关。
   visual:
     runs-on: ubuntu-latest
+    # V110 · job 超时上限（环境细节收口，非外审条目）：正常态实测 ~24min + shadow ~8min，
+    # 60min 留 2× 余量；dev server 挂死时快速失败而不是烧满 runner 6h。
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 
