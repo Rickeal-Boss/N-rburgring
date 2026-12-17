@@ -89,11 +89,15 @@ export function roadTexture(anisotropy: number): THREE.CanvasTexture {
     }
   }
 
-  // 修补补丁：深色矩形沥青块（不同明度），带边界缝与内部噪点 —— 低频（每周期约 2-3 块）
+  // 修补补丁：不规则沥青块（8 点轮廓 + 双层封边 + 内部噪点）—— 每周期 5 块（V85 密度口径）
+  // V111 · 去「轴对齐瓷砖感」：形状由「轴对齐 fillRect + strokeRect」改为 8 点不规则轮廓
+  //   （4 角 + 4 边中点各自抖动）+ 整块微旋转 + 双层封边（读作密封胶而非瓷砖缝）；密度 5/12m
+  //   与 pw/ph/alpha 区间保持 V85 口径不变，形状抖动用独立种子 0x9b7de2（patchRng 调用序列不动）。
   // V85 · B5 修补密度 3→5（用户指令「路面裂缝/修补密度」）：种子不动（保确定性）、
   //   只增块数 ⇒ 每 12m tile 多 2 块修补，读作更多补丁的旧沥青。+0 tri/+0 DC（贴图烘焙）。
   const patchRng = makeLcg(0x9b7de1);
   const patchCount = 5;
+  const patchShapeRng = makeLcg(0x9b7de2); // V111：形状抖动独立种子，保 5 块 pw/ph/shade/alpha 与 V85 逐位一致
   for (let p = 0; p < patchCount; p++) {
     const pw = (1.3 + patchRng() * 1.2) * pxPerM; // 1.3~2.5m 宽
     const ph = (1.5 + patchRng() * 1.9) * pxPerM; // 1.5~3.4m 长
@@ -101,12 +105,40 @@ export function roadTexture(anisotropy: number): THREE.CanvasTexture {
     const py0 = 60 + patchRng() * (height - 120 - ph);
     // 补丁基色：比周边略深、色相偏冷灰（新旧沥青明度差），半透明以柔和融入
     const shade = Math.floor(58 + patchRng() * 26);
-    ctx.fillStyle = `rgba(${shade},${shade - 2},${shade - 4},${(0.32 + patchRng() * 0.16).toFixed(3)})`;
-    ctx.fillRect(px0, py0, pw, ph);
-    // 边界缝（补丁周边一圈暗边，读得出补丁轮廓）
+    // V111 · 去「轴对齐瓷砖感」：8 点不规则轮廓（4 角 + 4 边中点各自抖动）+ 整块 ±3.4° 微旋转
+    //   + 两层封边（外圈淡 2.4px / 内圈实 1.4px，读作密封胶而非瓷砖缝）。密度 5/12m 与
+    //   pw/ph/alpha 区间保持 V85 口径不变；抖动/旋转全走独立 patchShapeRng ⇒ patchRng 调用
+    //   次数与 V85/V110 逐位相同（shade → alpha → 内部噪点采样，无额外调用）。
+    //   road 贴图不在 7 张 fixture / D_v104 字节锁内 ⇒ 像素守卫断言不受影响（A_detail 是 fixture 对 fixture）。
+    const alpha = (0.32 + patchRng() * 0.16).toFixed(3);
+    const cx = px0 + pw / 2;
+    const cy = py0 + ph / 2;
+    const rot = (patchShapeRng() - 0.5) * 0.12;
+    const jit = Math.min(pw, ph) * 0.045;
+    const outline: ReadonlyArray<readonly [number, number]> = [
+      [-pw / 2, -ph / 2], [0, -ph / 2], [pw / 2, -ph / 2], [pw / 2, 0],
+      [pw / 2, ph / 2], [0, ph / 2], [-pw / 2, ph / 2], [-pw / 2, 0]
+    ];
+    ctx.beginPath();
+    for (let i = 0; i < outline.length; i++) {
+      const jx = (patchShapeRng() - 0.5) * 2 * jit;
+      const jy = (patchShapeRng() - 0.5) * 2 * jit;
+      const lx = outline[i][0] + jx;
+      const ly = outline[i][1] + jy;
+      const rx = lx * Math.cos(rot) - ly * Math.sin(rot);
+      const ry = lx * Math.sin(rot) + ly * Math.cos(rot);
+      if (i === 0) ctx.moveTo(cx + rx, cy + ry);
+      else ctx.lineTo(cx + rx, cy + ry);
+    }
+    ctx.closePath();
+    ctx.fillStyle = `rgba(${shade},${shade - 2},${shade - 4},${alpha})`;
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(16,15,14,0.18)';
+    ctx.lineWidth = 2.4;
+    ctx.stroke();
     ctx.strokeStyle = 'rgba(16,15,14,0.5)';
-    ctx.lineWidth = 1.8;
-    ctx.strokeRect(px0, py0, pw, ph);
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
     // 补丁内细微噪点（不同明度沥青质感）
     const pr = makeLcg(0x5c1 + p * 97);
     for (let i = 0; i < 42; i++) {

@@ -254,13 +254,23 @@ export function savePng(out, name, dataUrl) {
   }
 }
 
-/** 写 JSON 到 OUT（尽力而为） */
+/**
+ * 写 JSON 到 OUT（尽力而为：不抛异常、不阻断指标计算）。
+ * V111 · 外审 §4.5 P2：原实现无返回值，落盘失败只 warn ⇒ 调用方无法区分「判定已留痕」与
+ *   「判定只存在于日志」（artifact_audit_report.json 落盘失败时 audit 仍 PASS，复核者只能翻
+ *   job 日志）。改为返回落盘是否成功，失败时 warn 里给出**具体路径**；忽略返回值的老调用方
+ *   （gravel_pairs / gravel_sanity / visual_ab / chord_visual）行为不变。
+ * @returns {boolean} true=已落盘；false=失败（已 warn）
+ */
 export function writeJson(out, name, obj) {
+  const file = resolve(out, name);
   try {
     mkdirSync(out, { recursive: true });
-    writeFileSync(resolve(out, name), JSON.stringify(obj, null, 2));
+    writeFileSync(file, JSON.stringify(obj, null, 2));
+    return true;
   } catch (e) {
-    console.warn(`[visual] 写 JSON 失败 ${name}: ${e.message}`);
+    console.warn(`[visual] 写 JSON 失败 ${file}: ${e.message}`);
+    return false;
   }
 }
 

@@ -151,6 +151,12 @@ if (SHADOW) {
       problems.push(`zeroEnvelope.meanMax=${zero.meanMax}（应为有限数值，metrics 形状异常）`);
     } else if (zeroMeanMax > derivedMeanMax) {
       problems.push(`zeroEnvelope.meanMax=${zeroMeanMax} > derivedMeanMax=${derivedMeanMax}（派生包络在 audit 层生效：防基线人为放大 + ok 字段同步伪造）`);
+    } else if (zeroMeanMax < 0.05) {
+      // V111 · 下限对称（外审 §4.2 P1）：此前只判上界 ⇒ 「基线被人为清零（meanMax≈0）+ ok=true」
+      //   在 audit 层恒绿。实跑侧 gravel_pairs.mjs:169 的 P_zero 下界此处抄一份，两侧同源
+      //   （上限 = 派生包络 cap；下限 = 固定防清零下界）。⚠ 下界数值字面在本文件内仅此 1 处
+      //   （tests/road_detail.test.ts 有对应唯一性计数锁）。
+      problems.push(`zeroEnvelope.meanMax=${zeroMeanMax} 低于下限（与 gravel_pairs.mjs:169 实跑侧 P_zero 下界同源，防人为清零基线）`);
     }
     zeroReport = {
       meanMax: Number.isFinite(zeroMeanMax) ? zeroMeanMax : null,
@@ -178,7 +184,10 @@ if (SHADOW) {
 // ── ③ 结论（打印区分两态，防误读判据口径）──
 // V110 · 结论落盘（外审 §七.2 / §4.3）：判定写进 OUT 下 artifact_audit_report.json，随 metrics
 //   一起进 CI artifact（writeJson 自带 best-effort mkdir，失败仅警告不阻断判定）。
-writeJson(out, 'artifact_audit_report.json', {
+// V111 · 落盘失败转红（外审 §4.5 P2）：writeJson 现返回落盘结果，失败即 problems.push ⇒ 判定
+//   无法留痕时 audit 不再 PASS（此前只能翻 job 日志才发现报告缺失）。⚠ 必须在下方
+//   `problems.length === 0` 判定**之前**执行，否则恒 PASS。
+const reportOk = writeJson(out, 'artifact_audit_report.json', {
   mode: MODE_LABEL,
   shadow: SHADOW,
   out,
@@ -186,6 +195,7 @@ writeJson(out, 'artifact_audit_report.json', {
   d104: d104Report,
   zero: zeroReport
 });
+if (!reportOk) problems.push('artifact_audit_report.json 落盘失败（判定无法留痕 ⇒ 复核链断裂）');
 if (problems.length === 0) {
   console.log(`\n[artifact_audit] PASS（${MODE_LABEL}）· ${SHADOW ? 'visual_ab ok + D_v104 WRAPPED/7键/d104MeanMax≥0.5' : 'gravel_pairs ok + visual_ab ok + D_v104 WRAPPED/7键/d104MeanMax<0.01'} 全符合`);
   process.exit(0);

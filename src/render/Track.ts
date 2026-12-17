@@ -604,10 +604,26 @@ function bakeRoadMarkings(tex: THREE.CanvasTexture): void {
   for (const side of [-1, 1]) {
     const ex = xToPx(side * 6.5);
     const lw = 0.12 * pxM;
-    ctx.fillStyle = 'rgba(52,50,46,0.42)';
-    ctx.fillRect(ex - lw / 2 - 2, 0, lw + 4, H);
+    ctx.fillStyle = 'rgba(52,50,46,0.16)';
+    ctx.fillRect(ex - lw / 2 - 1, 0, lw + 2, H);
     ctx.fillStyle = '#ece9e2';
     ctx.fillRect(ex - lw / 2, 0, lw, H);
+  }
+
+  // V111 · 标线漆面磨损：沿两条边线各撒 10 处沥青色缺口（读作被轮胎啃过的漆面，
+  //   消掉「纯色板条 + 深色包边」的轮廓感）。独立 LCG 0xb17e4a，不扰既有绘制序列。
+  const wearRng = makeLcg(0xb17e4a);
+  for (const side of [-1, 1]) {
+    const ex = xToPx(side * 6.5);
+    const lw = 0.12 * pxM;
+    for (let i = 0; i < 10; i++) {
+      const wy = wearRng() * H;
+      const wh = 1 + wearRng() * 2;
+      const ww = lw * (0.35 + wearRng() * 0.5);
+      const ox = (wearRng() - 0.5) * lw * 0.6;
+      ctx.fillStyle = `rgba(65,62,59,${(0.35 + wearRng() * 0.25).toFixed(3)})`;
+      ctx.fillRect(ex - ww / 2 + ox, wy, ww, wh);
+    }
   }
 
   // 中央行车带轮迹磨损：两道低 alpha 暗纹（中心到边缘渐变，不形成硬黑条）
@@ -635,7 +651,8 @@ function bakeRoadMarkings(tex: THREE.CanvasTexture): void {
     const gx1 = Math.max(g0, g1);
     const innerGrad = ctx.createLinearGradient(gx0, 0, gx1, 0);
     innerGrad.addColorStop(0, 'rgba(0,0,0,0)');
-    innerGrad.addColorStop(1, 'rgba(16,14,12,0.15)');
+    innerGrad.addColorStop(0.82, 'rgba(16,14,12,0.15)');
+    innerGrad.addColorStop(1, 'rgba(16,14,12,0)');
     ctx.fillStyle = innerGrad;
     ctx.fillRect(gx0, 0, gx1 - gx0, H);
   }

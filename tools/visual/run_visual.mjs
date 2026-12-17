@@ -37,13 +37,21 @@ const SCRIPTS = process.env.VISUAL_SHADOW_ALBEDO === 'black'
 /**
  * V110 · 证据目录先清（环境细节收口，非外审条目）：audit 读的是 VISUAL_OUT 下的 metrics JSON，若上一轮残留
  * （本轮脚本中途崩/提前 exit 没写新 metrics），audit 会把**旧 metrics 当本轮证据** ⇒ 假绿。
- * ⚠ 只清 .qa 之内：out 必须等于 .qa 或其子目录；VISUAL_OUT 误配成源码目录时**跳过**并警告，
- *   防 rmSync 删源码（本函数不触碰 .qa 之外任何路径）。
+ * ⚠ 只清 .qa 之内：out 必须是 .qa 的**子目录**；等于 .qa 根本身一律拒绝（V111 · 外审 §4.3 P2，
+ *   否则误配会删掉整棵证据树），不在 .qa 内则**跳过**并警告，防 rmSync 删源码
+ *   （本函数不触碰 .qa 之外任何路径）。
  */
 function cleanOut(env) {
   const qaRoot = resolve(env.root, '.qa');
   const out = resolve(env.out);
-  if (out === qaRoot || out.startsWith(qaRoot + sep)) {
+  // V111 · 外审 §4.3 P2：原条件 `out === qaRoot || out.startsWith(qaRoot + sep)` 把 `.qa` 根与
+  //   其子目录并为一支 ⇒ VISUAL_OUT 误配成 `.qa` 时 rmSync 会删掉**整个 .qa 证据树**（含
+  //   visual-shadow / 历轮产物 / 人工留档）。拆两支：根 ⇒ 拒绝并 return（只清子目录）。
+  if (out === qaRoot) {
+    console.warn(`[run_visual] VISUAL_OUT=${out} 等于 .qa 根，拒绝清空整个 .qa 证据树（只清子目录）；请把 VISUAL_OUT 指到 .qa/<子目录>`);
+    return;
+  }
+  if (out.startsWith(qaRoot + sep)) {
     rmSync(out, { recursive: true, force: true });
     console.log(`[run_visual] 清理证据目录 ${out}（防上一轮残留 metrics 被 audit 误读）`);
   } else {

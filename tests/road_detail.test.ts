@@ -1038,10 +1038,44 @@ describe('V109 · artifact 复核链内容护栏（外审 §七.1/§七.3/§七.
     const runVisualSrc = readFileSync(resolve(ROOT, 'tools/visual/run_visual.mjs'), 'utf8');
     expect(runVisualSrc).toMatch(/rmSync\(out, \{ recursive: true, force: true \}\)/);
     expect(runVisualSrc).toMatch(/startsWith\(qaRoot \+ sep\)/);
-    // 调用点锁（V110 回归补丁）：函数体存在 ≠ 被调用 —— 删掉 `cleanOut(env);` 调用行后行为级
-    // 反证为「上一轮残留 metrics 被 audit 当本轮证据」⇒ 假绿完整复活，而此处若不锁调用点则全绿。
-    expect((runVisualSrc.match(/cleanOut\(env\);/g) || []).length).toBe(1);
-    // ⑤ ci.yml job 超时上限（防 dev server 挂死烧满 runner 6h；顺序/needs/step 名不动）
+    // 调用点锁（V110 回归补丁 → V111 加固，外审 §4.1 P0）：函数体存在 ≠ 被调用 —— 删掉
+    // cleanOut 调用行后行为级反证为「上一轮残留 metrics 被 audit 当本轮证据」⇒ 假绿完整复活。
+    // ⚠ 原单条计数锁可被「注释掉调用行但保留字符串」绕过（影子 M1 实测 60/60 全绿：match 仍
+    //   命中注释里的字符串），故升级为三道 + 一道去注释计数：
+    //   ① 语句级行锚定（调用行独占一行，前后无其它代码/尾随注释）
+    //   ② 去注释反向锁（同一行 `//`/`/*` 之后出现该调用即红 —— M1 影子形态）
+    //   ③ 原计数锁（原文字面恰好 1 次；「注释掉再补一份」会变 2 ⇒ 亦红）
+    //   ④ 去注释后计数锁（把注释整段剥掉仍须恰好 1 次 ⇒ 堵「块注释独占多行、把调用行包在
+    //      注释体内部」这种 ①② 都漏的形态）
+    // ⚠ 本文件**不得出现该调用行的字面**（会污染 ③④ 计数）：正则一律由字符拼接构造，
+    //   CLEAN_CALL = 「cleanOut」+「(env);」的转义形式。
+    const CLEAN_CALL = 'cleanOut' + '\\(env\\);';
+    expect(runVisualSrc).toMatch(new RegExp(`^\\s*${CLEAN_CALL}\\s*$`, 'm'));
+    expect(runVisualSrc).not.toMatch(new RegExp(`(//|/\\*)[^\\n]*${CLEAN_CALL}`));
+    expect((runVisualSrc.match(new RegExp(CLEAN_CALL, 'g')) || []).length).toBe(1);
+    const noComment = runVisualSrc.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+    expect((noComment.match(new RegExp(CLEAN_CALL, 'g')) || []).length).toBe(1);
+    // ⑤ cleanOut 不删 .qa 根（V111 · 外审 §4.3 P2）：根分支必须 warn + return，只有子目录分支 rmSync
+    expect(runVisualSrc).toMatch(/out === qaRoot\) \{/);
+    expect(runVisualSrc).toMatch(/拒绝清空整个 \.qa 证据树/);
+    // ⑥ audit 下限对称（V111 · 外审 §4.2 P1）：上界之外必须同时判下界（防基线人为清零 + ok 同步伪造）
+    //   ⚠ 该判据字面在 artifact_audit.mjs 内恰 1 次（防两态/两处判据分叉）
+    expect(audit).toMatch(/zeroMeanMax < 0\.05/);
+    expect((audit.match(/zeroMeanMax < 0\.05/g) || []).length).toBe(1);
+    // ⑦ writeJson 落盘可见（V111 · 外审 §4.5 P2）：返回 boolean（失败带具体路径 warn）+ audit
+    //   落盘失败即 problems.push，且该 push 必须在 `problems.length === 0` 判定**之前**
+    const commonSrc = readFileSync(resolve(ROOT, 'tools/visual/lib/common.mjs'), 'utf8');
+    expect(commonSrc).toMatch(/export function writeJson\(out, name, obj\)/);
+    expect(commonSrc).toMatch(/写 JSON 失败 \$\{file\}/);
+    expect(commonSrc).toMatch(/export function writeJson[\s\S]*?return false;/);
+    expect(audit).toMatch(/const reportOk = writeJson\(out, 'artifact_audit_report\.json'/);
+    expect(audit).toMatch(/if \(!reportOk\) problems\.push\(/);
+    const reportAt = audit.indexOf('const reportOk = writeJson(');
+    const passAt = audit.indexOf('if (problems.length === 0)');
+    expect(reportAt).toBeGreaterThan(-1);
+    expect(passAt).toBeGreaterThan(-1);
+    expect(reportAt).toBeLessThan(passAt);
+    // ⑧ ci.yml job 超时上限（防 dev server 挂死烧满 runner 6h；顺序/needs/step 名不动）
     const ciSrc = readFileSync(resolve(ROOT, '.github/workflows/ci.yml'), 'utf8');
     expect(ciSrc).toMatch(/timeout-minutes: 25/);
     expect(ciSrc).toMatch(/timeout-minutes: 60/);
