@@ -845,9 +845,14 @@ describe('V104 · 像素守卫基准 md5 清单（防基准被整体替换 · �
     // V113 · kerb 去「糖果条」后重出（红漆 #c0392b→#9d4a3d、白漆降纯、横向 u 明暗、
     //   低频污渍斑、逐段老化；细节层只叠加不削弱）。贴图域实测：红半 mean (190,67,53)/sat 122
     //   → (139,73,62)/sat 66；与旧基准 diff mean 28.0 / gt8 99.5% / max 78。
+    //   ⚠ **本 fixture 由 CI 渲染器产出**（`ci.yml` 的 `Dump texture canvases` step +
+    //   `texture-dump` artifact），不是本机 `#texdump`：同一段 canvas 2D 绘制在 Edge 与
+    //   CI chromium（playwright pin 1.49.1）之间会在 **49% 像素**上有 1~22 级的抗锯齿差异
+    //   （ellipse/stroke 的 Skia 版本漂移）⇒ D_v104 的 0.01 阈值必然假红。凡进入本字节锁的
+    //   fixture 都必须走 CI dump 通道重出（`DUMP_TEX=<mesh> npm run test:visual`）。
     //   ⚠ `detail_shadow_kerb.png` **未同步重出**（仓内无生成器，V103 外部沙箱产物不可复现）
     //   ⇒ A_detail 的 delta 语义从「纯细节量」变宽为「细节量 + 去饱和色差」，仍是下界判据。
-    'detail_v102_base_kerb.png': ['a2c9acfdc2999172335fd3373340acc8', 83729],
+    'detail_v102_base_kerb.png': ['01787b44958076381eb99284462ca74b', 68312],
     'detail_shadow_shoulder.png': ['a6a1f73bc67ed38b52c1b0e609ea41f0', 383550],
     'detail_shadow_armco.png': ['ca7ea9b9ea3b8f1c386006ee12ada48e', 43405],
     'detail_shadow_kerb.png': ['eb3e8fb08094e5f9a3845ddff191f98b', 29105]
