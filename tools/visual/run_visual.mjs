@@ -36,7 +36,13 @@ const BASE_SCRIPTS = [
 //   d104Max ≥ 0.5），避免重复跑其它三脚本浪费 CI 时间。正常态跑全量四脚本。
 // V112 · 同构：ROAD_SHADOW=flat 时只跑 road_lock（其内部断言切到 mean ≥ 1.5），
 //   与 visual_ab 的自证 step 互不干扰（两态各自独立目录、互不覆盖证据）。
-const SCRIPTS = process.env.ROAD_SHADOW === 'flat'
+// V113 · 贴图导出态：DUMP_TEX=<mesh,...> 时只跑 dump_tex（把 D_v104 字节锁覆盖的贴图画布
+//   按**本渲染器**导出，供 fixture 重刷）。动机（V113 实测）：fixture 若用本机 Edge 产出，
+//   CI chromium 渲同一张 canvas 会差一点点（`d104Max=0.0436 > 0.01`），来自 canvas 2D 对
+//   ellipse/stroke 抗锯齿的 Skia 版本差异 ⇒ 字节锁类 fixture 必须与 CI 同渲染器同源。
+const SCRIPTS = process.env.DUMP_TEX
+  ? [['dump_tex', 'tools/visual/dump_tex.mjs', '贴图导出（fixture 重刷通道，CI 渲染器同源）']]
+  : process.env.ROAD_SHADOW === 'flat'
   ? BASE_SCRIPTS.filter(([label]) => label === 'road_lock')
   : process.env.VISUAL_SHADOW_ALBEDO === 'black'
     ? BASE_SCRIPTS.filter(([label]) => label === 'visual_ab')

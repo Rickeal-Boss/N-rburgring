@@ -187,6 +187,26 @@ jobs:
           path: .qa/visual-shadow-road
           if-no-files-found: ignore
 
+      # V113 · 贴图导出（fixture 重刷通道，`if: always()` —— 守卫红了也要能拿到正确基准）。
+      #   为什么需要：进入 D_v104 字节锁的 fixture（kerb/shoulder/armco）必须由**与 CI 相同
+      #   的渲染器**产出。V113 实测：本机 Edge 导出的 kerb 画布与 CI chromium 渲同一张 canvas
+      #   存在极小差异（`d104Max=0.0436 > 0.01`），来自 canvas 2D 对 ellipse/stroke 抗锯齿的
+      #   Skia 版本差异。run_visual 在 DUMP_TEX 态只跑 dump_tex（自行起 dev server）。
+      - name: Dump texture canvases (fixture regeneration channel)
+        if: always()
+        run: npm run test:visual
+        env:
+          DUMP_TEX: kerb,shoulder,guardrail-beam
+          VISUAL_OUT: .qa/dump
+
+      - name: Upload dumped texture canvases (all runs)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: texture-dump
+          path: .qa/dump
+          if-no-files-found: ignore
+
   deploy:
     # 仅 main 分支推送/手动触发时发布到 GitHub Pages
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
