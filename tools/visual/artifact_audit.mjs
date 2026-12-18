@@ -34,6 +34,7 @@ import {
   ROAD_DS_H,
   ROAD_LOCK_MAX_MEAN,
   ROAD_LOCK_MAX_GT8,
+  ROAD_LOCK_MAX_MAX,
   ROAD_SHADOW_MIN_MEAN
 } from './lib/common.mjs';
 
@@ -146,9 +147,16 @@ function checkRoadLock(out, mode) {
   }
   if (j?.fixture?.name !== ROAD_LOCK_FIXTURE) probs.push(`road_lock fixture.name=${j?.fixture?.name}（应 ${ROAD_LOCK_FIXTURE}）`);
   // ④ 阈值自报一致性（防「实跑侧阈值被调宽、audit 仍按常量判」两处漂移）
+  //   ⚠ 判据本体一律走 judgeRoadLock（函数复用，不复制判据字面）；此处只校验 metrics 自报的
+  //   阈值与常量一致，防止有人只改实跑侧把判据放宽而 audit 仍按旧常量放行。
   const th = j?.thresholds ?? {};
-  if (th.normalMaxMean !== ROAD_LOCK_MAX_MEAN || th.normalMaxGt8 !== ROAD_LOCK_MAX_GT8 || th.shadowMinMean !== ROAD_SHADOW_MIN_MEAN) {
-    probs.push(`road_lock thresholds=${JSON.stringify(th)}（应与 common.mjs 常量一致：${ROAD_LOCK_MAX_MEAN}/${ROAD_LOCK_MAX_GT8}/${ROAD_SHADOW_MIN_MEAN}）`);
+  if (
+    th.normalMaxMean !== ROAD_LOCK_MAX_MEAN ||
+    th.normalMaxGt8 !== ROAD_LOCK_MAX_GT8 ||
+    th.normalMaxMax !== ROAD_LOCK_MAX_MAX ||
+    th.shadowMinMean !== ROAD_SHADOW_MIN_MEAN
+  ) {
+    probs.push(`road_lock thresholds=${JSON.stringify(th)}（应与 common.mjs 常量一致：mean=${ROAD_LOCK_MAX_MEAN}(仅记录)/gt8=${ROAD_LOCK_MAX_GT8}/max=${ROAD_LOCK_MAX_MAX}/shadowMinMean=${ROAD_SHADOW_MIN_MEAN}）`);
   }
   return { problems: probs, metric };
 }

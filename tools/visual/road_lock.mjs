@@ -73,13 +73,25 @@
  *   光栅化路径不同，且 dev server 的 Vite 模块状态可能不新鲜（本波实测同一张贴图在本机
  *   出现过 0.29 / 1.28 / 1.55 三个互相矛盾的值，均作废）。**一切以 CI 实跑为准。**
  *
- * ── 判别力边界（已知上限，现状即「够用但薄」）────────────────────────────────
- * 256×220 降采样域下，判别力不是「宽」：
- *   · V110 整幅回退实测 mean ≈ 1.49（阈值 1.2 ⇒ 只超 **1.24×**）——**能抓但余量薄**；
- *     即比 V111 更细的改动（如修补块 8 点轮廓 → 轴对齐矩形）可能落在余量内不被抓。
+ * ── 判别力（V112 · B1 采纳后的实测两端，零缓存测量）──────────────────────────────
+ * 256×220 降采样域：
+ *   · 干净态：CI 实测 mean 0.2517 / gt8 0 / max 2.7；本机独立复测 mean 0.2935 / gt8 0 / max 2.7
+ *     （`max` 两边都是 2.7 ⇒ 强锚点，说明本机通道可信）
+ *   · V110 整幅回退：mean 0.5066 / gt8 **0.8221%** / max **56.3**
+ *     （隔离 worktree = HEAD + 只回退 roadTexture.ts/Track.ts 到 V110 + 保留确定性 paintNoise）
+ * ⚠ **旧值 `mean ≈ 1.49（能抓但余量薄）` 已作废** —— 它是**噪声污染值**（拿「V110 随机噪声
+ *   贴图」比「确定性 fixture」，噪声差占主导）。干净复测后回退 mean 实为 0.5066，与干净
+ *   0.2935 只差 1.7× ⇒ **mean 单独根本抓不到 V110 回退**（旧判据 mean≤1.2/gt8≤3.0 对它是绿的）。
+ *   ⇒ 因此 B1 改为判 `gt8`（0 vs 0.8221%）与 `max`（2.7 vs 56.3），`mean` 降为记录性。
  *
- * ── 下一轮升级路径（**未采纳**，本轮维持 256×220 + mean≤1.2/gt8≤3.0）────────────
- * 备选方案 A′：判据改到**全分辨率 1024×880**（不降采样），以 gt8 为主判据。
+ * ── 判据（B1，当前生效）──────────────────────────────────────────────────────
+ *   · 正常态：**gt8 ≤ 0.5% 且 max ≤ 20**（AND）⇒ 干净余量 gt8 无穷倍 / max 7.4×；
+ *     V110 回退超阈 gt8 1.6× / max 2.8×。
+ *   · `mean ≤ 1.2` 仅记录进 metrics，不参与判定（1.7× 判别力当硬判据会假绿/假红）。
+ *   · 自证态（ROAD_SHADOW=flat）：mean ≥ 1.5 不变。
+ *
+ * ── 备选升级路径 A′（**未采纳**，降级为备选）──────────────────────────────────
+ * 方案：判据改到**全分辨率 1024×880**（不降采样），以 gt8 为主判据。
  *
  *   三档尺寸判别力（同一批全分辨率捕获，各档均在同一浏览器内降采样后比）：
  *   | 尺寸        | 干净 gt8 / mean   | 回退 gt8 / mean    | gt8 判别力 |
@@ -98,9 +110,9 @@
  *   ⇒ `drawImage` 缩放时白线抗锯齿对「源是 canvas 还是已解码 Image」敏感。
  *
  *   若采纳 A′ 需同步改：本文件的 `ds()`（去掉降采样、直接比全图）+ `lib/common.mjs` 常量
- *   （`ROAD_LOCK_MAX_GT8` 3.0→0.5、新增 `ROAD_LOCK_MAX_MAX`=40、mean 降为记录性）+
- *   `road_lock_selftest.mjs` 的 A/B 组数值 + `artifact_audit.mjs` 的 `checkRoadLock` 复算口径
- *   + ci.yml 注释里的「256×220 / 4× 降采样」表述。
+ *   （新增全分辨率域阈值；⚠ B1 已把 `gt8` 收紧到 0.5、新增 `max` 判据，故 A′ 只需再补
+ *   全图口径常量，不再重复这两项）+ `road_lock_selftest.mjs` 的 A/B 组数值 +
+ *   `artifact_audit.mjs` 的 `checkRoadLock` 复算口径 + ci.yml 注释里的「256×220 / 4× 降采样」表述。
  *   代价：fixture 从 76KB（256×220）增大到 **932KB**（1024×880 全图）。
  *   收益：零降采样 ⇒ 天然规避「跨浏览器降采样」歧义，且能抓比 V110 更细的改动。
  *
@@ -135,6 +147,7 @@ import {
   ROAD_DS_H,
   ROAD_LOCK_MAX_MEAN,
   ROAD_LOCK_MAX_GT8,
+  ROAD_LOCK_MAX_MAX,
   ROAD_SHADOW_MIN_MEAN,
   ROAD_ASPHALT_BASE
 } from './lib/common.mjs';
@@ -259,7 +272,7 @@ if (boot.action === 'write') {
     fixture: { name: ROAD_LOCK_FIXTURE, path: fixturePath, size: sz ? [sz.width, sz.height] : null, bytes: bytes.length },
     downsample: [ROAD_DS_W, ROAD_DS_H],
     source: { mesh: setup.mesh, material: setup.material, canvas: setup.srcSize },
-    thresholds: { normalMaxMean: ROAD_LOCK_MAX_MEAN, normalMaxGt8: ROAD_LOCK_MAX_GT8, shadowMinMean: ROAD_SHADOW_MIN_MEAN },
+    thresholds: { normalMaxMean: ROAD_LOCK_MAX_MEAN, normalMaxGt8: ROAD_LOCK_MAX_GT8, normalMaxMax: ROAD_LOCK_MAX_MAX, shadowMinMean: ROAD_SHADOW_MIN_MEAN },
     artifactPng: `${env.out}/road_lock_bootstrap.png`,
     note: 'bootstrap 两跳第一跳：只生成基准，未做真判据。第二跳必须从 visual-qa-artifacts 取回 road_lock_bootstrap.png 提交为 tests/visual/fixtures/road_v112_256x220.png 并删除 ci.yml 里的 ROAD_LOCK_BOOTSTRAP env，否则守卫永远只写基准、永不判据。',
     errors
@@ -313,8 +326,8 @@ assertor.check(
   judge.ok,
   MODE === 'flat'
     ? `判别力自证态：road 贴图填 ${ROAD_ASPHALT_BASE} 后 mean ≥ ${ROAD_SHADOW_MIN_MEAN}（证明能检出被换）`
-    : `正常态：生产 road 贴图 = 已批准的 V112 烘焙（mean ≤ ${ROAD_LOCK_MAX_MEAN} 且 gt8 ≤ ${ROAD_LOCK_MAX_GT8}）`,
-  `mean=${metric.mean} gt8=${metric.gt8}%${judge.problems.length ? ' · ' + judge.problems.join('；') : ''}`
+    : `正常态：生产 road 贴图 = 已批准的 V112 烘焙（gt8 ≤ ${ROAD_LOCK_MAX_GT8}% 且 max ≤ ${ROAD_LOCK_MAX_MAX}；mean=${ROAD_LOCK_MAX_MEAN} 仅记录不判定）`,
+  `mean=${metric.mean}（记录性） gt8=${metric.gt8}% max=${metric.max}${judge.problems.length ? ' · ' + judge.problems.join('；') : ''}`
 );
 if (SHADOW) {
   // 恢复校验（像素级，不比 toDataURL 字符串）：restoredDs vs runtime 的降采样域 mean 必须 ≈ 0。
@@ -343,7 +356,7 @@ writeJson(env.out, 'road_lock_metrics.json', {
   fixture: { name: ROAD_LOCK_FIXTURE, path: fixturePath, size: [fixtureSize.width, fixtureSize.height], bytes: fixtureBuf.length },
   downsample: [ROAD_DS_W, ROAD_DS_H],
   source: { mesh: setup.mesh, material: setup.material, canvas: setup.srcSize },
-  thresholds: { normalMaxMean: ROAD_LOCK_MAX_MEAN, normalMaxGt8: ROAD_LOCK_MAX_GT8, shadowMinMean: ROAD_SHADOW_MIN_MEAN },
+  thresholds: { normalMaxMean: ROAD_LOCK_MAX_MEAN, normalMaxGt8: ROAD_LOCK_MAX_GT8, normalMaxMax: ROAD_LOCK_MAX_MAX, shadowMinMean: ROAD_SHADOW_MIN_MEAN },
   checks: assertor.results,
   errors
 });

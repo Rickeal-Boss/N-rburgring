@@ -21,6 +21,7 @@ import {
   pngSize,
   ROAD_LOCK_MAX_MEAN,
   ROAD_LOCK_MAX_GT8,
+  ROAD_LOCK_MAX_MAX,
   ROAD_SHADOW_MIN_MEAN
 } from './lib/common.mjs';
 
@@ -30,28 +31,39 @@ function check(cond, msg, detail) {
   console.log(`  ${cond ? '✓' : '✗'} ${msg}${detail !== undefined ? `  → ${detail}` : ''}`);
 }
 
-/* ── A · 回退态必红（外审行为级硬证：Track.ts/roadTexture.ts 整幅回退 V110 的实测数值）── */
-console.log('\nA · 回退态必红（外审实测 mean 2.0332 / gt8 5.4682%，全分辨率；降采样后量级仍越界）');
+/* ── A · 回退态必红（V112 · B1：干净实测，非噪声污染值）────────────────────────
+ * 回退态来源：隔离 worktree = HEAD + 只回退 roadTexture.ts/Track.ts 到 V110 + 保留确定性
+ * paintNoise（= 外审「整幅回退 V110」在 CI 里的真实形态），256×220 域零缓存实测。
+ * ⚠ 旧用例用的 {mean 2.0332, gt8 5.4682%} 是**全分辨率噪声污染值**，已作废（见 common.mjs 注释）。 */
+console.log('\nA · 回退态必红（V110 回退实测 mean 0.5066 / gt8 0.8221% / max 56.3）');
 {
-  const rollback = { mean: 2.0332, gt8: 5.4682, gt40: 0.42, max: 255, top: 1.9, bottom: 2.1 };
+  const rollback = { mean: 0.5066, gt8: 0.8221, gt40: 0, max: 56.3 };
   const j = judgeRoadLock(rollback, 'normal');
-  check(j.ok === false, `回退态判据必须红（mean ${rollback.mean} > ${ROAD_LOCK_MAX_MEAN} 且 gt8 ${rollback.gt8}% > ${ROAD_LOCK_MAX_GT8}%）`, j.problems.join('；'));
-  check(j.problems.length >= 2, '回退态同时触发 mean 与 gt8 两条越界（双判据独立）', `problems=${j.problems.length}`);
-  // 降采样把量级压低的保守情形（外审 4× 降采样后估计 ~1.6 量级）：仍必须红
-  const rollbackDs = { mean: 1.55, gt8: 3.9 };
-  check(judgeRoadLock(rollbackDs, 'normal').ok === false, `回退态降采样保守情形 mean=1.55 / gt8=3.9% 仍必须红`);
+  check(j.ok === false, `回退态判据必须红（gt8 ${rollback.gt8}% > ${ROAD_LOCK_MAX_GT8}% 且 max ${rollback.max} > ${ROAD_LOCK_MAX_MAX}）`, j.problems.join('；'));
+  check(j.problems.length >= 2, '回退态同时触发 gt8 与 max 两条越界（双判据独立）', `problems=${j.problems.length}`);
+  // 只越 gt8、max 正常的情形：单靠 gt8 也必须红（证明 gt8 判据独立生效）
+  check(judgeRoadLock({ mean: 0.3, gt8: 0.8221, max: 2.7 }, 'normal').ok === false, '仅 gt8 越界（max 正常）⇒ 仍红');
+  // 只越 max、gt8 正常的情形：单靠 max 也必须红
+  check(judgeRoadLock({ mean: 0.3, gt8: 0, max: 56.3 }, 'normal').ok === false, '仅 max 越界（gt8 正常）⇒ 仍红');
+  // ⚠ 关键回归用例：旧判据（mean≤1.2）放过的回退态，新判据必须抓住
+  check(rollback.mean <= ROAD_LOCK_MAX_MEAN, `回退态 mean ${rollback.mean} 本就在记录阈值 ${ROAD_LOCK_MAX_MEAN} 之内 ⇒ 证明「靠 mean 抓不到」，新判据靠 gt8/max 才抓到`);
 }
 
-/* ── B · 干净态必绿（含边界值两侧）── */
-console.log('\nB · 干净态必绿（干净态实测 < 0.35；含阈值边界两侧）');
+/* ── B · 干净态必绿（干净实测 mean 0.2935 / gt8 0 / max 2.7）+ 边界两侧 ── */
+console.log('\nB · 干净态必绿（CI 实测 0.2517/0/2.7；本机复测 0.2935/0/2.7；含边界两侧）');
 {
-  check(judgeRoadLock({ mean: 0.28, gt8: 0.9 }, 'normal').ok === true, '干净态 mean=0.28 / gt8=0.9% ⇒ 绿');
-  check(judgeRoadLock({ mean: 0.0, gt8: 0.0 }, 'normal').ok === true, '逐位相同 mean=0 / gt8=0 ⇒ 绿');
-  check(judgeRoadLock({ mean: ROAD_LOCK_MAX_MEAN, gt8: ROAD_LOCK_MAX_GT8 }, 'normal').ok === true, `阈值边界（mean=${ROAD_LOCK_MAX_MEAN} / gt8=${ROAD_LOCK_MAX_GT8}，判据为 ≤）⇒ 绿`);
-  check(judgeRoadLock({ mean: ROAD_LOCK_MAX_MEAN + 0.001, gt8: 0 }, 'normal').ok === false, '边界外 mean 超 0.001 ⇒ 红（判据不是恒真）');
-  check(judgeRoadLock({ mean: 0, gt8: ROAD_LOCK_MAX_GT8 + 0.001 }, 'normal').ok === false, '边界外 gt8 超 0.001 ⇒ 红（gt8 判据独立生效）');
+  check(judgeRoadLock({ mean: 0.2935, gt8: 0, max: 2.7 }, 'normal').ok === true, '干净态实测值（本机）⇒ 绿');
+  check(judgeRoadLock({ mean: 0.2517, gt8: 0, max: 2.7 }, 'normal').ok === true, '干净态实测值（CI）⇒ 绿');
+  check(judgeRoadLock({ mean: 0, gt8: 0, max: 0 }, 'normal').ok === true, '逐位相同 mean=0 / gt8=0 / max=0 ⇒ 绿');
+  // 边界：判据为 ≤，故「等于阈值」必须绿
+  check(judgeRoadLock({ mean: 0.29, gt8: ROAD_LOCK_MAX_GT8, max: ROAD_LOCK_MAX_MAX }, 'normal').ok === true, `边界值 gt8=${ROAD_LOCK_MAX_GT8}% 且 max=${ROAD_LOCK_MAX_MAX}（判据为 ≤）⇒ 绿`);
+  check(judgeRoadLock({ mean: 0.29, gt8: 0.5001, max: 2.7 }, 'normal').ok === false, 'gt8 超边界 0.0001 ⇒ 红（判据不是恒真）');
+  check(judgeRoadLock({ mean: 0.29, gt8: 0, max: 20.01 }, 'normal').ok === false, 'max 超边界 0.01 ⇒ 红（max 判据独立生效）');
+  // ⚠ mean 已降为记录性：mean 单独越界、gt8/max 干净 ⇒ 必须绿（否则等于没降级）
+  check(judgeRoadLock({ mean: ROAD_LOCK_MAX_MEAN + 5, gt8: 0, max: 2.7 }, 'normal').ok === true, `mean 单独越界（${ROAD_LOCK_MAX_MEAN + 5}）但 gt8/max 干净 ⇒ 绿（证明 mean 仅记录、不参与判定）`);
   // 非有限数值（页内 metric 异常）必须红，不能被 NaN 比较静默放过
-  check(judgeRoadLock({ mean: NaN, gt8: 0 }, 'normal').ok === false, '指标 NaN ⇒ 红（NaN 比较不会静默通过）');
+  check(judgeRoadLock({ mean: NaN, gt8: 0, max: 0 }, 'normal').ok === false, 'mean NaN ⇒ 红（指标非有限值即异常）');
+  check(judgeRoadLock({ mean: 0.29, gt8: 0, max: NaN }, 'normal').ok === false, 'max NaN ⇒ 红（页内 __metric 形状异常不得静默放过）');
 }
 
 /* ── C · 判别力自证态（ROAD_SHADOW=flat）：填沥青基色后必须 ≥ 下限 ── */

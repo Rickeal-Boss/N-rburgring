@@ -327,9 +327,29 @@ export const ROAD_LOCK_FIXTURE = 'road_v112_256x220.png';
 export const ROAD_DS_W = 256;
 export const ROAD_DS_H = 220;
 
-/** 正常态判据：生产 road 贴图仍等于已批准的 V112 烘焙（外审回退态 mean 2.0332 / gt8 5.4682%） */
+/**
+ * 正常态判据（V112 · B1 采纳后的双硬判据：`gt8` 与 `max`，**AND**）。
+ *
+ * ⚠ 数值来源（全部为「零缓存」实测，且干净值与 CI 独立吻合 ⇒ 可信）：
+ *   · 干净态：CI run 50375942162 实测 `mean 0.2517 / gt8 0 / max 2.7`；
+ *             本机独立复测 `mean 0.2935 / gt8 0 / max 2.7` ⇒ `max` 两边都是 2.7（强锚点）。
+ *   · 回退态：隔离 worktree = HEAD + 只回退 `roadTexture.ts`/`Track.ts` 到 V110 + 保留确定性
+ *             paintNoise（= 外审「整幅回退 V110」在 CI 里的真实形态），256×220 域实测
+ *             `mean 0.5066 / gt8 0.8221% / max 56.3`。
+ *
+ * 为什么判 `gt8` + `max` 而**不判 `mean`**（关键，勿改回）：
+ *   干净 mean 0.2935 vs 回退 mean 0.5066 只有 **1.7×** 差距 —— 当硬判据会假绿（回退放过）
+ *   或假红（渲染器抖动即误报）。而 `gt8` 是 0 vs 0.8221%（无穷倍），`max` 是 2.7 vs 56.3
+ *   （20.9×），两个都有数量级余量 ⇒ 只有它们承担判定。`mean` 仍写进 metrics 与日志供人工
+ *   追溯，但**不参与判定**。
+ *   ⚠ 历史值作废：曾用的 `mean ≈ 1.49（能抓但余量薄）` 是**噪声污染值**（拿「V110 随机噪声
+ *   贴图」比「确定性 fixture」，噪声差占主导）；干净复测后回退 mean 实为 0.5066，
+ *   即旧判据 `mean ≤ 1.2 / gt8 ≤ 3.0` 对 V110 回退是**绿的**（没抓到）。
+ */
 export const ROAD_LOCK_MAX_MEAN = 1.2;
-export const ROAD_LOCK_MAX_GT8 = 3.0;
+export const ROAD_LOCK_MAX_GT8 = 0.5;
+/** 回退态 max=56.3 ⇒ 阈值 20 留 2.8× 余量；干净 2.7 ⇒ 7.4× 余量 */
+export const ROAD_LOCK_MAX_MAX = 20;
 
 /** 判别力自证态判据：road canvas 填沥青基色 #413e3b 后 mean 必须 ≥ 1.5（证明能检出被换） */
 export const ROAD_SHADOW_MIN_MEAN = 1.5;
@@ -338,33 +358,42 @@ export const ROAD_SHADOW_MIN_MEAN = 1.5;
 export const ROAD_ASPHALT_BASE = '#413e3b';
 
 /**
- * 纯 Node 判据（无浏览器依赖，可被 road_lock.mjs 与单测/自证脚本直接 import）：
- * 给定页内 __metric 返回的 {mean, gt8, ...} 与运行态，返回是否通过 + 明细。
- * @param {{mean:number, gt8:number}} m 页内 __metric 结果（降采样域）
- * @param {'normal'|'flat'} mode 'normal'=正常态（≤阈值）；'flat'=判别力自证态（≥下限）
- * @returns {{ok:boolean, problems:string[], mode:string}}
+ * 纯 Node 判据（无浏览器依赖，可被 road_lock.mjs / artifact_audit.mjs / 自证脚本直接 import）：
+ * 给定页内 __metric 返回的 {mean, gt8, max} 与运行态，返回是否通过 + 明细。
+ *   · 'normal'：**gt8 ≤ ROAD_LOCK_MAX_GT8 且 max ≤ ROAD_LOCK_MAX_MAX**（双硬判据 AND）；
+ *               `mean` 仅记录（见上方常量的「为什么不判 mean」）——越界不判红，只进 metrics。
+ *   · 'flat'  ：判别力自证态，mean ≥ ROAD_SHADOW_MIN_MEAN。
+ * ⚠ audit 侧必须复用本函数（不要复制判据字面），否则两处口径会漂移。
+ * @param {{mean:number, gt8:number, max:number}} m 页内 __metric 结果（降采样域）
+ * @param {'normal'|'flat'} mode 'normal'=正常态；'flat'=判别力自证态
+ * @returns {{ok:boolean, problems:string[], mode:string, meanRecord:number|null}}
  */
 export function judgeRoadLock(m, mode) {
   const problems = [];
   const mean = Number(m?.mean);
   const gt8 = Number(m?.gt8);
+  const max = Number(m?.max);
   if (!Number.isFinite(mean) || !Number.isFinite(gt8)) {
     problems.push(`指标非有限数值：mean=${m?.mean} gt8=${m?.gt8}`);
-    return { ok: false, problems, mode };
+    return { ok: false, problems, mode, meanRecord: null };
   }
   if (mode === 'flat') {
     if (!(mean >= ROAD_SHADOW_MIN_MEAN)) {
       problems.push(`判别力自证态 mean=${mean}（应 ≥ ${ROAD_SHADOW_MIN_MEAN}：road 贴图被换必须被检出）`);
     }
   } else {
-    if (!(mean <= ROAD_LOCK_MAX_MEAN)) {
-      problems.push(`正常态 mean=${mean}（应 ≤ ${ROAD_LOCK_MAX_MEAN}：生产 road 贴图仍等于已批准的 V112 烘焙）`);
-    }
     if (!(gt8 <= ROAD_LOCK_MAX_GT8)) {
-      problems.push(`正常态 gt8=${gt8}%（应 ≤ ${ROAD_LOCK_MAX_GT8}：同上，越界即贴图被改）`);
+      problems.push(`正常态 gt8=${gt8}%（应 ≤ ${ROAD_LOCK_MAX_GT8}：生产 road 贴图仍等于已批准的 V112 烘焙；V110 回退实测 0.8221%）`);
     }
+    // max 非有限时视为异常（页内 metric 应恒返回数值）⇒ 判红，不静默放过
+    if (!Number.isFinite(max)) {
+      problems.push(`正常态 max=${m?.max}（应为有限数值：页内 __metric 形状异常）`);
+    } else if (!(max <= ROAD_LOCK_MAX_MAX)) {
+      problems.push(`正常态 max=${max}（应 ≤ ${ROAD_LOCK_MAX_MAX}：同上；V110 回退实测 56.3，干净态 2.7）`);
+    }
+    // mean 仅记录：不产生 problem（见常量注释）
   }
-  return { ok: problems.length === 0, problems, mode };
+  return { ok: problems.length === 0, problems, mode, meanRecord: Number.isFinite(mean) ? mean : null };
 }
 
 /**
