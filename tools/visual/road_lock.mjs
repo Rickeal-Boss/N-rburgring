@@ -1,9 +1,13 @@
 /**
  * V112 · 生产路面贴图可见性护栏（road_lock）—— 外审 P0 §4.1 收口
  *
- * ⚠ 首验在 GitHub Actions CI：本机无可用浏览器（playwright 未装浏览器 + Edge 因沙箱
- *   EACCES 无法被 node spawn）⇒ 本文件在本机只做 `node --check` 静态校验 + 纯 Node
- *   判据自证（`node tools/visual/road_lock_selftest.mjs`），真实像素首验在 CI。
+ * ⚠ 真实像素首验在 GitHub Actions CI（权威口径，见下「CI 首验」段）。本机默认不跑像素守卫：
+ *   playwright 未装浏览器二进制，且 node 直接 spawn Edge 会被沙箱判 EACCES。
+ *   本机若确有需要，唯一可用通道是「由 PowerShell `Start-Process` 拉起 Edge 并开
+ *   `--remote-debugging-port`，再用 playwright `connectOverCDP` 连上」（见 common.mjs 的
+ *   `VISUAL_CDP`，CI 不设该变量 ⇒ 走正常 launch，不受影响）。⚠ 这只是本机调试通道，
+ *   **不是**通用能力：CDP 连上的浏览器由外部管理，且本机 dev server 的 Vite 模块状态可能
+ *   不新鲜 ⇒ 本机数字只作参考，不可当基线、不可据此判 CI 红绿。
  *
  * ── 为什么需要这条守卫（外审行为级硬证）──────────────────────────────────────
  * V111 首次改了**用户可见的生产路面贴图**：`src/render/scene/roadTexture.ts` 修补块
@@ -27,7 +31,7 @@
  *     比较（与四脚本同一 diff 口径：per-pixel |A−B| RGB 均值）。
  *  5. 判据（常量单源见 lib/common.mjs 的 ROAD_LOCK_* 组）：
  *       · 正常态：mean ≤ 1.2 且 gt8 ≤ 3.0（外审回退态实测 mean 2.0332 / gt8 5.4682%，
- *         降采样后量级仍显著越界；干净态实测 < 0.35）。
+ *         降采样后量级仍显著越界；**CI 干净态实测 mean 0.2517 / gt8 0**，见下「CI 首验」）。
  *       · 判别力自证态（`ROAD_SHADOW=flat`）：把 road canvas 填成沥青基色 `#413e3b`
  *         （走 `window.__paint` 异步 Image.onload 路径，**禁**同步 fillRect 影子），
  *         再与 fixture 比较，要求 mean ≥ 1.5 —— 证明这条守卫真能检出「贴图被换」。
@@ -35,22 +39,17 @@
  *     写成 fixture 并 exit 0；fixture 已存在时**拒绝覆盖**（防误刷基准把回归刷绿），
  *     除非再给 `ROAD_LOCK_FORCE=1`。决策逻辑见 common.mjs 的 bootstrapDecision（纯函数）。
  *
- * ── ⚠ CI bootstrap「两跳」流程（主理人裁决 · 基准 fixture 的环境约束）──────────────
- * 背景：本轮主理人本机浏览器通道全部不可用 ⇒ 无法在本地生成
- * `tests/visual/fixtures/road_v112_256x220.png`。故基准走 CI 两跳生成：
- *   第一跳（**临时**，本轮提交带）：ci.yml 的 normal visual step 带 `ROAD_LOCK_BOOTSTRAP=1`
- *     ⇒ 本脚本只写基准（fixture + `${VISUAL_OUT}/road_lock_bootstrap.png` + mode='bootstrap'
- *     的 metrics）并 exit 0。基准 PNG 通过已 `if: always()` 的 `visual-qa-artifacts` 上传带出。
- *     同时 ci.yml 里 road 自证态两个 step 用 `if: env.ROAD_LOCK_BOOTSTRAP != '1'` 关闭 ——
- *     无基准时无法做「贴图被换能否检出」的判别力自证，硬跑只会得到「fixture 缺失」红。
- *   第二跳（人工，主理人）：从 artifact 取回 `road_lock_bootstrap.png` → 提交为
- *     `tests/visual/fixtures/road_v112_256x220.png` → **删掉 ci.yml 里的 ROAD_LOCK_BOOTSTRAP env**
- *     ⇒ 守卫转为真判据（正常态 mean ≤ 1.2 / gt8 ≤ 3.0）。
- *   ⚠⚠ 头号坑：**第二跳必须删掉 bootstrap env**，否则每轮 CI 都走 bootstrap 分支 ⇒
- *     守卫永远只写基准、永不判据（等于关掉护栏），而且 job 仍全绿（bootstrap 恒 exit 0），
- *     只能靠 `road_lock_metrics.json` 里的 `mode='bootstrap'` 发现。
- *     双重保险：若 fixture **已入库**却仍带 bootstrap env，bootstrapDecision 会 refuse（exit 2）
- *     ⇒ 第二跳忘删 env 时（在 fixture 已提交的前提下）会立刻红，不会静默只写基准。
+ * ── bootstrap 能力（保留但**当前未启用**；⚠ 勿据此往 ci.yml 加 env）────────────────
+ * `ROAD_LOCK_BOOTSTRAP=1` 仍可人工生成基准（把降采样结果写成 fixture + 落
+ * `${VISUAL_OUT}/road_lock_bootstrap.png`），fixture 已存在时**拒绝覆盖**（防误刷基准把
+ * 回归刷绿），除非再给 `ROAD_LOCK_FORCE=1`；决策逻辑见 common.mjs bootstrapDecision（纯函数）。
+ * ⚠ 历史：本轮曾计划走「CI bootstrap 两跳」（第一跳在 CI 里生成基准、第二跳人工取回提交）。
+ *   **该方案已被取代** —— 本机 Edge 通道打通后基准直接在本地生成，`c5e4d3c` 起 ci.yml 里
+ *   **没有** `ROAD_LOCK_BOOTSTRAP` env，守卫常态即真判据。
+ *   ⚠ 若有人重新加回该 env：每轮 CI 都会只写基准、永不判据（等于关掉护栏）而 job 仍全绿，
+ *   只能靠 metrics 里 `mode='bootstrap'` 发现；双重保险是「fixture 已入库 + 仍带 env」
+ *   时 bootstrapDecision 会 refuse（exit 2）立刻红。**新增基准请用 `ROAD_LOCK_FORCE=1`，
+ *   不要用 bootstrap env 长期挂在 CI 上。**
  *
  * ── 降采样口径（⚠ 主理人裁决 · 禁止 Node 侧二次缩放）────────────────────────────
  * 比较的两侧都必须是**同一尺寸 256×220**：
@@ -60,6 +59,30 @@
  * ⚠ Node 侧**绝不**对 fixture 做缩放/重采样：本机与 CI 都没有 Node canvas，口径不一致
  *   （最近邻 vs 双线性 vs 面积平均）会引入假差，把跨渲染器噪声放大成假红。
  *   本脚本只用 Node 读 PNG 的 IHDR 尺寸做**形状校验**（common.mjs pngSize），不碰像素。
+ *
+ * ── CI 首验（权威基线，勿用本机数字替代）──────────────────────────────────────
+ * run 50375942162（HEAD=c5e4d3c，visual job 全 29 step success，deploy 已发）实测：
+ *   · 正常态 `mode=normal`：
+ *       metric = {"mean":0.2517,"gt8":0,"gt40":0,"max":2.7,"top":0.2672,"bottom":0.2362}
+ *       ⇒ PASS（阈值 mean ≤ 1.2 / gt8 ≤ 3.0，mean 余量 4.8×）
+ *   · 自证态 `mode=flat`（road canvas 填 #413e3b）：
+ *       metric = {"mean":6.6458,"gt8":9.5543,"gt40":2.4325,"max":169.7}
+ *       ⇒ PASS（阈值 mean ≥ 1.5，余量 4.4×）
+ *   · artifact_audit normal / shadow / road-shadow 三个 step 全 PASS。
+ * ⚠ 本机数字不可作为基线：本机 Edge（硬件 canvas）与 runner chromium + SwiftShader 的
+ *   光栅化路径不同，且 dev server 的 Vite 模块状态可能不新鲜（本波实测同一张贴图在本机
+ *   出现过 0.29 / 1.28 / 1.55 三个互相矛盾的值，均作废）。**一切以 CI 实跑为准。**
+ *
+ * ── 判别力边界（已知上限，供下一轮升级决策）──────────────────────────────────
+ * 256×220 降采样域下，判别力是「够用但薄」，不是「宽」：
+ *   · V110 整幅回退实测 mean ≈ 1.49（阈值 1.2 ⇒ 只超 1.24×）——**能抓但余量薄**；
+ *     即比 V111 更细的改动（如修补块 8 点轮廓 → 轴对齐矩形）可能落在余量内。
+ *   · 全分辨率（1024×880）域下的 gt8 判别力据报约 478×（干净 0.0024% vs 回退 1.1473%）
+ *     —— ⚠ 该数值**未经 CI 复核、来源不可追溯**（本波本机通道已被证明不可信），
+ *     仅登记为「下一轮升级路径」，本轮不切换、也不把它当作已验证事实。
+ * ⚠ 切换前置条件（未满足前不得改全分辨率）：必须先在 **CI 内**实测「跨渲染器全分辨率偏差」
+ *   （本机 Edge vs runner chromium 的 SwiftShader 光栅化差异）。降采样之所以保留，正是因为它
+ *   把这部分偏差抹平了；本机同机自比测不出跨渲染器偏差，拿未测的换已绿的 = 方向错。
  *
  * ── 产物 ──────────────────────────────────────────────────────────────────
  *  · `${VISUAL_OUT}/road_lock_metrics.json`：mean/gt8/gt40/max、mode、fixture 尺寸、
