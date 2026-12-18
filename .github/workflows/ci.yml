@@ -65,15 +65,19 @@ jobs:
     #   基准 `tests/visual/fixtures/road_v112_256x220.png` 由主理人本机 Edge 生成，通道是
     #   DEV 专用钩子 `#texdump=road-surface`（src/main.ts，页面自己把 road-surface 的
     #   `material.map.image` 原尺寸 + 4× 降采样 256×220 各 POST 一份给 tools/shot_server.mjs）。
-    #   ⚠ 为什么不用 CI bootstrap 两跳：本机浏览器通道可用后，本地生成少一次 push/一次
-    #     ~24min visual run，且基准与「当前生产代码」严格同版本（不会被 runner 缓存串味）。
-    #   ⚠ 代价（已知风险，必须记账）：基准是本机 Edge（Chromium 14x）光栅化的，CI 跑
-    #     playwright pin 1.49.1 的 chromium（≈130）。4× 降采样已把高频光栅化差异抹平到
-    #     远小于阈值（真回退态实测 mean 2.03 / gt8 5.47%，阈值 mean ≤ 1.2 / gt8 ≤ 3.0，双判据 AND）。
-    #     若 CI 首验出现**假红**（mean/gt8 只是略超阈值、画面无实质差异），按下面的降级顺序处理：
+    #   ⚠ 前提（V112 同批修复）：`src/util/canvasTex.ts` 的 `paintNoise` 原用 `Math.random()`
+    #     ⇒ road 贴图**每次加载都不同**（实测跨页逐像素 mean≈1.55 的噪声底，比真回退信号
+    #     mean 2.03 只低 25%），逐像素判据必然假红。已改固定种子 LCG：连续两次独立加载
+    #     raw 与降采样版 md5 **逐位相同**（4a76f0d5… / 47577f22…）⇒ 噪声底归零，
+    #     剩下的只有「本机 Edge vs runner chromium」的光栅化差异（4× 降采样后远小于阈值）。
+    #   ⚠ 为什么不用 CI bootstrap 两跳：本地能生成就少一次 push/一次 ~24min visual run，
+    #     且基准与「当前生产代码」严格同版本（不会被 runner 缓存串味）。
+    #   ⚠ 代价（已知风险）：基准是本机 Edge（Chromium 14x）光栅化的，CI 跑 playwright pin
+    #     1.49.1 的 chromium（≈130）。若 CI 首验出现**假红**（mean/gt8 只是略超阈值、
+    #     画面无实质差异），按下面顺序处理：
     #       ① 先把阈值按实测干净态上调（常量单源在 tools/visual/lib/common.mjs 的 ROAD_LOCK_*）；
     #       ② 仍不稳 ⇒ 换「分块均值签名」（256×220 切 8×8 块比块均值，块内抖动不计）；
-    #       ③ 最后才考虑改回 CI bootstrap 两跳（届时基准与 runner 同渲染器，代价是每轮多一跳）。
+    #       ③ 最后才考虑改回 CI bootstrap 两跳（基准与 runner 同渲染器，代价是每轮多一跳）。
     #   ⚠ 重刷基准（生产贴图**有意**改动时）：`ROAD_LOCK_FORCE=1 ROAD_LOCK_BOOTSTRAP=1 node
     #     tools/visual/road_lock.mjs`，或本机 `#texdump=road-surface` 重新导出后覆盖 fixture；
     #     两者都必须与改动同一个 commit 提交（否则守卫会在下一轮把这个改动判成回归）。

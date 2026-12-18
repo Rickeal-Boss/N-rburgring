@@ -110,11 +110,12 @@ export function resolvePlaywright() {
 /**
  * 启动 headless chromium（SwiftShader）。VISUAL_CHROMIUM 可覆盖 executablePath。
  * V112 · 新增 `VISUAL_CDP`：给了 CDP 端点（如 `http://127.0.0.1:9333`）时改用
- *   `connectOverCDP` 连**已在运行**的浏览器，而不是自己 launch。动机：
- *   本机沙箱下 node 直接 spawn Edge 会 EACCES（V101 起的老坑），但由外部（PowerShell
- *   Start-Process）拉起的 Edge 可以被 CDP 连上 ⇒ 这让「本机也能实跑一次像素守卫」成为
- *   可能（此前只能静态校验 + 纯 Node 自证，真实像素首验被迫推迟到 CI）。
- *   ⚠ 不影响 CI 路径：CI 不设 VISUAL_CDP ⇒ 仍走 launch（SwiftShader 参数不变）。
+ *   `connectOverCDP` 连**已在运行**的浏览器，而不是自己 launch。
+ *   ⚠ 这是**本机专用调试通道**，不是通用能力：本仓沙箱下 node 直接 spawn 浏览器会 EACCES，
+ *   本机通道 = **Edge 由 PowerShell `Start-Process` 拉起**（带 `--remote-debugging-port=9333`）
+ *   **+ playwright `connectOverCDP` 连上**。CI 不设 VISUAL_CDP ⇒ 仍走 launch（SwiftShader
+ *   参数不变，CI 路径零改动）。正因为这条通道，V112 才第一次在本机端到端跑通了像素守卫
+ *   （并由此实测出 paintNoise 用 Math.random 导致跨页噪声 1.55 > 判据 1.2 的假红缺陷）。
  *   ⚠ CDP 连上的浏览器由调用方负责关闭；这里返回的 browser.close() 只断开连接。
  */
 export async function launch(env) {

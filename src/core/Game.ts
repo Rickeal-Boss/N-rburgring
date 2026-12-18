@@ -907,13 +907,12 @@ export class Game {
     // ---- 灯光 / 接地阴影 / 环境 ----
     const focus = this.car.root.position;
     this.lighting.update(focus);
-    // V112 · 接触阴影对位点由 car.body 改 **car.root**（真机定罪）：
-    //   body 是 root 的子节点、带模型局部 y 偏移（本车 ≈ −0.35m），getWorldPosition() 拿到的是
-    //   车身节点高度而不是贴地点 ⇒ 面片被埋在路面下（depthTest 吃掉，只在路拱低处露几片）。
-    //   真机判决性实验：面片 6×12m / α=1.0 / 抬 0.35m 仍「看不到」，仅当 depthTest:false 才
-    //   出现一团软暗斑 ⇒ 证明确实是**深度被路面遮挡**，不是没渲染。root.position.y = st.y
-    //   （Drive 采样的 surfaceHeight 贴地高度，与 lighting 的 focus 同源）⇒ 对位点唯一正确。
-    this.contactShadow.update(this.car.root);
+    // V112 · 接触阴影：传 (s, lateral) 让面片**逐顶点贴合路面**（见 ContactShadow.update 的定罪注释）。
+    //   纯 `mesh.y = 车体Y + 0.02` 的刚性平面在 6.6m footprint 内跨不过纵坡（半长 3.3m × 2% = 66mm），
+    //   上坡侧会整片埋进路面被 depth 吃掉、只剩 α→0 的外缘 ⇒ V111 实测 on/off gt8 仅 0.26%。
+    //   ⚠ 别再怀疑「body 带局部 y 偏移」：V800Adapter 里 body 只有 rotation.y = π、**无 position
+    //     偏移** ⇒ body/root 的 getWorldPosition 逐位等价（本轮已核实，勿重复这条弯路）。
+    this.contactShadow.update(this.car.root, this.drive.state.s, this.drive.state.lateral);
 
     // ---- 相机 ----
     this.rig.update(dt, focus, this.phase !== 'menu' ? absSpeed : 0, this.car.root.quaternion);
