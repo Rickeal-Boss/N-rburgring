@@ -67,6 +67,72 @@ if (import.meta.hot) {
   });
 }
 
+/* ── QA 贴图导出通道（仅 DEV，`#texdump=<meshName>`）：把指定 mesh 的 `material.map.image`
+ * （HTMLCanvasElement）编码成 PNG，POST 给 tools/shot_server.mjs —— 与 `#shot` 共用同一个
+ * 落盘服务与协议。为什么需要：`#shot` 只能拍到 renderer 的**最终画面**，拍不到某一张贴图
+ * 本身；而 tools/visual 的贴图守卫（`road_lock.mjs`，外审 §4.1）需要「生产烘焙贴图」的基准 PNG。
+ * 同时导出 4× 降采样版（256×220，与 `tools/visual/lib/common.mjs` 的 ROAD_DS_W/H 及
+ * `drawImage(img,0,0,256,220)` + imageSmoothingQuality='high' **完全同参数**）：基准与守卫
+ * 都在同一渲染器上算，跨浏览器光栅化差异不会外溢进判据。
+ * 用法：`#autostart&track=suedschleife&texdump=road-surface`
+ *   → 落 `<meshName>.png`（原尺寸）与 `<meshName>_256x220.png`（守卫基准口径）。 */
+/** 贴图导出通道遍历 scene 所需的最小结构（不为 DEV 钩子 import three 的运行时类型） */
+interface MeshLike {
+  name: string;
+  material?: unknown;
+}
+
+if (import.meta.env.DEV) {
+  const texMatch = /[#&]texdump=([\w.-]+)/.exec(window.location.hash);
+  if (texMatch) {
+    const meshName = texMatch[1];
+    const post = (name: string, url: string): void => {
+      void fetch(`http://127.0.0.1:5399/shot?name=${encodeURIComponent(name)}`, {
+        method: 'POST',
+        mode: 'no-cors',
+        body: url
+      }).catch(() => {
+        /* 存图服务未起时静默 */
+      });
+    };
+    const begin = performance.now();
+    const waitTex = (): void => {
+      const ready = byId('loading').classList.contains('done');
+      if (!ready && performance.now() - begin < 20000) {
+        window.setTimeout(waitTex, 250);
+        return;
+      }
+      window.setTimeout(() => {
+        // `scene` 在 Game 上是 private（生产不该暴露）；本钩子仅 DEV，用结构化断言取只读引用，
+        // 避免为 QA 通道在 Game 上开 public 访问器（与 `#shot` 走 requestCapture 的口径一致）。
+        const found: { img?: HTMLCanvasElement } = {};
+        const scene = (game as unknown as { scene: { traverse(cb: (o: MeshLike) => void): void } }).scene;
+        scene.traverse((o) => {
+          if (found.img || o.name !== meshName) return;
+          const mat = (Array.isArray(o.material) ? o.material[0] : o.material) as
+            | { map?: { image?: unknown } }
+            | undefined;
+          const im = mat?.map?.image;
+          if (im instanceof HTMLCanvasElement) found.img = im;
+        });
+        if (!found.img) return;
+        post(meshName, found.img.toDataURL('image/png'));
+        const ds = document.createElement('canvas');
+        ds.width = 256;
+        ds.height = 220;
+        const cx = ds.getContext('2d');
+        if (cx) {
+          cx.imageSmoothingEnabled = true;
+          cx.imageSmoothingQuality = 'high';
+          cx.drawImage(found.img, 0, 0, 256, 220);
+          post(`${meshName}_256x220`, ds.toDataURL('image/png'));
+        }
+      }, 1500);
+    };
+    window.setTimeout(waitTex, 250);
+  }
+}
+
 /**
  * QA 钩子（URL hash 含 perfhud 时启用）：
  * 屏幕角标显示实测 FPS / draw call / 三角面数（renderer.info）+ 质量档，供性能验收截图用。

@@ -26,13 +26,21 @@ const BASE_SCRIPTS = [
   ['gravel_sanity', 'tools/visual/gravel_sanity.mjs', '纯黑/纯白 12 机位有效性自检'],
   ['gravel_pairs', 'tools/visual/gravel_pairs.mjs', '受控双态 3×6 砾石 A/B（权威口径）'],
   ['visual_ab', 'tools/visual/visual_ab.mjs', '锐缘 A_detail 同帧 1×7'],
-  ['chord_visual', 'tools/visual/chord_visual.mjs', 'P0 弦俯仰真同帧 4×7']
+  ['chord_visual', 'tools/visual/chord_visual.mjs', 'P0 弦俯仰真同帧 4×7'],
+  // V112 · 生产路面贴图可见性护栏（外审 P0 §4.1）：读 road-surface 主贴图（含 bakeRoadMarkings
+  //   中线/边线/轮迹）4× 降采样后与入库 fixture 比较 —— 补上「四脚本一条都读不到 road 主贴图」
+  //   的缺口（外审实测整幅回退 V110 时 test:visual 仍全绿）。⚠ 放最后，不改变既有四脚本顺序。
+  ['road_lock', 'tools/visual/road_lock.mjs', '生产 road 贴图可见性（降采样 vs V112 烘焙）']
 ];
 // V108 · 行为级判别力自证：VISUAL_SHADOW_ALBEDO=black 时只跑 visual_ab（其内部断言切到
 //   d104Max ≥ 0.5），避免重复跑其它三脚本浪费 CI 时间。正常态跑全量四脚本。
-const SCRIPTS = process.env.VISUAL_SHADOW_ALBEDO === 'black'
-  ? BASE_SCRIPTS.filter(([label]) => label === 'visual_ab')
-  : BASE_SCRIPTS;
+// V112 · 同构：ROAD_SHADOW=flat 时只跑 road_lock（其内部断言切到 mean ≥ 1.5），
+//   与 visual_ab 的自证 step 互不干扰（两态各自独立目录、互不覆盖证据）。
+const SCRIPTS = process.env.ROAD_SHADOW === 'flat'
+  ? BASE_SCRIPTS.filter(([label]) => label === 'road_lock')
+  : process.env.VISUAL_SHADOW_ALBEDO === 'black'
+    ? BASE_SCRIPTS.filter(([label]) => label === 'visual_ab')
+    : BASE_SCRIPTS;
 
 /**
  * V110 · 证据目录先清（环境细节收口，非外审条目）：audit 读的是 VISUAL_OUT 下的 metrics JSON，若上一轮残留

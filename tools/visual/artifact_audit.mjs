@@ -23,16 +23,33 @@
  */
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve, basename } from 'node:path';
-import { loadEnv, NOISE_MEAN_MAX, ZERO_ENVELOPE_ABS_CAP, writeJson } from './lib/common.mjs';
+import {
+  loadEnv,
+  NOISE_MEAN_MAX,
+  ZERO_ENVELOPE_ABS_CAP,
+  writeJson,
+  judgeRoadLock,
+  ROAD_LOCK_FIXTURE,
+  ROAD_DS_W,
+  ROAD_DS_H,
+  ROAD_LOCK_MAX_MEAN,
+  ROAD_LOCK_MAX_GT8,
+  ROAD_SHADOW_MIN_MEAN
+} from './lib/common.mjs';
 
 // V109 · 双态开关（外审 §七.3）：CI 显式 ARTIFACT_MODE=shadow，或复用 run_visual 的
 //   VISUAL_SHADOW_ALBEDO=black 环境自动进入自证态（两处入口同一口径，防漂移）。
 const SHADOW = process.env.ARTIFACT_MODE === 'shadow' || process.env.VISUAL_SHADOW_ALBEDO === 'black';
 
+// V112 · road 主贴图自证态（外审 P0 §4.1）：CI 显式 ARTIFACT_MODE=road-shadow，或复用
+//   run_visual 的 ROAD_SHADOW=flat（两处入口同一口径）。⚠ 该态 run_visual **只跑 road_lock**，
+//   不产生 visual_ab_metrics.json / gravel_pairs_metrics.json ⇒ 判据只读 road_lock_metrics.json。
+const ROAD_SHADOW = process.env.ARTIFACT_MODE === 'road-shadow' || process.env.ROAD_SHADOW === 'flat';
+
 // V110 · 双态口径显式化（外审 §七.2 / §4.3）：mode 标签提到启动打印之前，运行即打印
 //   mode + 绝对产物目录，防「判据口径与实际读的产物目录不一致」被误读（shadow 判据读正常态
 //   产物 ⇒ 必红，但此前无任何提示，只能靠人猜）。
-const MODE_LABEL = SHADOW ? 'shadow 自证态' : '正常态';
+const MODE_LABEL = ROAD_SHADOW ? 'road 贴图自证态' : SHADOW ? 'shadow 自证态' : '正常态';
 
 /**
  * 兼容 V106 扁平 rows 与 V107 {rows, keys} 包装。
@@ -77,6 +94,65 @@ function checkD104(visual, op) {
   return { problems: probs, meanMax: d104MeanMax, shape: d104meta.shape, keys: d104meta.keys };
 }
 
+/**
+ * V112 · road 主贴图可见性证据复核（外审 P0 §4.1）：读 road_lock_metrics.json，**用与实跑侧
+ * 同一判据函数**（common.mjs judgeRoadLock）复算，不信自报 ok —— 与 V110「zeroEnvelope 复算」
+ * 同构：只伪造 ok=true 不改数值 ⇒ 过不了。
+ * 「有则校验、无则明确报缺」：缺失必须给**具体路径**，不静默跳过（静默跳过 = 删证据即恒绿）。
+ * @param {string} out 产物目录
+ * @param {'normal'|'flat'} mode 'normal'=正常态（≤阈值）；'flat'=判别力自证态（≥下限）
+ * @returns {{problems:string[], metric:object|null}}
+ */
+function checkRoadLock(out, mode) {
+  const f = resolve(out, 'road_lock_metrics.json');
+  if (!existsSync(f)) {
+    return { problems: [`road_lock_metrics.json：文件缺失 ${f}（road 主贴图可见性护栏未产出证据）`], metric: null };
+  }
+  let j;
+  try {
+    j = JSON.parse(readFileSync(f, 'utf8'));
+  } catch (e) {
+    return { problems: [`road_lock_metrics.json：解析失败 ${e.message}`], metric: null };
+  }
+  const probs = [];
+  const metric = j?.metric ?? null;
+  console.log(`    road_lock mode=${j?.mode} metric=${JSON.stringify(metric)}`);
+  // ⓪ V112 · bootstrap 两跳第一跳（主理人裁决）：metrics 的 mode='bootstrap' 表示「本轮只生成
+  //   基准、未做真判据」（metric 显式为 null）。此时**不判**判据，但必须显式告警并落进报告 ——
+  //   「静默通过」会让「忘删 bootstrap env ⇒ 守卫永远只写基准」这一坑无告警。
+  //   ⚠ 真正的防线不在 audit（它允许 bootstrap 过），而在实跑侧：fixture 已入库却仍带
+  //   bootstrap env 时 road_lock.mjs 的 bootstrapDecision 会 refuse（exit 2）⇒ visual step 红。
+  if (j?.mode === 'bootstrap') {
+    // ⚠ 但自证态（mode='flat'）**绝不接受** bootstrap 产物：那里要求的是「贴图被换能否检出」的
+    //   真判别力硬证，bootstrap 根本没有比较结果（metric=null）⇒ 直接转红。
+    if (mode !== 'normal') {
+      probs.push(`road_lock mode=bootstrap 出现在 ${mode} 口径（自证态必须有真比较结果 mean，bootstrap 无比较 ⇒ 不能充当判别力硬证）`);
+      return { problems: probs, metric, bootstrap: true };
+    }
+    console.warn('    ⚠ road_lock mode=bootstrap：本轮只生成基准、未做真判据（CI bootstrap 两跳第一跳）。');
+    console.warn('      第二跳必须：取回 road_lock_bootstrap.png → 提交为 fixture → 删除 ci.yml 的 ROAD_LOCK_BOOTSTRAP env。');
+    return { problems: probs, metric, bootstrap: true };
+  }
+  // ① 态口径一致（自证态读正常态产物 ⇒ 判据必错，显式转红而不是靠数值反推）
+  if (j?.mode !== mode) probs.push(`road_lock mode=${j?.mode}（当前审计口径应为 ${mode}；两态产物/判据配错）`);
+  // ② 复算判据（不信自报 ok）
+  const judge = judgeRoadLock(metric, mode);
+  probs.push(...judge.problems);
+  if (j?.ok !== judge.ok) probs.push(`road_lock ok=${j?.ok} 与复算 judge.ok=${judge.ok} 不一致（自报字段被伪造或判据漂移）`);
+  // ③ 基准形状（防基准尺寸/降采样口径漂移后「比较了不同尺寸的图」）
+  const fsz = j?.fixture?.size;
+  if (!(Array.isArray(fsz) && fsz[0] === ROAD_DS_W && fsz[1] === ROAD_DS_H)) {
+    probs.push(`road_lock fixture 尺寸=${JSON.stringify(fsz)}（应 ${ROAD_DS_W}×${ROAD_DS_H}，降采样口径）`);
+  }
+  if (j?.fixture?.name !== ROAD_LOCK_FIXTURE) probs.push(`road_lock fixture.name=${j?.fixture?.name}（应 ${ROAD_LOCK_FIXTURE}）`);
+  // ④ 阈值自报一致性（防「实跑侧阈值被调宽、audit 仍按常量判」两处漂移）
+  const th = j?.thresholds ?? {};
+  if (th.normalMaxMean !== ROAD_LOCK_MAX_MEAN || th.normalMaxGt8 !== ROAD_LOCK_MAX_GT8 || th.shadowMinMean !== ROAD_SHADOW_MIN_MEAN) {
+    probs.push(`road_lock thresholds=${JSON.stringify(th)}（应与 common.mjs 常量一致：${ROAD_LOCK_MAX_MEAN}/${ROAD_LOCK_MAX_GT8}/${ROAD_SHADOW_MIN_MEAN}）`);
+  }
+  return { problems: probs, metric };
+}
+
 const env = loadEnv();
 const out = env.out;
 const problems = [];
@@ -87,13 +163,29 @@ let zeroReport = null;
 console.log(`[artifact_audit] mode=${MODE_LABEL} out=${out}`);
 
 let visual = null;
-try {
-  visual = readJson(resolve(out, 'visual_ab_metrics.json'));
-} catch (e) {
-  problems.push(`visual_ab_metrics.json：${e.message}`);
+// V112 · road 自证态 run_visual 只跑 road_lock ⇒ 不产生 visual_ab_metrics.json（不要求它，
+//   否则复核链在 road 自证态恒断）。
+if (!ROAD_SHADOW) {
+  try {
+    visual = readJson(resolve(out, 'visual_ab_metrics.json'));
+  } catch (e) {
+    problems.push(`visual_ab_metrics.json：${e.message}`);
+  }
 }
 
-if (SHADOW) {
+let roadReport = null;
+
+if (ROAD_SHADOW) {
+  // ── road 主贴图自证态（外审 P0 §4.1）：只读 road_lock_metrics.json ──
+  //   判据：mode='flat' + 复算 judgeRoadLock(metric,'flat').ok（mean ≥ 1.5）+ 基准形状/阈值一致。
+  //   ⚠ 目录口径与 albedo shadow 同构：只看**末级目录名**（basename），不对绝对路径子串判。
+  if (!basename(out).toLowerCase().includes('shadow')) {
+    problems.push(`ARTIFACT_MODE=road-shadow 但 VISUAL_OUT=${out} 未指向 shadow 产物目录（会按自证判据读正常态产物 ⇒ 必红；请同时设 VISUAL_OUT=.qa/visual-shadow-road）`);
+  }
+  const r = checkRoadLock(out, 'flat');
+  problems.push(...r.problems);
+  roadReport = { mode: 'flat', metric: r.metric };
+} else if (SHADOW) {
   // ── shadow 自证态（外审 §七.3 P1）：只读 visual_ab_metrics.json ──
   //   shadow 态 run_visual 只跑 visual_ab（BASE_SCRIPTS.filter），不产生
   //   gravel_pairs_metrics.json —— 不要求它，否则复核链在自证态恒断。
@@ -179,6 +271,15 @@ if (SHADOW) {
     const [d103rows, d103meta] = rows_of(visual, 'D_v103');
     console.log(`    D_v103 shape=${d103meta.shape} n=${d103meta.keys.length} d103MeanMax=${(Object.values(d103rows).length ? Math.max(...Object.values(d103rows).map((r) => r.mean)) : NaN)}`);
   }
+
+  // ── ③ road 主贴图可见性（V112 · 外审 P0 §4.1）：正常态跑全量脚本 ⇒ road_lock_metrics.json
+  //   必然存在；缺失即「road 贴图可见性护栏没跑/证据被删」⇒ 明确报缺（不静默跳过）。
+  //   ⚠ 用 checkRoadLock 复算（不信自报 ok），与实跑侧同一判据函数 judgeRoadLock。
+  const rl = checkRoadLock(out, 'normal');
+  problems.push(...rl.problems);
+  // ⚠ bootstrap 态（两跳第一跳）在报告里必须保留真实 mode，不能记成 'normal' ——
+  //   否则复核者只看 artifact_audit_report.json 会误以为「本轮已做真判据」。
+  roadReport = rl.bootstrap ? { mode: 'bootstrap', metric: null } : { mode: 'normal', metric: rl.metric };
 }
 
 // ── ③ 结论（打印区分两态，防误读判据口径）──
@@ -190,14 +291,24 @@ if (SHADOW) {
 const reportOk = writeJson(out, 'artifact_audit_report.json', {
   mode: MODE_LABEL,
   shadow: SHADOW,
+  roadShadow: ROAD_SHADOW,
   out,
   problems,
   d104: d104Report,
-  zero: zeroReport
+  zero: zeroReport,
+  road: roadReport
 });
 if (!reportOk) problems.push('artifact_audit_report.json 落盘失败（判定无法留痕 ⇒ 复核链断裂）');
 if (problems.length === 0) {
-  console.log(`\n[artifact_audit] PASS（${MODE_LABEL}）· ${SHADOW ? 'visual_ab ok + D_v104 WRAPPED/7键/d104MeanMax≥0.5' : 'gravel_pairs ok + visual_ab ok + D_v104 WRAPPED/7键/d104MeanMax<0.01'} 全符合`);
+  const passNote = ROAD_SHADOW
+    ? 'road_lock ok + 复算 mean≥1.5（road 贴图被换必被检出）'
+    : SHADOW
+      ? 'visual_ab ok + D_v104 WRAPPED/7键/d104MeanMax≥0.5'
+      : roadReport?.mode === 'bootstrap'
+        // ⚠ 两跳第一跳：必须显式说「未做真判据」，否则读者会把 PASS 误读成「road 贴图已验证」
+        ? 'gravel_pairs ok + visual_ab ok + D_v104 WRAPPED/7键/d104MeanMax<0.01 + road_lock **bootstrap（只写基准、未做真判据，需第二跳）**'
+        : 'gravel_pairs ok + visual_ab ok + D_v104 WRAPPED/7键/d104MeanMax<0.01 + road_lock ok（road 主贴图仍等于 V112 烘焙）';
+  console.log(`\n[artifact_audit] PASS（${MODE_LABEL}）· ${passNote} 全符合`);
   process.exit(0);
 } else {
   console.error(`\n[artifact_audit] FAIL（${MODE_LABEL}）`);

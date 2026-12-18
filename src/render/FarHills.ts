@@ -32,10 +32,17 @@
  * 尺寸/颜色口径来自 D2 任务书 + spec A3；不改 Renderer/Lighting/Environment 任何数值。
  */
 import * as THREE from 'three';
+import { ACTIVE_ENV } from '../config/environment';
 import { getTrack } from '../track/nordschleife';
 
-/** 雾色（与 config/environment.ts 的 fog.color 同值，作为地平线剪影基色） */
-const HILL_COLOR_NEAR = 0x9a9a86;
+/**
+ * 雾色（**从环境预设派生**，不再写死同值副本）。
+ * V112：原为字面量 `0x9a9a86` + 注释「与 config/environment.ts 的 fog.color 同值」——
+ * 两处独立数字必然漂移（本轮改雾色为冷灰蓝时就撞上了）。远山环在 2200m+ 恒 100% 雾，
+ * 实际观感颜色**完全由 fog.color 决定**（vertexColors 在 fogFactor=1 时被 mix 掉），
+ * 所以这里必须与预设同源，否则「改了雾色但远山带不变/变了但注释还说同值」这类假象会复发。
+ */
+const HILL_COLOR_NEAR = ACTIVE_ENV.fog.color;
 /** 角度分段（三角带 2 面/段 ⇒ 480 面/圈，低模剪影足够平滑） */
 const SEGMENTS = 240;
 /** 近环山脊高度区间 m（spec A3：60→80 / 140→200；V85 剪影稍高读连绵远山） */

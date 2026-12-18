@@ -35,11 +35,15 @@ function createContactShadowTexture(size: number, opacity: number): THREE.Canvas
   canvas.width = size;
   canvas.height = size;
   const ctx = canvas.getContext('2d')!;
-  // 径向渐变：中心 0.55 α 黑 → 35% 处快速衰减 → 边缘全透明（无硬边）
+  // 径向渐变（V112 重定）：**可见的半影落在 0.63~1.0 半径带**——面片半宽 1.6m / 半长 3.3m，
+  // 车身半宽 1.015m ⇒ 车外那圈可读暗带就在 r≈0.63~1.0（横向）。原曲线在 0.35 处就掉到 0.72α、
+  // 0.7 处只剩 0.24α，可见带 α≈0.17，压在 L≈34 的沥青上只有 ~6 级差 ⇒ 真机读不出（V111 实测
+  // on/off gt8 0.26%）。现把「高位平台」延到 0.65（α 0.48），0.85 才降到 0.18，边缘归零 ——
+  // 于是车外第一圈有 α≈0.45（L 34 → ≈19，约 15 级差，肉眼可读），再向外连续渐隐无硬边。
   const grad = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
   grad.addColorStop(0, `rgba(0, 0, 0, ${opacity})`);
-  grad.addColorStop(0.35, `rgba(0, 0, 0, ${opacity * 0.72})`);
-  grad.addColorStop(0.7, `rgba(0, 0, 0, ${opacity * 0.24})`);
+  grad.addColorStop(0.65, `rgba(0, 0, 0, ${opacity * 0.78})`);
+  grad.addColorStop(0.85, `rgba(0, 0, 0, ${opacity * 0.29})`);
   grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, size, size);
@@ -59,9 +63,15 @@ export class ContactShadow {
     const {
       // R12b 修正长宽转置（外部审查 P1）：PlaneGeometry(width→x, depth→z)。
       // 原 5.6×2.6 让阴影左右各溢 1.8m、车头车尾各缺 1.3m。
-      width = 2.4, // x：车宽 2.03 + 余量
-      depth = 5.75, // z：车长 5.61 + 余量
-      opacity = 0.55,
+      // V112：2.4×5.75 → **3.2×6.6**。原尺寸只比车身（2.03×5.61）各多 0.185/0.07m，
+      //   半影几乎全被车身遮住 ⇒ 车下没有可读的「落地」暗环（V111 实测 gt8 0.26%）。
+      //   3.2×6.6 给左右各 0.58m、前后各 0.49m 的外溢带（≈ 3× 原半影宽），
+      //   配合放软的径向衰减读作接触遮蔽而不是黑框；+0 tri/+0 DC（同一张 2 三角面片）。
+      width = 3.2, // x：车宽 2.03 + 两侧半影各 0.58
+      depth = 6.6, // z：车长 5.61 + 前后半影各 0.49
+      // 中心 α 0.5 → 0.62：面片 3.2×6.6 后「可见区」是车外那圈（α 由 0.48 起降），
+      // 0.62 才能让第一圈落到 α≈0.45（≈15 级差，肉眼可读）；中心仍被车身遮住，不担心过黑。
+      opacity = 0.62,
       y = 0.02,
       textureSize = 256
     } = options;
@@ -86,16 +96,20 @@ export class ContactShadow {
   }
 
   /**
-   * 每帧对位：取 carBody 世界位置（body 有 rotY(π)，只取平移不取朝向），平面跟随。
+   * 每帧对位：取传入节点的**世界位置**（只取平移，不取朝向），平面跟随。
    *
-   * R-BUG2（修复）：原只写 x/z、y 恒为构造时固定世界 y（默认 0.02），而车世界 Y =
-   * surfaceHeight（nordschleife 高程 −38~+70m）⇒ 在绝大多数赛段（高程≠0）阴影被
-   * 埋在路面下几十米或在低洼段悬空。现取 carBody 世界 **Y**（车 body 的 Y 即 Drive
-   * 已采样的 surfaceHeight 贴地高度），写 `mesh.y = bodyY + liftY` ⇒ 阴影永远贴在
-   * 车下表面之上（零重算，不依赖 s/lat 反算）。
+   * ⚠ V112 定罪（真机判决性实验）：**必须传 `car.root`，不能传 `car.body`**。
+   *   原实现取 body 世界位置，而 body 是 root 的子节点、带模型局部 y 偏移（本车 ≈ −0.35m），
+   *   于是面片落在路面**下方** ⇒ 被 depthTest 吃掉（只在路拱低处露出几片），真机逐行扫描
+   *   路面亮度恒 35~38、无任何暗环（V111 外审 on/off gt8 0.26% 的真因）。
+   *   验证方式：面片 6×12m / α=1.0 / 抬 0.35m 仍看不见，仅 `depthTest:false` 时出现软暗斑。
+   *   `car.root.position.y` = Drive 采样的 surfaceHeight（贴地高度，与 Lighting 的 focus 同源）。
+   *
+   * 历史（R-BUG2）：原只写 x/z、y 恒为构造时的固定世界 y ⇒ 高程 ≠ 0 的赛段阴影被埋/悬空；
+   * 现按传入节点世界 Y 写 `mesh.y = nodeY + liftY`（零重算，不依赖 s/lat 反算）。
    */
-  update(carBody: THREE.Object3D): void {
-    const p = carBody.getWorldPosition(ContactShadow.tmpVec);
+  update(node: THREE.Object3D): void {
+    const p = node.getWorldPosition(ContactShadow.tmpVec);
     this.mesh.position.set(p.x, p.y + this.liftY, p.z);
   }
 

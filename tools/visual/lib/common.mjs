@@ -88,7 +88,9 @@ export function loadEnv() {
     base: process.env.VISUAL_BASE ?? `http://127.0.0.1:${port}`,
     out: resolve(process.env.VISUAL_OUT ?? '.qa/visual'),
     fixtures: resolve(process.env.VISUAL_FIXTURES ?? 'tests/visual/fixtures'),
-    chromiumPath: process.env.VISUAL_CHROMIUM ?? null
+    chromiumPath: process.env.VISUAL_CHROMIUM ?? null,
+    // V112 · 可选：连既有浏览器的 CDP 端点（本机沙箱实跑用；CI 不设 ⇒ null ⇒ 正常 launch）
+    cdp: process.env.VISUAL_CDP ?? null
   };
 }
 
@@ -105,9 +107,22 @@ export function resolvePlaywright() {
   }
 }
 
-/** 启动 headless chromium（SwiftShader）。VISUAL_CHROMIUM 可覆盖 executablePath。 */
+/**
+ * 启动 headless chromium（SwiftShader）。VISUAL_CHROMIUM 可覆盖 executablePath。
+ * V112 · 新增 `VISUAL_CDP`：给了 CDP 端点（如 `http://127.0.0.1:9333`）时改用
+ *   `connectOverCDP` 连**已在运行**的浏览器，而不是自己 launch。动机：
+ *   本机沙箱下 node 直接 spawn Edge 会 EACCES（V101 起的老坑），但由外部（PowerShell
+ *   Start-Process）拉起的 Edge 可以被 CDP 连上 ⇒ 这让「本机也能实跑一次像素守卫」成为
+ *   可能（此前只能静态校验 + 纯 Node 自证，真实像素首验被迫推迟到 CI）。
+ *   ⚠ 不影响 CI 路径：CI 不设 VISUAL_CDP ⇒ 仍走 launch（SwiftShader 参数不变）。
+ *   ⚠ CDP 连上的浏览器由调用方负责关闭；这里返回的 browser.close() 只断开连接。
+ */
 export async function launch(env) {
   const { chromium } = resolvePlaywright();
+  if (env.cdp) {
+    console.log(`[visual] 通过 CDP 连接既有浏览器：${env.cdp}`);
+    return chromium.connectOverCDP(env.cdp);
+  }
   const opts = { headless: true, args: SWIFTSHADER_ARGS };
   if (env.chromiumPath) opts.executablePath = env.chromiumPath;
   return chromium.launch(opts);
@@ -272,6 +287,131 @@ export function writeJson(out, name, obj) {
     console.warn(`[visual] 写 JSON 失败 ${file}: ${e.message}`);
     return false;
   }
+}
+
+/* ══════════════════════════════════════════════════════════════════════════════
+ * V112 · 生产路面贴图可见性护栏（road_lock）—— 判据常量单源 + 纯 Node 可导入判据
+ *
+ * 背景（外审 P0 §4.1）：V111 首次改了**用户可见的生产路面贴图**
+ * （`src/render/scene/roadTexture.ts` 修补块 8 点轮廓 + `src/render/Track.ts`
+ *  bakeRoadMarkings 边线/缺口），真机 A/B 6/7 机位明显可辨（贴图域 mean 2.0332 /
+ * gt8 5.4682%，屏幕侧 side mean 7.63 / gt8 12.76%）。但 CI 四脚本一条都读不到 road
+ * 主贴图：visual_ab 的 A_detail 是 fixture 对 fixture，D_v103/D_v104 只覆盖
+ * kerb/shoulder/armco 三张锐缘贴图；tests/road_detail.test.ts 的 7 张 fixture md5
+ * 也不含 road。外审行为级硬证：把 Track.ts/roadTexture.ts 整幅回退到 V110，
+ * `test:visual` 仍全绿 —— 即「最可见的那张贴图」无任何持续防线。
+ *
+ * 本组常量 + 判据把「road 主贴图仍是已批准的 V112 烘焙」收回 CI：
+ *   · 页内取 `road-surface` 的 `map.image`（1024×880 HTMLCanvasElement，已含
+ *     bakeRoadMarkings 中线/边线/轮迹），**4× 降采样**到 256×220 后与入库 fixture
+ *     `tests/visual/fixtures/road_v112_256x220.png` 比较。
+ *   · 降采样动机：抹平「跨 Chromium 版本 canvas 光栅化差异」—— 主理人本机 Edge 与
+ *     CI chromium 不是同一渲染器，全分辨率逐位比较会把渲染器差异误判成回归。
+ *
+ * ⚠ 判据数值来源（勿随手改）：
+ *   正常态阈值（mean ≤ 1.2 / gt8 ≤ 3.0）比外审「回退态」实测（mean 2.0332 /
+ *   gt8 5.4682%，全分辨率）留 1.7×/1.8× 余量：真回退必越界（降采样只是把量级
+ *   从 2.03 压到 ~1.5~1.9 量级，仍远高于 1.2），而干净态实测 < 0.35（见 CI 首验
+ *   实跑 road_lock_metrics.json 的 mode=normal 行）。
+ *   判别力自证态（ROAD_SHADOW=flat）下把 road canvas 填成沥青基色 #413e3b，与 fixture
+ *   比较 mean 必须 ≥ 1.5 —— 证明这条守卫真能检出「贴图被换」，不是恒真断言。
+ *   ⚠ 这条自证态的意义与 V108 `VISUAL_SHADOW_ALBEDO=black` 同构：正常态的
+ *   「≤ 阈值」只证无差异，不证有差异时能检出。
+ * ══════════════════════════════════════════════════════════════════════════════ */
+
+/** road 主贴图 fixture 名（与 tests/visual/fixtures/ 下入库文件同名；不含任何既有 7 张） */
+export const ROAD_LOCK_FIXTURE = 'road_v112_256x220.png';
+
+/** 降采样目标尺寸（源 1024×880 ÷ 4 = 256×220；硬编码以避免运行时尺寸漂移） */
+export const ROAD_DS_W = 256;
+export const ROAD_DS_H = 220;
+
+/** 正常态判据：生产 road 贴图仍等于已批准的 V112 烘焙（外审回退态 mean 2.0332 / gt8 5.4682%） */
+export const ROAD_LOCK_MAX_MEAN = 1.2;
+export const ROAD_LOCK_MAX_GT8 = 3.0;
+
+/** 判别力自证态判据：road canvas 填沥青基色 #413e3b 后 mean 必须 ≥ 1.5（证明能检出被换） */
+export const ROAD_SHADOW_MIN_MEAN = 1.5;
+
+/** 沥青基色（与 roadTexture.ts:30 `ctx.fillStyle = '#413e3b'` 同源；自证态用同一基色） */
+export const ROAD_ASPHALT_BASE = '#413e3b';
+
+/**
+ * 纯 Node 判据（无浏览器依赖，可被 road_lock.mjs 与单测/自证脚本直接 import）：
+ * 给定页内 __metric 返回的 {mean, gt8, ...} 与运行态，返回是否通过 + 明细。
+ * @param {{mean:number, gt8:number}} m 页内 __metric 结果（降采样域）
+ * @param {'normal'|'flat'} mode 'normal'=正常态（≤阈值）；'flat'=判别力自证态（≥下限）
+ * @returns {{ok:boolean, problems:string[], mode:string}}
+ */
+export function judgeRoadLock(m, mode) {
+  const problems = [];
+  const mean = Number(m?.mean);
+  const gt8 = Number(m?.gt8);
+  if (!Number.isFinite(mean) || !Number.isFinite(gt8)) {
+    problems.push(`指标非有限数值：mean=${m?.mean} gt8=${m?.gt8}`);
+    return { ok: false, problems, mode };
+  }
+  if (mode === 'flat') {
+    if (!(mean >= ROAD_SHADOW_MIN_MEAN)) {
+      problems.push(`判别力自证态 mean=${mean}（应 ≥ ${ROAD_SHADOW_MIN_MEAN}：road 贴图被换必须被检出）`);
+    }
+  } else {
+    if (!(mean <= ROAD_LOCK_MAX_MEAN)) {
+      problems.push(`正常态 mean=${mean}（应 ≤ ${ROAD_LOCK_MAX_MEAN}：生产 road 贴图仍等于已批准的 V112 烘焙）`);
+    }
+    if (!(gt8 <= ROAD_LOCK_MAX_GT8)) {
+      problems.push(`正常态 gt8=${gt8}%（应 ≤ ${ROAD_LOCK_MAX_GT8}：同上，越界即贴图被改）`);
+    }
+  }
+  return { ok: problems.length === 0, problems, mode };
+}
+
+/**
+ * 纯 Node 的 bootstrap 决策（人工生成 fixture 用，CI 绝不设 ROAD_LOCK_BOOTSTRAP）：
+ *   · 非 bootstrap ⇒ 'run'（走正常守卫判据）；
+ *   · bootstrap 且 fixture 已存在且未 ROAD_LOCK_FORCE=1 ⇒ 'refuse'（防误刷基准把回归刷绿）；
+ *   · 其余 ⇒ 'write'（首次生成 / 显式 force 覆盖）。
+ * @param {{bootstrap:boolean, force:boolean, exists:boolean}} st
+ * @returns {{action:'run'|'write'|'refuse', reason:string}}
+ */
+export function bootstrapDecision({ bootstrap, force, exists }) {
+  if (!bootstrap) return { action: 'run', reason: '未设 ROAD_LOCK_BOOTSTRAP ⇒ 按正常守卫判据运行' };
+  if (exists && !force) {
+    return { action: 'refuse', reason: `fixture 已存在且未设 ROAD_LOCK_FORCE=1 ⇒ 拒绝覆盖（防误刷基准）` };
+  }
+  return { action: 'write', reason: exists ? 'ROAD_LOCK_FORCE=1 ⇒ 覆盖既有基准' : 'fixture 不存在 ⇒ 首次生成基准' };
+}
+
+/**
+ * 纯 Node：自证态 × bootstrap 冲突判定（两跳流程的防误配）。
+ * 自证态（ROAD_SHADOW=flat）要的是「贴图被换能否检出」的**真比较**；bootstrap 没有比较结果
+ * （基准就是本轮刚写的，metric=null）。两者同时打开会让自证 step 静默变成「写基准 + exit 0」
+ * ⇒ 判别力自证形同虚设。故视为冲突，由调用方 exit 2。
+ * @param {{mode:'normal'|'flat', bootAction:'run'|'write'|'refuse'}} st
+ * @returns {{conflict:boolean, reason:string}}
+ */
+export function shadowBootstrapConflict({ mode, bootAction }) {
+  if (mode === 'flat' && bootAction === 'write') {
+    return {
+      conflict: true,
+      reason: 'ROAD_SHADOW=flat 与 ROAD_LOCK_BOOTSTRAP=1 互斥（自证态必须有真比较结果，bootstrap 无比较 ⇒ 会静默退化成只写基准）'
+    };
+  }
+  return { conflict: false, reason: '' };
+}
+
+/**
+ * 纯 Node 读 PNG 尺寸（只解析 IHDR，无第三方依赖；用于校验入库 fixture 尺寸未被漂移）。
+ * PNG 结构：8B 签名 + 4B 长度 + 4B 'IHDR' + 4B width + 4B height（大端）。
+ * @param {Buffer} buf PNG 字节
+ * @returns {{width:number, height:number}|null} 非 PNG / 截断 ⇒ null
+ */
+export function pngSize(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 24) return null;
+  // 89 50 4E 47 0D 0A 1A 0A
+  if (buf[0] !== 0x89 || buf[1] !== 0x50 || buf[2] !== 0x4e || buf[3] !== 0x47) return null;
+  if (buf.toString('latin1', 12, 16) !== 'IHDR') return null;
+  return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
 }
 
 /** 阈值断言收集器：记录 ok/msg，最终聚合决定 exit code */

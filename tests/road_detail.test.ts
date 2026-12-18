@@ -1070,11 +1070,27 @@ describe('V109 · artifact 复核链内容护栏（外审 §七.1/§七.3/§七.
     expect(commonSrc).toMatch(/export function writeJson[\s\S]*?return false;/);
     expect(audit).toMatch(/const reportOk = writeJson\(out, 'artifact_audit_report\.json'/);
     expect(audit).toMatch(/if \(!reportOk\) problems\.push\(/);
-    const reportAt = audit.indexOf('const reportOk = writeJson(');
-    const passAt = audit.indexOf('if (problems.length === 0)');
+    // ⑨ 判据块位置锁（V112 · 外审 §4.2 P1）：上面两条只锁「字符串存在」，挡不住**位置**攻击 ——
+    //   把 `if (!reportOk) problems.push(...)` 整行挪进 PASS 判定块内后，判定早已发生、push 不影响
+    //   exit(0)，而两条 toMatch 仍全绿（影子 M7 实测 60/60 全绿，A9「报告路径 EISDIR ⇒ 无法落盘」
+    //   由红变假 PASS）。故本处补三段顺序锁：writeJson 落盘 → 落盘失败判据 → PASS 判定块。
+    // ⚠ 三处 indexOf 一律在**去注释**源码上算：否则「把真判据注释掉 + 在 PASS 块内补一份」
+    //   仍能命中注释里的字面而假绿（与 ④ cleanOut 去注释计数锁同一个踩坑）。
+    // ⚠ 每个锚点都必须先断言 >= 0：锚点漂移（改名/改写法）时 indexOf 返回 -1，
+    //   `-1 < passAt` 会静默通过 —— 本仓已踩过「锚点不存在 ⇒ 断言假绿」的陷阱，宁可红。
+    const auditNoComment = audit.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+    const reportAt = auditNoComment.indexOf('const reportOk = writeJson(');
+    const reportPushAt = auditNoComment.indexOf('if (!reportOk) problems.push(');
+    const passAt = auditNoComment.indexOf('if (problems.length === 0)');
+    const passExitAt = auditNoComment.indexOf('process.exit(0)');
+    // 锚点自证：passAt 之后确实紧跟 exit(0)（防锚点指向别处却「顺序成立」而假绿）
     expect(reportAt).toBeGreaterThan(-1);
+    expect(reportPushAt).toBeGreaterThan(-1);
     expect(passAt).toBeGreaterThan(-1);
-    expect(reportAt).toBeLessThan(passAt);
+    expect(passExitAt).toBeGreaterThan(passAt);
+    // 位置锁本体：落盘 → 落盘失败判据 → PASS 判定（判据块挪进 PASS 块内即 push 位置 > passAt ⇒ 红）
+    expect(reportAt).toBeLessThan(reportPushAt);
+    expect(reportPushAt).toBeLessThan(passAt);
     // ⑧ ci.yml job 超时上限（防 dev server 挂死烧满 runner 6h；顺序/needs/step 名不动）
     const ciSrc = readFileSync(resolve(ROOT, '.github/workflows/ci.yml'), 'utf8');
     expect(ciSrc).toMatch(/timeout-minutes: 25/);

@@ -1,0 +1,304 @@
+/**
+ * V112 · 生产路面贴图可见性护栏（road_lock）—— 外审 P0 §4.1 收口
+ *
+ * ⚠ 首验在 GitHub Actions CI：本机无可用浏览器（playwright 未装浏览器 + Edge 因沙箱
+ *   EACCES 无法被 node spawn）⇒ 本文件在本机只做 `node --check` 静态校验 + 纯 Node
+ *   判据自证（`node tools/visual/road_lock_selftest.mjs`），真实像素首验在 CI。
+ *
+ * ── 为什么需要这条守卫（外审行为级硬证）──────────────────────────────────────
+ * V111 首次改了**用户可见的生产路面贴图**：`src/render/scene/roadTexture.ts` 修补块
+ * 8 点轮廓 + `src/render/Track.ts` bakeRoadMarkings 边线/缺口。真机 A/B 6/7 机位明显
+ * 可辨（贴图域 mean 2.0332 / gt8 5.4682%，屏幕侧 side mean 7.63 / gt8 12.76%）。
+ * 但 CI 的四脚本（gravel_pairs / gravel_sanity / visual_ab / chord_visual）**一条都读不到
+ * road 主贴图**：visual_ab 的 A_detail 是 fixture 对 fixture，D_v103/D_v104 只覆盖
+ * kerb/shoulder/armco 三张锐缘贴图；tests/road_detail.test.ts 的 7 张 fixture md5 也不含
+ * road。外审实测：把 Track.ts/roadTexture.ts **整幅回退到 V110**，`test:visual` 仍全绿
+ * ⇒ 最可见的那张贴图没有任何持续防线。本脚本把它收回 CI。
+ *
+ * ── 口径 ──────────────────────────────────────────────────────────────────
+ *  1. 打开游戏（与 visual_ab 同款 hash，quality=low / gpufake=software / noprewarm）。
+ *  2. 页内 traverse 找 mesh `road-surface`（src/render/Track.ts:1297），取
+ *     `material.map.image` —— 一块 1024×880 的 HTMLCanvasElement，**已含** bakeRoadMarkings
+ *     烘焙的中线/边线/轮迹（即用户真正看到的贴图内容）。
+ *  3. **4× 降采样**到 256×220（`drawImage(img,0,0,256,220)` + imageSmoothingQuality='high'）：
+ *     降采样抹平「跨 Chromium 版本 canvas 光栅化差异」（主理人本机 Edge 与 CI chromium
+ *     不是同一渲染器），避免把渲染器差异误判成回归。
+ *  4. 与入库 fixture `tests/visual/fixtures/road_v112_256x220.png` 用页内 `window.__metric`
+ *     比较（与四脚本同一 diff 口径：per-pixel |A−B| RGB 均值）。
+ *  5. 判据（常量单源见 lib/common.mjs 的 ROAD_LOCK_* 组）：
+ *       · 正常态：mean ≤ 1.2 且 gt8 ≤ 3.0（外审回退态实测 mean 2.0332 / gt8 5.4682%，
+ *         降采样后量级仍显著越界；干净态实测 < 0.35）。
+ *       · 判别力自证态（`ROAD_SHADOW=flat`）：把 road canvas 填成沥青基色 `#413e3b`
+ *         （走 `window.__paint` 异步 Image.onload 路径，**禁**同步 fillRect 影子），
+ *         再与 fixture 比较，要求 mean ≥ 1.5 —— 证明这条守卫真能检出「贴图被换」。
+ *  6. bootstrap（仅人工/首跳用，CI 常态绝不设）：`ROAD_LOCK_BOOTSTRAP=1` 时把降采样结果
+ *     写成 fixture 并 exit 0；fixture 已存在时**拒绝覆盖**（防误刷基准把回归刷绿），
+ *     除非再给 `ROAD_LOCK_FORCE=1`。决策逻辑见 common.mjs 的 bootstrapDecision（纯函数）。
+ *
+ * ── ⚠ CI bootstrap「两跳」流程（主理人裁决 · 基准 fixture 的环境约束）──────────────
+ * 背景：本轮主理人本机浏览器通道全部不可用 ⇒ 无法在本地生成
+ * `tests/visual/fixtures/road_v112_256x220.png`。故基准走 CI 两跳生成：
+ *   第一跳（**临时**，本轮提交带）：ci.yml 的 normal visual step 带 `ROAD_LOCK_BOOTSTRAP=1`
+ *     ⇒ 本脚本只写基准（fixture + `${VISUAL_OUT}/road_lock_bootstrap.png` + mode='bootstrap'
+ *     的 metrics）并 exit 0。基准 PNG 通过已 `if: always()` 的 `visual-qa-artifacts` 上传带出。
+ *     同时 ci.yml 里 road 自证态两个 step 用 `if: env.ROAD_LOCK_BOOTSTRAP != '1'` 关闭 ——
+ *     无基准时无法做「贴图被换能否检出」的判别力自证，硬跑只会得到「fixture 缺失」红。
+ *   第二跳（人工，主理人）：从 artifact 取回 `road_lock_bootstrap.png` → 提交为
+ *     `tests/visual/fixtures/road_v112_256x220.png` → **删掉 ci.yml 里的 ROAD_LOCK_BOOTSTRAP env**
+ *     ⇒ 守卫转为真判据（正常态 mean ≤ 1.2 / gt8 ≤ 3.0）。
+ *   ⚠⚠ 头号坑：**第二跳必须删掉 bootstrap env**，否则每轮 CI 都走 bootstrap 分支 ⇒
+ *     守卫永远只写基准、永不判据（等于关掉护栏），而且 job 仍全绿（bootstrap 恒 exit 0），
+ *     只能靠 `road_lock_metrics.json` 里的 `mode='bootstrap'` 发现。
+ *     双重保险：若 fixture **已入库**却仍带 bootstrap env，bootstrapDecision 会 refuse（exit 2）
+ *     ⇒ 第二跳忘删 env 时（在 fixture 已提交的前提下）会立刻红，不会静默只写基准。
+ *
+ * ── 降采样口径（⚠ 主理人裁决 · 禁止 Node 侧二次缩放）────────────────────────────
+ * 比较的两侧都必须是**同一尺寸 256×220**：
+ *   · A 侧 = fixture PNG **原样解码**（256×220，`window.__metric` 内 `new Image()` 解码后
+ *     按 imA.width/height 画进 canvas，不做任何缩放）；
+ *   · B 侧 = 运行时 road canvas 在**浏览器内** 4× 降采样（`drawImage(img,0,0,256,220)`）。
+ * ⚠ Node 侧**绝不**对 fixture 做缩放/重采样：本机与 CI 都没有 Node canvas，口径不一致
+ *   （最近邻 vs 双线性 vs 面积平均）会引入假差，把跨渲染器噪声放大成假红。
+ *   本脚本只用 Node 读 PNG 的 IHDR 尺寸做**形状校验**（common.mjs pngSize），不碰像素。
+ *
+ * ── 产物 ──────────────────────────────────────────────────────────────────
+ *  · `${VISUAL_OUT}/road_lock_metrics.json`：mean/gt8/gt40/max、mode、fixture 尺寸、
+ *    源 canvas 尺寸、判定明细（artifact_audit.mjs 有则校验、无则明确报缺）。
+ *  · `${VISUAL_OUT}/road_lock_ds_runtime.png`：页内降采样结果（人工复核用）。
+ *  · `${VISUAL_OUT}/road_lock_ds_flat.png`：自证态降采样结果（仅 ROAD_SHADOW=flat）。
+ */
+import { existsSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import {
+  loadEnv,
+  launch,
+  openGame,
+  installInPage,
+  readFixture,
+  savePng,
+  writeJson,
+  makeAssertor,
+  pngSize,
+  judgeRoadLock,
+  bootstrapDecision,
+  shadowBootstrapConflict,
+  ROAD_LOCK_FIXTURE,
+  ROAD_DS_W,
+  ROAD_DS_H,
+  ROAD_LOCK_MAX_MEAN,
+  ROAD_LOCK_MAX_GT8,
+  ROAD_SHADOW_MIN_MEAN,
+  ROAD_ASPHALT_BASE
+} from './lib/common.mjs';
+
+const env = loadEnv();
+const SHADOW = process.env.ROAD_SHADOW === 'flat'; // 判别力自证态（CI 单独 step）
+const BOOTSTRAP = process.env.ROAD_LOCK_BOOTSTRAP === '1';
+const FORCE = process.env.ROAD_LOCK_FORCE === '1';
+const MODE = SHADOW ? 'flat' : 'normal';
+
+const fixturePath = resolve(env.fixtures, ROAD_LOCK_FIXTURE);
+const boot = bootstrapDecision({ bootstrap: BOOTSTRAP, force: FORCE, exists: existsSync(fixturePath) });
+console.log(`[road_lock] mode=${MODE} fixture=${fixturePath} bootstrap=${BOOTSTRAP} force=${FORCE} → ${boot.action}（${boot.reason}）`);
+if (boot.action === 'refuse') {
+  console.error(`[road_lock] ${boot.reason}`);
+  process.exit(2);
+}
+// ⚠ bootstrap 只在**正常态**有意义（生成基准）。自证态（ROAD_SHADOW=flat）要的是「贴图被换能否
+//   检出」的真比较，bootstrap 根本没有比较结果 —— 两者同时打开会让自证 step **静默变成写基准**
+//   并 exit 0（护栏形同虚设）。判定逻辑单源在 common.mjs shadowBootstrapConflict（纯函数、可自证）。
+const conflict = shadowBootstrapConflict({ mode: MODE, bootAction: boot.action });
+if (conflict.conflict) {
+  console.error(`[road_lock] 拒绝：${conflict.reason}`);
+  console.error('          请去掉 ROAD_LOCK_BOOTSTRAP，或改用正常态 bootstrap。');
+  process.exit(2);
+}
+
+const browser = await launch(env);
+const { page, errors } = await openGame(browser, env, 'autostart&quality=low&gpufake=software&track=suedschleife&view=chase&s=2900&noprewarm');
+await installInPage(page);
+
+/**
+ * 页内取 road 主贴图 + 降采样（单次 evaluate，⚠ playwright 只接受**单个**参数，多值包成对象）。
+ * flat 自证态额外：用同尺寸纯沥青基色 dataURL 经 `window.__paint`（异步 Image.onload +
+ * drawImage + needsUpdate）覆盖 map.image，再降采样 —— 严禁同步 fillRect 后立刻 render
+ * （SwiftShader 下该路径不提交 canvas 改动，是 V101 伪阴性根因）。
+ */
+const setup = await page.evaluate(async ({ dsW, dsH, shadow, asphalt }) => {
+  const g = window.__game;
+  let found = null;
+  g.scene.traverse((o) => {
+    if (found || o.name !== 'road-surface') return;
+    const m = Array.isArray(o.material) ? o.material[0] : o.material;
+    if (m && m.map && m.map.image) found = { map: m.map, mesh: o.name, material: m.name || m.type || 'unknown' };
+  });
+  if (!found) return { ok: false, reason: '未找到 road-surface（或该 mesh 无 material.map.image）' };
+  const img = found.map.image;
+  if (typeof img.toDataURL !== 'function') {
+    return { ok: false, reason: `road-surface map.image 不是 canvas/image（ctor=${img?.constructor?.name}），无法降采样` };
+  }
+  const srcSize = [img.width, img.height];
+  const ds = (src) => {
+    const c = document.createElement('canvas');
+    c.width = dsW; c.height = dsH;
+    const cx = c.getContext('2d');
+    cx.imageSmoothingEnabled = true;
+    cx.imageSmoothingQuality = 'high';
+    cx.drawImage(src, 0, 0, dsW, dsH);
+    return c.toDataURL('image/png');
+  };
+  // ① 生产态降采样（必须在任何 paint 覆盖 map.image 之前取）
+  const runtime = ds(img);
+  const original = img.toDataURL('image/png');
+  let flat = null;
+  if (shadow) {
+    // ② 自证态：同尺寸纯沥青基色 dataURL → 走 window.__paint 异步路径覆盖生产 canvas
+    const s = document.createElement('canvas');
+    s.width = srcSize[0]; s.height = srcSize[1];
+    const sx = s.getContext('2d');
+    sx.fillStyle = asphalt;
+    sx.fillRect(0, 0, s.width, s.height);
+    await window.__paint(found.map, s.toDataURL('image/png'));
+    window.__render(g); // 提交 canvas 改动（paint 已 await 完成，此处仅确保 GPU 侧刷新）
+    flat = ds(found.map.image);
+    // ③ 恢复生产贴图（走同一异步路径；守卫跑完不留副作用）
+    await window.__paint(found.map, original);
+  }
+  return {
+    ok: true,
+    mesh: found.mesh,
+    material: found.material,
+    srcSize,
+    runtime,
+    flat,
+    // 恢复校验：shadow 态额外给出「恢复后降采样」（restoredDs），由 Node 侧用页内 __metric
+    // 与 runtime 比像素（而不是比 toDataURL 字符串 —— PNG 编码器实现细节差异会让字符串不等
+    // 但像素完全相同，那样会误报「未恢复」）。
+    restoredDs: shadow ? ds(found.map.image) : null
+  };
+}, { dsW: ROAD_DS_W, dsH: ROAD_DS_H, shadow: SHADOW, asphalt: ROAD_ASPHALT_BASE });
+
+if (!setup.ok) {
+  console.error(`[road_lock] setup 失败：${setup.reason}`);
+  writeJson(env.out, 'road_lock_metrics.json', { ok: false, mode: MODE, setup, errors });
+  await browser.close();
+  process.exit(2);
+}
+console.log(`[road_lock] road-surface 命中：mesh=${setup.mesh} material=${setup.material} srcCanvas=${setup.srcSize.join('×')}`);
+
+// ── bootstrap：把降采样结果写成入库 fixture（仅人工/首跳用；CI 常态绝不设 ROAD_LOCK_BOOTSTRAP）──
+if (boot.action === 'write') {
+  const bytes = Buffer.from(setup.runtime.split(',')[1], 'base64');
+  mkdirSync(env.fixtures, { recursive: true });
+  writeFileSync(fixturePath, bytes);
+  const sz = pngSize(bytes);
+  console.log(`[road_lock] bootstrap 写入 fixture：${fixturePath}（${bytes.length}B，${sz ? `${sz.width}×${sz.height}` : '尺寸未知'}）`);
+  // ⚠ 关键（主理人裁决 · CI bootstrap 两跳的第一跳）：bootstrap 模式**必须**把降采样 PNG 同时
+  //   落到 `${VISUAL_OUT}/road_lock_bootstrap.png`。理由：CI 里写进 tests/visual/fixtures/ 的文件
+  //   只存在于 runner 的临时工作树（不会回传仓库），主理人唯一能取回基准的通道就是已 `if: always()`
+  //   的 visual-qa-artifacts 上传 ⇒ 不落进 VISUAL_OUT 就拿不到 fixture，第二跳无法进行。
+  savePng(env.out, 'road_lock_bootstrap.png', setup.runtime);
+  // bootstrap 模式也写 metrics（mode='bootstrap'）：让 artifact_audit 能**显式**识别「本轮只生成
+  //   基准、未做真判据」，而不是把「没有 metrics」误报成护栏缺失。
+  const written = writeJson(env.out, 'road_lock_metrics.json', {
+    ok: true,
+    mode: 'bootstrap',
+    bootstrap: true,
+    shadow: false,
+    // ⚠ 本态**没有**与既有基准的比较结果（基准就是本轮刚写的）⇒ metric 显式置 null，
+    //   禁止填 0 之类的假数值（否则 audit 会把「未比较」误读成「零差通过」）。
+    metric: null,
+    fixture: { name: ROAD_LOCK_FIXTURE, path: fixturePath, size: sz ? [sz.width, sz.height] : null, bytes: bytes.length },
+    downsample: [ROAD_DS_W, ROAD_DS_H],
+    source: { mesh: setup.mesh, material: setup.material, canvas: setup.srcSize },
+    thresholds: { normalMaxMean: ROAD_LOCK_MAX_MEAN, normalMaxGt8: ROAD_LOCK_MAX_GT8, shadowMinMean: ROAD_SHADOW_MIN_MEAN },
+    artifactPng: `${env.out}/road_lock_bootstrap.png`,
+    note: 'bootstrap 两跳第一跳：只生成基准，未做真判据。第二跳必须从 visual-qa-artifacts 取回 road_lock_bootstrap.png 提交为 tests/visual/fixtures/road_v112_256x220.png 并删除 ci.yml 里的 ROAD_LOCK_BOOTSTRAP env，否则守卫永远只写基准、永不判据。',
+    errors
+  });
+  if (!written) {
+    console.error('[road_lock] bootstrap 产物 road_lock_metrics.json 落盘失败（主理人将拿不到基准来源记录）');
+    await browser.close();
+    process.exit(2);
+  }
+  await browser.close();
+  process.exit(0);
+}
+
+// ── 正常/自证态：与 fixture 比较 ──
+if (!existsSync(fixturePath)) {
+  // ⚠ 缺失 fixture 必须**红**：若「缺基准 ⇒ 跳过」，删掉 fixture 就静默关掉整条守卫，
+  //   正是本守卫要修的那类失效（无持续防线）。此处给出可执行的补救指令。
+  console.error(`[road_lock] fixture 缺失：${fixturePath}`);
+  console.error('          补救（人工一次，需浏览器）：ROAD_LOCK_BOOTSTRAP=1 node tools/visual/road_lock.mjs');
+  console.error('          ⚠ CI 绝不设 ROAD_LOCK_BOOTSTRAP —— 基准必须入库并与生产贴图同版审查。');
+  writeJson(env.out, 'road_lock_metrics.json', {
+    ok: false, mode: MODE, fixtureMissing: fixturePath, setup: { mesh: setup.mesh, srcSize: setup.srcSize }, errors
+  });
+  await browser.close();
+  process.exit(2);
+}
+const fixtureBuf = readFileSync(fixturePath);
+const fixtureSize = pngSize(fixtureBuf);
+if (!fixtureSize) {
+  console.error(`[road_lock] fixture 不是合法 PNG：${fixturePath}`);
+  await browser.close();
+  process.exit(2);
+}
+
+const target = SHADOW ? setup.flat : setup.runtime;
+savePng(env.out, `road_lock_ds_${MODE}.png`, target);
+
+const metric = await page.evaluate(
+  async ({ a, b }) => window.__metric(a, b),
+  { a: `data:image/png;base64,${fixtureBuf.toString('base64')}`, b: target }
+);
+const judge = judgeRoadLock(metric, MODE);
+
+const assertor = makeAssertor('road_lock');
+assertor.check(
+  fixtureSize.width === ROAD_DS_W && fixtureSize.height === ROAD_DS_H,
+  `fixture 尺寸 = ${ROAD_DS_W}×${ROAD_DS_H}（降采样口径，防基准尺寸漂移）`,
+  `${fixtureSize.width}×${fixtureSize.height}`
+);
+assertor.check(
+  judge.ok,
+  MODE === 'flat'
+    ? `判别力自证态：road 贴图填 ${ROAD_ASPHALT_BASE} 后 mean ≥ ${ROAD_SHADOW_MIN_MEAN}（证明能检出被换）`
+    : `正常态：生产 road 贴图 = 已批准的 V112 烘焙（mean ≤ ${ROAD_LOCK_MAX_MEAN} 且 gt8 ≤ ${ROAD_LOCK_MAX_GT8}）`,
+  `mean=${metric.mean} gt8=${metric.gt8}%${judge.problems.length ? ' · ' + judge.problems.join('；') : ''}`
+);
+if (SHADOW) {
+  // 恢复校验（像素级，不比 toDataURL 字符串）：restoredDs vs runtime 的降采样域 mean 必须 ≈ 0。
+  // ⚠ 阈值用 NOISE_MEAN_MAX 太宽（10）—— 恢复是「同一 canvas 同一像素序列」，用 0.01 级别；
+  //   但降采样经 canvas 两次重绘可能有 ±1 LSB 抖动，取 0.5 留足余量仍远小于「未恢复」（沥青基色
+  //   与正常贴图差 ≫ 1.5，见自证态判据）。
+  const restoredMetric = await page.evaluate(
+    async ({ a, b }) => window.__metric(a, b),
+    { a: setup.runtime, b: setup.restoredDs }
+  );
+  assertor.check(
+    restoredMetric.mean <= 0.5,
+    '自证态结束后生产贴图已恢复（守卫无副作用；restoredDs vs runtime 像素级 mean ≤ 0.5）',
+    `restoreMean=${restoredMetric.mean}`
+  );
+}
+assertor.check(errors.length === 0, '无 pageerror / requestfailed', `errors=${errors.length}`);
+
+const ok = assertor.results.every((r) => r.ok);
+writeJson(env.out, 'road_lock_metrics.json', {
+  ok,
+  mode: MODE,
+  shadow: SHADOW,
+  metric,
+  judge,
+  fixture: { name: ROAD_LOCK_FIXTURE, path: fixturePath, size: [fixtureSize.width, fixtureSize.height], bytes: fixtureBuf.length },
+  downsample: [ROAD_DS_W, ROAD_DS_H],
+  source: { mesh: setup.mesh, material: setup.material, canvas: setup.srcSize },
+  thresholds: { normalMaxMean: ROAD_LOCK_MAX_MEAN, normalMaxGt8: ROAD_LOCK_MAX_GT8, shadowMinMean: ROAD_SHADOW_MIN_MEAN },
+  checks: assertor.results,
+  errors
+});
+console.log(`\n[road_lock] ${ok ? 'PASS' : 'FAIL'} · ${assertor.results.filter((r) => r.ok).length}/${assertor.results.length}（mode=${MODE}）`);
+await browser.close();
+process.exit(ok ? 0 : 1);

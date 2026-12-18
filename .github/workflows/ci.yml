@@ -61,6 +61,22 @@ jobs:
     # V110 · job 超时上限（环境细节收口，非外审条目）：正常态实测 ~24min + shadow ~8min，
     # 60min 留 2× 余量；dev server 挂死时快速失败而不是烧满 runner 6h。
     timeout-minutes: 60
+    # V112 · road 主贴图基准的**来源与跨浏览器风险**（外审 P0 §4.1 配套说明）：
+    #   基准 `tests/visual/fixtures/road_v112_256x220.png` 由主理人本机 Edge 生成，通道是
+    #   DEV 专用钩子 `#texdump=road-surface`（src/main.ts，页面自己把 road-surface 的
+    #   `material.map.image` 原尺寸 + 4× 降采样 256×220 各 POST 一份给 tools/shot_server.mjs）。
+    #   ⚠ 为什么不用 CI bootstrap 两跳：本机浏览器通道可用后，本地生成少一次 push/一次
+    #     ~24min visual run，且基准与「当前生产代码」严格同版本（不会被 runner 缓存串味）。
+    #   ⚠ 代价（已知风险，必须记账）：基准是本机 Edge（Chromium 14x）光栅化的，CI 跑
+    #     playwright pin 1.49.1 的 chromium（≈130）。4× 降采样已把高频光栅化差异抹平到
+    #     远小于阈值（真回退态实测 mean 2.03 / gt8 5.47%，阈值 mean ≤ 1.2 / gt8 ≤ 3.0，双判据 AND）。
+    #     若 CI 首验出现**假红**（mean/gt8 只是略超阈值、画面无实质差异），按下面的降级顺序处理：
+    #       ① 先把阈值按实测干净态上调（常量单源在 tools/visual/lib/common.mjs 的 ROAD_LOCK_*）；
+    #       ② 仍不稳 ⇒ 换「分块均值签名」（256×220 切 8×8 块比块均值，块内抖动不计）；
+    #       ③ 最后才考虑改回 CI bootstrap 两跳（届时基准与 runner 同渲染器，代价是每轮多一跳）。
+    #   ⚠ 重刷基准（生产贴图**有意**改动时）：`ROAD_LOCK_FORCE=1 ROAD_LOCK_BOOTSTRAP=1 node
+    #     tools/visual/road_lock.mjs`，或本机 `#texdump=road-surface` 重新导出后覆盖 fixture；
+    #     两者都必须与改动同一个 commit 提交（否则守卫会在下一轮把这个改动判成回归）。
     steps:
       - uses: actions/checkout@v4
 
@@ -112,6 +128,27 @@ jobs:
           VISUAL_OUT: .qa/visual-shadow
           ARTIFACT_MODE: shadow
 
+      # V112 · road 主贴图可见性 shadow 自证（外审 P0 §4.1）：正常态 road_lock 的
+      #   「mean ≤ 1.2 且 gt8 ≤ 3.0」只证「生产 road 贴图仍等于 V112 烘焙」，不证「贴图被换时
+      #   能检出」。此步 ROAD_SHADOW=flat 把 road-surface 的 map.image 填成沥青基色 #413e3b
+      #   （走 window.__paint 异步路径），要求降采样域 mean ≥ 1.5 —— 与上面 VISUAL_SHADOW_ALBEDO
+      #   自证同构（同为行为级判别力硬证）。run_visual 在该态只跑 road_lock（不重复跑其它四脚本）。
+      #   ⚠ 产物独立落 .qa/visual-shadow-road（与 .qa/visual-shadow 互不覆盖，两态证据各自可复核）。
+      #   ⚠ 基准已入库（tests/visual/fixtures/road_v112_256x220.png，来源见 job 头注释）⇒
+      #     本步无条件运行；bootstrap 只在人工重刷基准时用，不参与 CI。
+      - name: Visual road lock shadow self-check (ROAD_SHADOW=flat)
+        run: npm run test:visual
+        env:
+          ROAD_SHADOW: flat
+          VISUAL_OUT: .qa/visual-shadow-road
+
+      # V112 · road 自证态产物复核：判据切到 road_lock 复算 mean ≥ 1.5（判别力硬证）。
+      - name: Artifact audit (road shadow)
+        run: node tools/visual/artifact_audit.mjs
+        env:
+          VISUAL_OUT: .qa/visual-shadow-road
+          ARTIFACT_MODE: road-shadow
+
       # 成功/失败均上传 .qa/visual（含两份 metrics JSON 与 A/B PNG）—— 成功时也上传，
       # 供外审 artifact 复核（metrics JSON 是 CI 唯一可追溯的数值证据）。
       #   ⚠ 口径（V108 文档化）：visual_ab_metrics.json 的 D_v103/D_v104 = {rows, keys} 包装，
@@ -133,6 +170,17 @@ jobs:
         with:
           name: visual-shadow-qa-artifacts
           path: .qa/visual-shadow
+          if-no-files-found: ignore
+
+      # V112 · road 主贴图自证态产物上传（外审 P0 §4.1）：road_lock_metrics.json（含
+      # mode=flat 的 mean/gt8/gt40/max 与判定明细）+ 降采样 PNG。独立目录、独立 artifact 名，
+      # 与 visual-shadow 互不覆盖。
+      - name: Upload visual road shadow QA artifacts (all runs)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: visual-shadow-road-qa-artifacts
+          path: .qa/visual-shadow-road
           if-no-files-found: ignore
 
   deploy:
