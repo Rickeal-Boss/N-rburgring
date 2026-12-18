@@ -32,8 +32,13 @@ import {
 } from './scene/roadTexture';
 import { terrainPoint } from './Landscape';
 
-/** 路缘石板白（R27_PALETTE.stoneWhite：旧仓 castle 石材族同色） */
-const KERB_WHITE = 0xe5dcd9;
+/** 路缘石板白（R27_PALETTE.stoneWhite：旧仓 castle 石材族同色）
+ *  V113 · 去「糖果条」降纯度：0xe5dcd9 → **0xd5cfc2**（偏灰米白）。原值 (229,220,217) 接近
+ *  纯白，与高饱和红漆并列读作「塑料贴纸」；实测真机红段渲出 (165,49,42)、白段近纯白，
+ *  两段并列 = 糖果条。降纯度后白段 R−max(G,B)=6（近中性），红白对比度随之下降（主杠杆）。
+ *  ⚠ 唯一消费点 = `kerbTexture()` 白段基色（本文件 `#${KERB_WHITE.toString(16)...}` 一行）。
+ *    `buildStartLine()` 起终格浅色是**独立字面量** `'#e5dcd9'`，不受本常量影响（勿误改）。 */
+const KERB_WHITE = 0xd5cfc2;
 /** 护栏金属灰 */
 const RAIL_GREY = 0x8a8f96;
 /** 石材基色（龙门架） */
@@ -686,7 +691,11 @@ export const KERB_WEAR_EDGE_ALPHA = 0.45;
 export function kerbTexture(anisotropy = ROAD_TEX_ANISOTROPY): THREE.CanvasTexture {
   const size = 256;
   const [canvas, ctx] = makeCanvas(size, size);
-  ctx.fillStyle = '#c0392b'; // 路缘红
+  // V113 · 红漆去饱和（用户指令「路缘石读作平面红白条」· 真机实测红段渲出 mean (165,49,42)、
+  //   饱和度 R−max(G,B)=117 ⇒ 纯高饱和「糖果条」）。#c0392b(192,57,43) → #9d4a3d(157,74,61)：
+  //   饱和度 135→83；×本函数尾部 u/逐段调制（均值 ≈0.95）× 实测光照 ≈0.86 后渲出 ≈(128,60,50)、
+  //   R−max(G,B)≈68，落在目标带 60~75。零几何改动 / +0 tri / +0 DC。
+  ctx.fillStyle = '#9d4a3d'; // 路缘红（V113 去饱和）
   ctx.fillRect(0, 0, size, size / 2);
   ctx.fillStyle = `#${KERB_WHITE.toString(16).padStart(6, '0')}`; // 路缘白（KERB_WHITE 同族）
   ctx.fillRect(0, size / 2, size, size / 2);
@@ -773,6 +782,62 @@ export function kerbTexture(anisotropy = ROAD_TEX_ANISOTROPY): THREE.CanvasTextu
     ctx.lineWidth = SHARP_STROKE_PX; // V99 · 磨损斑锐边描边拆常量（V98 起 2px；SHARP_STROKE_PX 独立于车辙暗线）
     ctx.stroke();
   }
+
+  /* ── V113 · 去「糖果条」（用户指令「路缘石读作平面红白条」）────────────────────────
+   * 真机判决（Edge 1280×720，`.qa/nr/v113/v113_orbit_2900.png`）：红白两段是**整宽纯色块**
+   * —— 横向无明暗、无污渍、2m 分段缝不可辨 ⇒ 读作贴纸而不是「有厚度、会脏的石条」。
+   * 下面两项都只改 albedo（+0 tri / +0 DC），与上面既有细节**叠加**、不替换：
+   *   ① 低频污渍斑：灰褐斑跨红白两段（破「整宽纯色」）；
+   *   ② 像素域调制：横向（u）明暗 × 逐段老化（一次 getImageData 整数乘，见下）。
+   *
+   * ⚠ u 朝向依据（勿猜反）：`kerbColsL/R`（本文件 :1354-1366）首列 = x:±7（**内缘**，贴路面）
+   *   u:0、末列 = x:±8.4（**外缘**，贴土路肩）u:1；`buildRibbon` 的 `uv[t] = col.u`（:352，
+   *   无 1−u 翻转）⇒ **canvas x=0 = 内缘、x=size−1 = 外缘**。
+   * ⚠ 全部走独立种子 makeLcg(0x2f6b91)：不扰既有 0x7c0c7c(颗粒) / 0x3a1d5e(掉漆/崩缺) /
+   *   0x9e2c5b(磨损) 三条序列；既有石缝、掉漆斑、磨边、`KERB_WEAR_*` 描边的半径与 alpha
+   *   **一个不动**（road_detail 数值守卫契约），新细节只叠加。
+   */
+  const age = makeLcg(0x2f6b91);
+  // ① 低频污渍斑：18~26 枚、半径 12~40px（256px = 2m ⇒ 9~31cm）、α 0.10~0.22，跨红白两段。
+  //    与既有交界掉漆（集中在 v≈0.5）/边角崩缺（集中在块两端）互补：本层是**整幅散布**的脏。
+  const stainCount = 18 + Math.floor(age() * 9); // 18~26
+  for (let i = 0; i < stainCount; i++) {
+    const cx = age() * size;
+    const cy = age() * size;
+    const r = 12 + age() * 28; // 12~40px（9~31cm）
+    const a = 0.10 + age() * 0.12;
+    const rg = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
+    rg.addColorStop(0, `rgba(96,86,74,${a.toFixed(3)})`);
+    rg.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = rg;
+    ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
+  }
+  // ② 像素域调制（**一次** getImageData 整数乘，逐位确定）：
+  //    · 横向 u（读作石条厚度 + 根部阴影 + 轮胎橡胶污）：
+  //        u=0 内缘 ×0.82（最脏：贴路面一侧的立面 + 石根阴影）→ u=0.5 中段 ×1.0（最亮）
+  //        → u=1 外缘 ×0.92（贴土路肩侧轻微落暗）。整幅纯色块被这一层拆成有厚度的剖面。
+  //    · 逐段老化：每个 1m 色段（canvas 上下半幅，v 半幅 = 1m）一个 0.94~1.06 亮度系数
+  //      ⇒ 相邻红段/白段不再「同一张图重复」，读作不同批次重刷 / 老化程度不同。
+  //    ⚠ 不用 'multiply'/'lighter' blend：那两条走 GPU/光栅化实现，跨浏览器可能差 1 LSB，
+  //      会污染 fixture md5（D_v104 要求逐位一致）。整数乘 + round 是确定的。
+  const fRed = 0.94 + age() * 0.12; // 红段（上半幅）老化系数
+  const fWhite = 0.94 + age() * 0.12; // 白段（下半幅）老化系数
+  const half = size / 2;
+  const img = ctx.getImageData(0, 0, size, size);
+  const px = img.data;
+  for (let y = 0; y < size; y++) {
+    const bandF = y < half ? fRed : fWhite;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const uF = u <= 0.5 ? 0.82 + (u / 0.5) * 0.18 : 1 - ((u - 0.5) / 0.5) * 0.08;
+      const f = bandF * uF;
+      const o = (y * size + x) * 4;
+      px[o] = Math.min(255, Math.round(px[o] * f));
+      px[o + 1] = Math.min(255, Math.round(px[o + 1] * f));
+      px[o + 2] = Math.min(255, Math.round(px[o + 2] * f));
+    }
+  }
+  ctx.putImageData(img, 0, 0);
 
   const tex = canvasTexture(canvas);
   tex.wrapS = THREE.RepeatWrapping;

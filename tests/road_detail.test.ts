@@ -842,7 +842,12 @@ describe('V104 · 像素守卫基准 md5 清单（防基准被整体替换 · �
     'gravel_v101.png': ['e29af27a361af15cf363939f1fdce7a4', 69173],
     'detail_v102_base_shoulder.png': ['da44706cb69224e07565615173a6af16', 377808],
     'detail_v102_base_armco.png': ['9c9ae51031b63b044d4a8736fc8873c4', 54337],
-    'detail_v102_base_kerb.png': ['af78ac17da30c03e6a4f8ce84313f402', 47653],
+    // V113 · kerb 去「糖果条」后重出（红漆 #c0392b→#9d4a3d、白漆降纯、横向 u 明暗、
+    //   低频污渍斑、逐段老化；细节层只叠加不削弱）。贴图域实测：红半 mean (190,67,53)/sat 122
+    //   → (139,73,62)/sat 66；与旧基准 diff mean 28.0 / gt8 99.5% / max 78。
+    //   ⚠ `detail_shadow_kerb.png` **未同步重出**（仓内无生成器，V103 外部沙箱产物不可复现）
+    //   ⇒ A_detail 的 delta 语义从「纯细节量」变宽为「细节量 + 去饱和色差」，仍是下界判据。
+    'detail_v102_base_kerb.png': ['a2c9acfdc2999172335fd3373340acc8', 83729],
     'detail_shadow_shoulder.png': ['a6a1f73bc67ed38b52c1b0e609ea41f0', 383550],
     'detail_shadow_armco.png': ['ca7ea9b9ea3b8f1c386006ee12ada48e', 43405],
     'detail_shadow_kerb.png': ['eb3e8fb08094e5f9a3845ddff191f98b', 29105]

@@ -23,6 +23,13 @@
  *   变「fixture vs 纯黑 shoulder」，要求 d104Max ≥ 0.5（B1b 影子实测 0.854）；正常态 <0.01 保持。
  *
  * 阈值（报告 §七.1 留裕度）：默认 chase gt8 ≥ 0.9% 且 max ≥ 45（实测 1.2222% / 51.0）。
+ *
+ * ⚠ V113 · A_detail 的 kerb 分量语义变宽（已知，非回归）：`detail_v102_base_kerb.png` 已按
+ *   「kerb 去糖果条」重出（红漆 #c0392b→#9d4a3d 等五项，见 road_detail.test.ts 的 fixture 注释），
+ *   而 `detail_shadow_kerb.png` **未同步重出**（仓内无生成器，V103 外部沙箱产物不可复现）。
+ *   于是 kerb 那一路的 delta 从「纯细节量」变成「细节量 + 去饱和色差」。
+ *   影响方向是**单向**的：色差只会让 delta 变大 ⇒ 两条下界判据（gt8 ≥ 0.9% / max ≥ 45）不会假红；
+ *   反向代价是它不再单独证明「细节可见」。若将来要恢复纯细节口径，需重做 shadow fixture。
  */
 import { loadEnv, launch, openGame, installInPage, readFixture, savePng, writeJson, makeAssertor } from './lib/common.mjs';
 
