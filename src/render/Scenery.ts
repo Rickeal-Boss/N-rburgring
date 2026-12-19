@@ -1267,7 +1267,10 @@ export class Scenery {
     shrubs.receiveShadow = false;
     // F1/F3 预掷：−1 = 灌木；0..3 = FLOWER_HEX 索引（消费次数与原「摆放后」色块逐抽相同）
     const RND3 = makeLcg(0x1f3a5c);
-    const FLOWER_HEX = [0xe58bb0, 0xf2efe6, 0xe8c04a, 0xa98bc0] as const;
+    // V118b · 白花 0xf2efe6 → 0xdfd8c6：实测白花实例 sRGB (240,238,228)、峰值 249，
+    //   在草地（sRGB≈100）上是最亮的物体 ⇒ 近景读作「白纸团」。压到 (223,216,198) 后
+    //   仍明显亮于灌木/草，但不再读作纯白块（只改 1 个常量，布局与 43/27/44/36 分配不变）。
+    const FLOWER_HEX = [0xe58bb0, 0xdfd8c6, 0xe8c04a, 0xa98bc0] as const;
     const flowerIdx = new Int8Array(SHRUB_COUNT);
     for (let i = 0; i < SHRUB_COUNT; i++) {
       flowerIdx[i] =
@@ -1286,7 +1289,12 @@ export class Scenery {
       const sz = sx * (0.7 + RND2() * 0.5);
       // F3：花压扁成低矮花丛堆（RND2 抽取次数不变 ⇒ 位置逐点不变）
       const isFl = flowerIdx[i] >= 0;
-      sc.set(isFl ? sx * 0.85 : sx, isFl ? sy * 0.55 : sy, isFl ? sz * 0.85 : sz);
+      // V118b · 花再缩一档（F3 的 0.85/0.55/0.85 之上再乘）：真机 `#cam=` 4.3m 近景实测，
+      //   花单实例 0.75×0.52×0.80m、sRGB(240,238,228) 在绿草地上读作「白纸团/骰子」
+      //   （`.qa/nr/v116/v118b_flowers2.png` 中央那块「白巨石」= shrubs 实例 #57 白色花）。
+      //   真花 0.1~0.2m。乘 0.48/0.26/0.48 ⇒ 宽 0.33~0.75m、高 0.13~0.26m，仍大于真花但
+      //   不再读作实心块。⚠ 只改矩阵缩放，不动 RND3/RND2 序列 ⇒ 150 株位置逐点不变。
+      sc.set(isFl ? sx * 0.48 : sx, isFl ? sy * 0.26 : sy, isFl ? sz * 0.48 : sz);
       if (inPitLane(s, lateral)) sc.set(0, 0, 0);
       m.compose(p, q, sc);
       shrubs.setMatrixAt(i, m);
