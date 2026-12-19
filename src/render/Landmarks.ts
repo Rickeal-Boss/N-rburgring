@@ -486,6 +486,19 @@ export class Landmarks {
      * 但那只占 216 tri，肉眼不可辨。 */
     const ashlarTex = createAshlarTexture();
     ashlarTex.repeat.set(1.2 / 4, 1.2 / 4);
+    /* V116 P2b · 亚像素摩尔纹（主殿楼板「黑白棋盘」）—— **实测 anisotropy 不是解，已回退**。
+     * 目标现象：`landmark-ashlar-far`（hall，s=4708/lat=120）距 s=3850 机位 ~780m，楼板/
+     *   屋面（castleKit `planarUV` 对水平面取 u=x/tile，tile=1.2m；ashlar 256² 代表 4m×4m
+     *   ⇒ 单皮砖 0.67m）读出黑白棋盘。@780m、55°vfov/918px ⇒ 955 px/rad ⇒ 0.67m = **0.85px**。
+     * 实测（真机 s=3850 同机位 A/B，主殿区 250×190 crop）：
+     *   anisotropy 4（本行现状）→ 4px tile std 中位 **1.20**；
+     *   anisotropy **16**（`Math.min(aniso, maxAnisotropy)`，three 上传时自动钳）→ **1.38（+15%，更花）**。
+     * 机理：0.85px 的砖距已越过 Nyquist，各向异性把长轴方向的 mip 选得更细 ⇒ 砖缝被
+     *   **锐化**回来，拍频反而更强（各向异性治的是"方向性模糊"，不治"低于像素周期的图案"）。
+     * ⇒ 正确解不是抬 anisotropy，而是**让远档地标用更粗的砖距**（单皮 ≥2px，即 repeat ÷3~4，
+     *   需要给 far family 单独一份纹理实例 = +1 texture，属下一轮改动），或 far family
+     *   anisotropy=1（纯 mip 平均，但会连带糊掉与它共用本纹理的**近景**大门石砌，故也不可取）。
+     * ⚠ 本行保持 createAshlarTexture() 里的原值 4（`scene/ashlarTexture.ts:80`），未改。 */
     this.textures.push(ashlarTex);
 
     const mats: Record<Family, THREE.Material> = {

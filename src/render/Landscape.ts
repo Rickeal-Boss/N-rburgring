@@ -318,6 +318,7 @@ export function landscapeRockMix(s: number, col: number): number {
  *   · pos/uv/col：Float32Array（rings·cols 顶点）
  *   · index：number[]（l0,l1,r0,r0,l1,r1 绕序 + 翻折翻转后绕序）
  *   · flipped：翻折翻转三角数（V86 实测南环 2574、北环 5625，阈值 <0 后更多）
+ *   · culled：V116 P2b 剔除的「浮空翻折三角」数（悬空>2m ∧ Δs>60m；北环 2190 / 南环 1360）
  *   · rockMix：逐顶点陡坡露岩混合（V88 P1-2 · 构造 Pass-2 单源，供测试断言
  *     「构造 rockMix == landscapeRockMix(i*step, COLUMNS[c])」；构造器不消费，零行为变化）
  * ⚠ V87 从 Landscape 构造器抽出：构造器直接消费本函数建 BufferGeometry（零行为差异）；
@@ -332,6 +333,8 @@ export function buildLandscapeGeometryData(): {
   col: Float32Array;
   index: number[];
   flipped: number;
+  /** V116 P2b · 被剔除的「浮空翻折三角」数（悬空>2m 且 Δs>60m；见剔除段注释） */
+  culled: number;
   rockMix: Float64Array;
 } {
   const track = getTrack();
@@ -491,7 +494,65 @@ export function buildLandscapeGeometryData(): {
       flipped++;
     }
   }
-  return { pos, uv, col, index, flipped, rockMix: rockMixArr };
+  /* ══ V116 P2b · 浮空翻折三角剔除（「米黄横杆」根因修复）═══════════════════════
+   * 现象（真机实锤，suedschleife s=3850 chase 稳态机位）：路面正前方悬着一条 ~10px 宽、
+   *   米黄色的**水平薄片**；7/7 像素射线命中同一个三角（本例 = index 第 11284 个，
+   *   顶点 A(-325.67,-7.56,-1919.74) / B(-329.90,-7.91,-1919.96) / C(-335.18,+19.79,-1719.97)，
+   *   边长 4.26 / 201.97 / 201.86 m，面法线 y≈+0.99）。
+   * 根因：地形是 **(s, lat) 参数化放样**，而**同一世界位置可能被两组 (s, lat) 覆盖** ——
+   *   本赛道多处两条支线相距 < 420m（如 s=3009 与 s=3851，其间最短距离 ≈ 320m）。
+   *   两条支线的高程不同 ⇒ 参数 (s=3009, lat=−320) 那片网被抬到 s=3851 支线地面
+   *   **之上 4.15m**，悬空成"横杆"。V86 只做了绕序翻转（把「纯黑」变成「被背面剔除」），
+   *   翻折几何一个没删；本机位下该三角与视线点积 −0.036（弱正面）⇒ 没被剔除。
+   * 判据（probe8/probe9 实测分布定的，不是拍脑袋）：
+   *   f  = quad 质心世界 y − terrainHeight(该质心最近的 (s, lat))   > 2.0 m
+   *   Δs = |s_nearest − s_param|                                   > 60 m
+   *   · **单用 f 不行**：合法远列三角（COLUMNS 420→800→1400 的列间线性插值 vs
+   *     terrainHeight 的横向振幅不同源）f 可达 −78~+51 m，f>2m 有 2222(北)/1451(南) tri；
+   *   · **Δs>60m 保证「覆盖该点的是另一条 strip」⇒ 剔除不会破洞**：脚下那片由最近的
+   *     strip 自己覆盖，而它的 Δs≈0、f≈0 ⇒ 不会被剔（实测 G∩H≈G，仅 8/13 tri 只满足 f）；
+   *   · 取交（按 quad 判、两三角同剔）：北环剔 **2190** tri（78,120→75,930，−2.80%）、
+   *     南环剔 **1360** tri（29,040→27,680，−4.68%），tri 只降不升、DC 不变。
+   * ⚠ flipped 计数语义不变（绕序翻转仍先做；本段只减索引、不改绕序）。
+   * ⚠ 成本：每 quad 1 次 closestS（北环 39,060 / 南环 15,504 次）；本机实测 +0.9s 启动
+   *   （本机比正常机慢 10~20× ⇒ 折算正常机 ≈50~90ms），一次性构造成本。 */
+  const CULL_FLOAT_M = 2.0;
+  const CULL_DS_M = 60;
+  let culled = 0;
+  const keptIndex: number[] = [];
+  {
+    const quadState = new Uint8Array(n * cols); // 0=未判 / 1=保留 / 2=剔除
+    for (let t = 0; t < index.length; t += 3) {
+      const v0 = index[t];
+      const v1 = index[t + 1];
+      const v2 = index[t + 2];
+      // 反推 quad 基顶点：T1 序型 (v, v+cols, v+1) / (v, v+1, v+cols) ⇒ base=v；
+      //   T2 序型 (v+1, v+cols, v+cols+1) / (v+1, v+cols+1, v+cols) ⇒ base=v0−1。
+      const base = (v1 === v0 + cols && v2 === v0 + 1) || (v1 === v0 + 1 && v2 === v0 + cols) ? v0 : v0 - 1;
+      let st = quadState[base];
+      if (st === 0) {
+        const b0 = base * 3;
+        const b1 = (base + 1) * 3;
+        const b2 = (base + cols) * 3;
+        const b3 = (base + cols + 1) * 3;
+        const cx = (pos[b0] + pos[b1] + pos[b2] + pos[b3]) * 0.25;
+        const cy = (pos[b0 + 1] + pos[b1 + 1] + pos[b2 + 1] + pos[b3 + 1]) * 0.25;
+        const cz = (pos[b0 + 2] + pos[b1 + 2] + pos[b2 + 2] + pos[b3 + 2]) * 0.25;
+        const sNear = track.closestS(cx, cz);
+        const fr = track.at(sNear);
+        const latNear = (cx - fr.center.x) * fr.right.x + (cz - fr.center.z) * fr.right.z;
+        const floatM = cy - terrainHeight(sNear, latNear);
+        const sParam = (Math.floor(base / cols) + 0.5) * step;
+        let ds = Math.abs(sNear - sParam);
+        if (ds > track.length * 0.5) ds = track.length - ds; // 闭环取短弧
+        st = floatM > CULL_FLOAT_M && ds > CULL_DS_M ? 2 : 1;
+        quadState[base] = st;
+      }
+      if (st === 2) culled++;
+      else keptIndex.push(v0, v1, v2);
+    }
+  }
+  return { pos, uv, col, index: keptIndex, flipped, culled, rockMix: rockMixArr };
 }
 
 /** 草地/泥土混合贴图（1024²，偏灰绿；spec A1：升 1024、加大块低频色斑、UV 世界尺度 40m）
