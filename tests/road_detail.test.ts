@@ -853,7 +853,9 @@ describe('V104 · 像素守卫基准 md5 清单（防基准被整体替换 · �
   const EXPECTED = {
     'gravel_v101.png': ['e29af27a361af15cf363939f1fdce7a4', 69173],
     'detail_v102_base_shoulder.png': ['da44706cb69224e07565615173a6af16', 377808],
-    'detail_v102_base_armco.png': ['9c9ae51031b63b044d4a8736fc8873c4', 54337],
+    // V118 · armco 锈斑「闭合环 → 断续弧段」后重出（近景 2px 闭合椭圆描边读作「咖啡渍圆环」）。
+    //   ⚠ 同样必须由 **CI 渲染器**产出（`texture-dump` artifact），理由见下方 kerb 条目。
+    'detail_v102_base_armco.png': ['cbd379d211392b4799221746c567d40a', 38680],
     // V113 · kerb 去「糖果条」后重出（红漆 #c0392b→#9d4a3d、白漆降纯、横向 u 明暗、
     //   低频污渍斑、逐段老化；细节层只叠加不削弱）。贴图域实测：红半 mean (190,67,53)/sat 122
     //   → (139,73,62)/sat 66；与旧基准 diff mean 28.0 / gt8 99.5% / max 78。
@@ -864,7 +866,10 @@ describe('V104 · 像素守卫基准 md5 清单（防基准被整体替换 · �
     //   fixture 都必须走 CI dump 通道重出（`DUMP_TEX=<mesh> npm run test:visual`）。
     //   ⚠ `detail_shadow_kerb.png` **未同步重出**（仓内无生成器，V103 外部沙箱产物不可复现）
     //   ⇒ A_detail 的 delta 语义从「纯细节量」变宽为「细节量 + 去饱和色差」，仍是下界判据。
-    'detail_v102_base_kerb.png': ['01787b44958076381eb99284462ca74b', 68312],
+    // V118 · kerb 磨损斑「闭合环 → 两段弧」后重出（与 armco 同一处 V95 手法；近景 2px
+    //   闭合椭圆读作咖啡渍圆环）。贴图域对照（新 vs shadow）：max 108→104、gt8 99.8%
+    //   ⇒ A_detail 的 `gt8≥0.9% ∧ max≥45` 仍安全。
+    'detail_v102_base_kerb.png': ['402c48efa86b2fe6d6b5c5914da2a981', 64742],
     'detail_shadow_shoulder.png': ['a6a1f73bc67ed38b52c1b0e609ea41f0', 383550],
     'detail_shadow_armco.png': ['ca7ea9b9ea3b8f1c386006ee12ada48e', 43405],
     'detail_shadow_kerb.png': ['eb3e8fb08094e5f9a3845ddff191f98b', 29105]
