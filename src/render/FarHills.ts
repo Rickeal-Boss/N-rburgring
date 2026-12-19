@@ -24,11 +24,10 @@
  * 赛道之外 —— 直接取「bbox 中心 + 2200~3200m」会在赛道最远端（离 bbox 中心
  * 约 4.0km）把山脊插进赛道中间，那是错的。
  *
- * 着色（单圈）：`MeshBasicMaterial`（不受光，雾同色）+ `fog: true`（与 Environment
- * 的线性 Fog(near,far) 同色，远景自动被雾吃掉一部分）+ `vertexColors`（基部 0.5、
- * 脊线 1.0，勾山脊天光高光/山脚雾霭层次——只在赛道边缘朝外机位（近环距离 ~900m、
- * 33% 雾）有效，中心区域机位远山全雾色只读剪影）；不投影、不接收阴影；
- * `frustumCulled=false`。
+ * 着色（单圈）：`MeshBasicMaterial`（不受光，颜色 = fog 色）+ `fog: false`（V114：
+ * 近环到赛道任意点恒 >fog.far ⇒ 恒 100% 雾，开雾只会把颜色强制成 fog 色、把梯度吃掉；
+ * 见 RIDGE_BASE_TINT 注释）+ `vertexColors`（基部 1.0 = fog 色、脊线 0.80 = 雾脊剪影，
+ * 与天空 (78,86,105) 只差 ~16 级）；不投影、不接收阴影；`frustumCulled=false`。
  * 尺寸/颜色口径来自 D2 任务书 + spec A3；不改 Renderer/Lighting/Environment 任何数值。
  */
 import * as THREE from 'three';
@@ -41,6 +40,8 @@ import { getTrack } from '../track/nordschleife';
  * 两处独立数字必然漂移（本轮改雾色为冷灰蓝时就撞上了）。远山环在 2200m+ 恒 100% 雾，
  * 实际观感颜色**完全由 fog.color 决定**（vertexColors 在 fogFactor=1 时被 mix 掉），
  * 所以这里必须与预设同源，否则「改了雾色但远山带不变/变了但注释还说同值」这类假象会复发。
+ * V114 起 `fog: false`（理由见 RIDGE_BASE_TINT），fog 色改由**本常量显式乘顶点色**参与着色 ——
+ * 同源性要求不变，反而更硬：改 fog.color 仍会同步改远山带（脚部 1.0、脊线 0.80）。
  */
 const HILL_COLOR_NEAR = ACTIVE_ENV.fog.color;
 /** 角度分段（三角带 2 面/段 ⇒ 480 面/圈，低模剪影足够平滑） */
@@ -48,11 +49,28 @@ const SEGMENTS = 240;
 /** 近环山脊高度区间 m（spec A3：60→80 / 140→200；V85 剪影稍高读连绵远山） */
 const NEAR_H_MIN = 95;
 const NEAR_H_MAX = 230;
-/** V2 山脊顶点色：基部略暗（沉入雾霭）、脊线 1.0（勾出天光高光/背光层次）。
- *  V49 地平线雾霭软化：0.85 → **0.50**（近）/0.48（外）/0.45（第三）——
- *  远山**脚部**加深到≈地形暗色（87,81,59），与地形软融合（消 Δ44 硬边），
- *  脊线保持亮（151）⇒ 读作「暗雾脚 → 亮脊线 → 软接天空」的大气渐变剖面。 */
-const RIDGE_BASE_TINT = 0.5;
+/**
+ * V114 · 山脊/山脚顶点色（**梯度方向按空气透视纠正**）。
+ *
+ * 真机定罪（`.qa/nr/v114/v114_orbit_2900.png` 逐行扫描）：远山带 y∈[224,280] 恒为
+ * **(118,122,136)** —— 正是 fog.color 渲染值，而带上方天空是 **(78,86,105)**：
+ * 带比天空亮 40 级、上沿 8px 内从 94 跳到 119（硬边）⇒ 读作一条「灰白平墙」。
+ *
+ * 机理：`farhills_probe` 已证近环到赛道任意点的**最小距离 > fog.far(2200m)**
+ * ⇒ 远山环在全部机位都是 **100% 雾**，`mix(color, fogColor, 1) = fogColor`
+ * ⇒ `vertexColors` 与 `material.color` 全部被雾吃掉，旧梯度（基 0.5 / 脊 1.0）
+ * 在画面上**完全不存在**，只剩一条 fog 色的均匀色带。
+ *
+ * 纠正：`fog: false`（100% 雾下 fog 开关零损失，只是把颜色决定权收回）+ 显式梯度：
+ *   · 山脚 = 1.0（= fog 色）⇒ 与地形远缘（1400m、63% 雾、实测 ≈103~108）软融合，
+ *     不再出现「地形暗 → 远山亮」的直线硬边；
+ *   · 山脊 = 0.80 ⇒ (94,98,107)，只比天空亮 ~16 级，读作**雾脊剪影**而不是亮墙。
+ * 方向与真实空气透视一致：脊线是整片远山最「实」的一条（大气路径最短处相对最暗），
+ * 往下逐渐沉入雾霭 —— 旧口径（脚暗脊亮）是反的，那正是「亮墙」的直接来源。
+ */
+const RIDGE_BASE_TINT = 1.0;
+/** 脊线顶点色（<1 ⇒ 比 fog 色暗；0.80 由真机天空 (78,86,105) 反推：脊 ≈ +16 级） */
+const RIDGE_TOP_TINT = 0.8;
 /** 赛道支撑距离之外再留的缓冲 m（保证环永远在赛道外侧） */
 const BUFFER = 900;
 /** 半径下限 m（任务书 2200~3200 的下沿；赛道不占的方向就按这个来） */
@@ -142,16 +160,14 @@ export class FarHills {
       pos[o + 3] = cx + dx * radius;
       pos[o + 4] = baseY + height + BASE_DROP;
       pos[o + 5] = cz + dz * radius;
-      // V2 背光/高光层次：基部略暗（沉入雾霭），脊线 1.0（勾出天光高光）。
-      // 顶点色与 material.color 相乘 ⇒ 相对明暗由这条渐变提供，读作「山脊亮、山脚雾」。
-      // V3：基部 tint 按圈递降（近 0.85 / 外 0.83 / 第三 0.80），山脚逐层沉入谷底雾霭。
-      // V49：递降加深为 0.50/0.48/0.45 —— 远山脚加深到≈地形暗色，软融合地平线硬边。
+      // V114：顶点色方向纠正 —— 基部 = fog 色（1.0，与地形远缘软融合）、脊线 0.80
+      //   （比天空亮 ~16 级的雾脊剪影）。理由见 RIDGE_BASE_TINT 上方注释。
       col[o] = baseTint;
       col[o + 1] = baseTint;
       col[o + 2] = baseTint;
-      col[o + 3] = 1;
-      col[o + 4] = 1;
-      col[o + 5] = 1;
+      col[o + 3] = RIDGE_TOP_TINT;
+      col[o + 4] = RIDGE_TOP_TINT;
+      col[o + 5] = RIDGE_TOP_TINT;
     }
     for (let i = 0; i < count; i++) {
       const a = i * 2;
@@ -172,8 +188,12 @@ export class FarHills {
     const material = new THREE.MeshBasicMaterial({
       color,
       side: THREE.DoubleSide,
-      fog: true,
-      vertexColors: true // V2：山脊高光 / 基部雾霭渐变
+      // V114：**关雾**。近环到赛道任意点的最小距离 > fog.far(2200m)（farhills_probe 断言），
+      //   即全部机位都是 100% 雾 ⇒ `fog: true` 只会把颜色强制成 fog 色、把 vertexColors
+      //   梯度完全吃掉（实测远山带恒 (118,122,136)）。关掉后由顶点色显式给
+      //   「脚 = fog 色 / 脊 = 0.80·fog 色」，才能消掉「比天空亮 40 级的平墙」。
+      fog: false,
+      vertexColors: true // V2：山脊剪影 / 基部雾霭渐变（V114 起是唯一着色通道）
     });
 
     const mesh = new THREE.Mesh(geometry, material);

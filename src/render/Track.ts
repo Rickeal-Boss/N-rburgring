@@ -80,8 +80,13 @@ const RACE_CURV_DEAD = 0.0012;
 const RACE_SMOOTH_WIN = 9;
 /** 移动平均遍数 */
 const RACE_SMOOTH_PASS = 3;
-/** 透明度（比刹车痕 0.55 轻，读作「走线橡胶」而非「重刹痕迹」） */
-const RACE_OPACITY = 0.32;
+/** 透明度（V114 语义变更：不再是「压暗强度」，而是「用贴花 albedo 覆盖路面的比例」）。
+ *  为什么 0.32 → **0.5**：instanceColor 改「路面 albedo 乘子」后，直道（s=1）颜色与路面
+ *  **同色**，opacity 再大也读不出来（0.5 时直道 Δ = −1.6%，肉眼不可辨）；只有弯道
+ *  （s<1）吃得到 —— 而 0.32 时弯心只压 −3.7%（读不出橡胶）。0.5 时弯心 −23%
+ *  （patchy 0.715~1.0 × alpha ⇒ −17%~−23%，读作断续深橡胶压痕）。
+ *  回退杠杆：本常量 1 行，改回 0.32 即恢复「极淡」观感。 */
+const RACE_OPACITY = 0.5;
 
 /* ── V85 · B1 弯心深磨（corner apex deep carbon）参数 ──────────────────────
  * 真实纽北走线在**弯心**橡胶堆积最深（积碳线），直道浅、弯道深。现有赛车线已
@@ -105,6 +110,110 @@ export function raceLineShade(ac: number): number {
   const k = Math.min(1, ac / RACE_CURV_FULL);
   const kWear = Math.min(1, Math.max(0, (ac - RACE_CURV_FULL) / RACE_WEAR_RANGE));
   return 0.32 - 0.14 * k - RACE_WEAR_DARKEN * kWear;
+}
+
+/* ── V114 · 赛车线「浅灰胶带 → 橡胶磨痕」重做（真机定罪：`.qa/nr/v114/v114_orbit_2900.png`）
+ * 现象：车后路面两条完美平行、边缘 1px、亮度 86~88（周围沥青 33~35，**高 53 级**）的
+ *   纵向带，一直延伸到地平线 ⇒ 读作贴在沥青上的两条胶带。
+ * 真因（三条叠加，缺一不成胶带）：
+ *   ① `MeshBasicMaterial` 不受光 ⇒ 路面明暗（顶点色 patch + 贴图）变化时它**恒定亮度**，
+ *      读作「贴片」而不是「路面的一部分」；
+ *   ② 材质纯白 + `instanceColor` 用**绝对灰度** 0.32~0.06 ⇒ 叠加 `opacity 0.32` 后
+ *      仍比沥青亮 53 级（语义是「橡胶沉积」，方向反了）；
+ *   ③ `PlaneGeometry` 硬边 + 逐块 2.5m 衔接 ⇒ 两条完美平行、零羽化、零断续的实心条。
+ * 修法（+0 tri / +0 DC，只加 1 张 alphaMap）：
+ *   · 材质换 `MeshStandardMaterial`（与路面同源受光）；
+ *   · `alphaMap` 128×512 软边遮罩（横向羽化 + 纵向断续，wrap 无缝）；
+ *   · `instanceColor` 从「绝对灰度」改为「路面 albedo 乘子」——直道乘子 s=1 ⇒ 与路面
+ *     **同色同明度 ⇒ 视觉不可见**；弯心 s≈0.19 ⇒ 深橡胶压痕。
+ * ⚠ `raceLineShade()` 的返回值（0.32/0.18/0.06）、`RACE_WEAR_DARKEN`、`marks.setColorAt`
+ *   三个字面被 `tests/road_detail.test.ts:335-345` 源级锁住 ⇒ 只在本文件做映射，不改函数。 */
+/** 直道灰度基准（= `raceLineShade(0)`）：instanceColor 乘子的归一化分母 */
+const RACE_SHADE_STRAIGHT = 0.32;
+/** 路面基色 albedo（与 `roadTexture()` 的沥青基色 `#413e3b` 同值）。`new THREE.Color(hex)`
+ *  按 sRGB 解码到线性工作空间 ⇒ 与路面 `map` 的 albedo 同一空间，可直接相乘。 */
+const RACE_ALBEDO_BASE = new THREE.Color(0x413e3b);
+/** 路面顶点色明度均值补偿（`roadMat.vertexColors` ∈ [0.88, 1.0]，均值 ≈0.94）：
+ *  ×0.95 让直道赛车线与路面明度差 <2 级（肉眼不可辨，实测口径）。 */
+const RACE_ALBEDO_MATCH = 0.95;
+/** 纵向 alpha 抖动下限（0.62~1.0；读作断续磨痕，破「完美平行线」） */
+const RACE_ALPHA_V_MIN = 0.62;
+
+/**
+ * 赛车线软边遮罩（128×512，alphaMap 用；**独立新种子** 0x5d31b7，不扰任何既有 rng）。
+ *
+ * 轴向语义（`buildRibbon` 无关，这是 plane 自身 UV）：u = 带宽（0.28m）、v = 弧长（2.5m，
+ * 与 RACE_STEP 同周期）。
+ *  · u：中心 1.0 → 两缘 0（`d ≤ 0.64` 全强度，0.64→1 平滑落 0）⇒ 消掉 1px 硬边；
+ *    羽化宽度随 v 逐行微抖（±0.05，读作不规则磨边而非激光切割边）。
+ *  · v：低频断续 0.62~1.0（环绕平滑 LCG + 两个整数周期谐波叠加）⇒ 相邻 2.5m 块之间
+ *    **v=0 与 v=1 同值（无缝）**，但沿线没有一处是「整条实心」。
+ *  · 灰度写 RGB 三通道（`alphaMap` 取 .g）+ `NoColorSpace`（数据贴图，禁 sRGB 解码）。
+ */
+function raceLineAlphaMap(): THREE.CanvasTexture {
+  const W = 128;
+  const H = 512;
+  const [canvas, ctx] = makeCanvas(W, H);
+  const rnd = makeLcg(0x5d31b7); // 独立新种子（不扰 Track 内任何既有 LCG 序列）
+  // ① 逐行随机 → 环绕平滑（两遍 9 点窗）：v 方向周期 ⇒ v=0/v=1 接缝天然无缝
+  let jit = new Float32Array(H);
+  for (let y = 0; y < H; y++) jit[y] = rnd();
+  for (let pass = 0; pass < 2; pass++) {
+    const next = new Float32Array(H);
+    for (let y = 0; y < H; y++) {
+      let sum = 0;
+      for (let k = -4; k <= 4; k++) sum += jit[(y + k + H) % H];
+      next[y] = sum / 9;
+    }
+    jit = next;
+  }
+  // ② 归一到 0..1（平滑后方差很小，必须重标定，否则抖动量读不出）
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (let y = 0; y < H; y++) {
+    if (jit[y] < lo) lo = jit[y];
+    if (jit[y] > hi) hi = jit[y];
+  }
+  const span = hi - lo || 1;
+  // ③ 先算纵向 alpha（0.62~1.0 区间按**实际最大值归一到 1.0**：直道/弯心都要吃到
+  //    材质 opacity 的满量，否则断续抖动会把峰值削到 0.93 白扔 7% 不透明度）
+  const aVArr = new Float32Array(H);
+  const fwArr = new Float32Array(H);
+  let aVMax = 0;
+  for (let y = 0; y < H; y++) {
+    const v = y / H;
+    const n = (jit[y] - lo) / span; // 0..1（不规则，环绕无缝）
+    // 整数周期谐波（v=0 与 v=1 同值）：给断续加一层 2.5m 尺度的疏密节奏
+    const harm = 0.5 + 0.5 * (Math.sin(v * Math.PI * 2 + 0.7) * 0.6 + Math.sin(v * Math.PI * 4 + 2.1) * 0.4);
+    const aV = RACE_ALPHA_V_MIN + (1 - RACE_ALPHA_V_MIN) * (0.6 * n + 0.4 * harm);
+    aVArr[y] = aV;
+    if (aV > aVMax) aVMax = aV;
+    fwArr[y] = 0.64 + (n - 0.5) * 0.1; // 羽化起点逐行微抖（不规则磨边）
+  }
+  const img = ctx.createImageData(W, H);
+  const px = img.data;
+  for (let y = 0; y < H; y++) {
+    const aV = aVArr[y] / aVMax; // 峰值 = 1.0
+    const fw = fwArr[y];
+    for (let x = 0; x < W; x++) {
+      const u = x / (W - 1);
+      const d = Math.abs(u - 0.5) * 2; // 0 = 带中心，1 = 带缘
+      const aU = d <= fw ? 1 : 1 - (d - fw) / (1 - fw);
+      const a = Math.round(255 * aV * Math.max(0, aU) * Math.max(0, aU));
+      const o = (y * W + x) * 4;
+      px[o] = a;
+      px[o + 1] = a;
+      px[o + 2] = a;
+      px[o + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.NoColorSpace; // 数据贴图（alphaMap 取 .g），禁 sRGB 解码
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.RepeatWrapping; // v 跨实例衔接
+  tex.anisotropy = ROAD_TEX_ANISOTROPY;
+  return tex;
 }
 
 /* ── V17 砾石缓冲带（gravel runoff）参数 ────────────────────────────────
@@ -2004,11 +2113,14 @@ export class Track {
    * 走向：线中心 max|off|=2.6（满曲率）+ 带外缘 0.8+0.21=3.61 < 7（路面半宽）
    * （V48 加宽后满曲率带半宽 0.28×1.5/2=0.21）⇒ 赛车线始终在路面内，零穿模。
    *
-   * 性能/合规：全部并入 1 个 InstancedMesh（1 DC / 1 材质 / 0 纹理）；
+   * 性能/合规：全部并入 1 个 InstancedMesh（1 DC / 1 材质 / **1 张 128×512 alphaMap**
+   * —— V114 起材质改受光 + 软边遮罩，纹理从 0 变 1，DC/tri 不变）；
    * PlaneGeometry 每实例 2 tri（北环 8332 采样 = 16664 实例 / 33328 tri，
-   * 南环 3098 采样 = 6196 实例 / 12392 tri）；不投影不接收阴影
-   * （castShadow/receiveShadow=false）；depthWrite=false 防贴路面闪烁；
-   * instanceColor 灰度随曲率加深（直道 0.32 → 急弯 0.18，读作「走线橡胶」）。
+   * 南环 3098 采样 = 6196 实例 / 12392 tri）；**receiveShadow = true**（V114：受光材质
+   * 必须与路面同口径，否则在投影区里亮成两条带）、castShadow=false；
+   * depthWrite=false 防贴路面闪烁；
+   * instanceColor 语义（V114 改）：路面 albedo 乘子 —— 直道 1.0（与路面同色 ⇒ 不可见）、
+   * 满切入 0.5625、弯心 0.1875（深橡胶压痕）；由 `raceLineShade()` 归一化而来。
    */
   private buildRacingLine(): void {
     const track = getTrack();
@@ -2052,10 +2164,18 @@ export class Track {
     geo.rotateX(-Math.PI / 2);
     this.geometries.push(geo);
 
-    const mat = new THREE.MeshBasicMaterial({
+    const alphaTex = raceLineAlphaMap();
+    this.textures.push(alphaTex);
+    // V114 · 受光材质 + 软边 alphaMap（真因 ①③）：与路面同源受光 ⇒ 路面明暗变化时
+    // 磨痕跟着变；alphaMap 消掉 1px 硬边与「完美平行」实心条。+0 tri / +0 DC。
+    const mat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
+      roughness: 0.95,
+      metalness: 0,
+      envMapIntensity: 0.15, // 与 roadMat 同值（否则环境反射差会让贴花「浮」起来）
       transparent: true,
       opacity: RACE_OPACITY,
+      alphaMap: alphaTex,
       depthWrite: false
     });
     this.materials.push(mat);
@@ -2063,7 +2183,10 @@ export class Track {
     const marks = new THREE.InstancedMesh(geo, mat, total);
     marks.name = 'racing-line';
     marks.castShadow = false;
-    marks.receiveShadow = false;
+    // V114 · receiveShadow **true**（原 false）：材质改受光后，树/建筑/车投影在路面上时
+    // 若贴花不接阴影，它会在阴影区里亮成两条带（= 「胶带」在阴影下复发）。路面 receiveShadow
+    // = true，贴花必须同口径。零 tri/DC 变化。
+    marks.receiveShadow = true;
 
     const m = new THREE.Matrix4();
     const q = new THREE.Quaternion();
@@ -2092,8 +2215,12 @@ export class Track {
       // （|curv|>0.006 段 → 最深 0.06），读作「弯道深色积碳线」。
       const ac = Math.abs(curv);
       const k = Math.min(1, ac / RACE_CURV_FULL);
-      const g = raceLineShade(ac);
-      col.setRGB(g, g, g);
+      // V114 · instanceColor 语义从「绝对灰度」改为「路面 albedo 乘子」：
+      //   s = raceLineShade/0.32 ⇒ 直道 s=1（×路面基色 = 与路面同色 ⇒ 视觉不可见）、
+      //   满切入 s=0.5625、弯心 s=0.1875（深橡胶压痕）。原绝对灰度 0.32 让贴片比沥青
+      //   亮 53 级（真机 86.8 vs 35），是「浅灰胶带」的第二条真因。
+      const s = Math.min(1, raceLineShade(ac) / RACE_SHADE_STRAIGHT);
+      col.copy(RACE_ALBEDO_BASE).multiplyScalar(s * RACE_ALBEDO_MATCH);
       // V48：弯道带宽 ×(1+0.5k)（满曲率 1.5×：0.28→0.42m，沉积更宽），直道 1×
       wide.set(1 + 0.5 * k, 1, 1);
       for (const side of [-1, 1]) {

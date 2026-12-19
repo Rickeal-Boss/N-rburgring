@@ -104,6 +104,58 @@ function sampleVertexColor(x: number, z: number, rnd: () => number, out: THREE.C
   return out.multiplyScalar(j);
 }
 
+/* ── V114 · 中尺度草甸起伏（20~40m 空档；用户指令「草地中距一片均匀橄榄绿」）──────
+ * 真机证据（`.qa/nr/v114/v114c_orbit_2900.png`，草地 x∈[60,330] y∈[300,430]）：
+ *   mean (72,79,45) / **std 1.4** —— 近场（V113 加密贴图颗粒）有颗粒，中距一片平。
+ * 机理（为什么贴图路线不通）：`grassTexture` uv = 世界 xz/**40m** 一循环、1024² ⇒
+ *   25.6 texel/m。20~40m 处屏幕尺度 ~10~15 px/m ⇒ 贴图被 minify 1.7~2.6×（mip1~mip2），
+ *   V113 的 12.6% 细颗粒（1~2 texel = 4~8cm）在 mip 平均后对比归零；再往下压尺
+ *   又会让 40m 循环读出格子。⇒ **中距唯一有效载体是顶点色**（栅格：环距 8m × 列距）。
+ * ⚠ 本项真正的约束是**栅格各向异性**（必须先看 COLUMNS 再定波长，否则一定 aliasing）：
+ *   COLUMNS = ±8/24/60/120/220/420/800/1400 ⇒ 列宽 16/36/60/100/160/200/220/600m。
+ *   中距草带（|lat| 24~60）整段落在**36m 列宽**上 ⇒ 横向可分辨最短波长 ≈ 2~3×36 =
+ *   72~108m。世界 xz 各向同性噪声（主理人规格里的 25m+55m）在 36m/60m 列宽下只有
+ *   0.6~1.0 样本/波长 = 纯 aliasing（顶点交替取样 ⇒ 读作棋盘/折线栅栏，比「平」更糟）。
+ *   ⇒ 本项改用 **(s, lat) 轨道系各向异性**：
+ *     · s 向 λ≈34m（环距 8m ⇒ 4.2 样本/波长 ✓ 无 aliasing，Gouraud 插值不出马赫带）；
+ *     · lat 向**只做慢变相位扰动**（λ=260m，60m 列距 4.3 样本/波长 ✓）把 s 向条带
+ *       扭成不规则斑块 —— 不直接做横向明暗，故 36m 列宽也不会 aliasing。
+ * 均值：两项 sin 的均值 = 0 ⇒ **整片草地平均亮度不变**，只加起伏（不抬/压整体明度）。
+ * 确定性：零随机、不消费任何 `makeLcg` 序列（`vRnd` 调用次数不变 ⇒ 既有顶点色逐位保留）。
+ */
+/** 线性域调制幅度：×（1 ± 0.20）。
+ *  ⚠ 定稿依据 = **主理人真机 A/B（suedschleife s=2900 orbit，纯草地区 24×24 tile 局部
+ *  std：改前中位 4.64 → AMP=0.14 时 5.08/+9.5%，无 34m 复读、无马赫带）+ ACES 复算**：
+ *  草色真机渲出 sRGB (72,79,45) ↔ ACES 前线性光量 (0.1532, 0.1748, 0.0795)（Node 逐通道
+ *  反解，校验回 72/79/45）；该工作点上实测：线性 ±10% → 屏幕 ±7.8%（峰谷 11.2 级）、
+ *  ±14% → ±10.9%（15.7 级）、±18% → ±14.1%（20.2 级）、±22% → ±17.2%（24.8 级）。
+ *  ⇒ 取 **±0.20 线性 ≈ ±15% 屏幕明度（峰谷 ~22 级）**：0.14 实测仍差一档（+9.5% tile std），
+ *  0.22 逼近「迷彩」上限，0.20 落在「看得出来但不像迷彩」的区间中段。
+ *  回退杠杆：本常量 1 行；0.14（主理人已 A/B 过的一档）/0.09（更保守）都可直接回落。 */
+const MID_BAND_AMP = 0.2;
+/** s 向主波长目标（m）：实际取 round(L/λ) 个整数周期 ⇒ 闭环 s=L 与 s=0 同值、接缝无缝 */
+const MID_BAND_LAMBDA = 34;
+/** 次谐波周期比（主:次 ≈ 1:2.3，两个不可通约的整数周期叠加 ⇒ 斑块不规则、无 34m 复读） */
+const MID_BAND_RATIO = 2.3;
+/** lat 向相位扰动波长（m）：只扭相位（不做横向明暗）⇒ 36m 列宽下无 aliasing。
+ *  V114 定稿 200 → **260m**（主理人建议：36m 列宽下 260m 只有 1.2·2π/260·36 = 1.04 rad
+ *  的相位滑移，把横向可辨性再降一档，比降幅度更有效 —— 保幅度、只降横向周期性）。 */
+const MID_BAND_LAT_LAMBDA = 260;
+
+/**
+ * 中尺度草甸调制（值域 ≈ ±1，均值 0）。纯函数、零随机。
+ * @param s    环弧长（m，= i·step）
+ * @param ax   |lateral|（m）
+ * @param kMain/kSub 主/次谐波的**整数周期数**（= round(L/λ)，按本赛道长度取 ⇒ 闭环无缝）
+ * @param len  赛道总长 L（m）
+ */
+function midBandMod(s: number, ax: number, kMain: number, kSub: number, len: number): number {
+  const w = Math.sin((ax / MID_BAND_LAT_LAMBDA) * Math.PI * 2 + 0.7); // 慢变相位扰动（-1..1）
+  const main = Math.sin((s * kMain / len) * Math.PI * 2 + 1.2 * w);
+  const sub = Math.sin((s * kSub / len) * Math.PI * 2 + 1.3 + 0.7 * w);
+  return 0.62 * main + 0.38 * sub;
+}
+
 /**
  * 弧长 s + 横向 lateral → 地形世界坐标（与地形网格顶点**同源**）。
  * 横向位置用水平右向（不含 bank），高程 = `terrainHeight`（本文件唯一真源，见 track/surface）。
@@ -333,7 +385,12 @@ export function buildLandscapeGeometryData(): {
   // Pass 2：顶点色 = 4 基色低频混 + 第 5 基色细斑 + 亮度抖（sampleVertexColor），
   // 再叠加两层颜色层次：陡坡露岩（landscapeRockMix 单源）+ 近路鲜草过渡带。
   // ⚠ 只改颜色，不动高程（|x|≤24 起伏恒 0 / 横倾跟随逻辑完全不受影响）。
+  // V114 · 中尺度草甸谐波的**整数周期数**（按本赛道长度取 λ=L/k ⇒ s=L 与 s=0 同值，
+  //   闭环接缝无缝；南环 L≈7.7km / 北环 L≈20.8km 各自取整，同一帧内不会读出复读周期）。
+  const midKMain = Math.max(1, Math.round(track.length / MID_BAND_LAMBDA));
+  const midKSub = Math.max(1, Math.round(track.length / (MID_BAND_LAMBDA * MID_BAND_RATIO)));
   for (let i = 0; i < rings; i++) {
+    const s = i * step;
     for (let c = 0; c < cols; c++) {
       const idx = i * cols + c;
       const ax = Math.abs(COLUMNS[c]);
@@ -382,10 +439,14 @@ export function buildLandscapeGeometryData(): {
       // 近路鲜草：路肩外 8..24m 草色更鲜更密（只调色），24→60m 渐隐回常态。
       const freshMix = sstep(9, 13, ax) * (1 - sstep(24, 40, ax));
       if (freshMix > 0) vc.lerp(FRESH_NORM, freshMix * 0.5);
+      // V114 · 中尺度草甸起伏（20~40m 空档，参数/波长依据见 midBandMod 上方长注释）：
+      //   乘性调制（均值 0 ⇒ 平均亮度不变）；岩石区（rockMix 高）幅度减半，防石头读成斑块。
+      const midAmp = MID_BAND_AMP * (1 - 0.5 * rockMix);
+      const midK = 1 + midBandMod(s, ax, midKMain, midKSub, track.length) * midAmp;
       const o = idx * 3;
-      col[o] = vc.r;
-      col[o + 1] = vc.g;
-      col[o + 2] = vc.b;
+      col[o] = vc.r * midK;
+      col[o + 1] = vc.g * midK;
+      col[o + 2] = vc.b * midK;
     }
   }
 
