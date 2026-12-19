@@ -656,62 +656,6 @@ function paintVerticalGradient(
 }
 
 /**
- * V116 · **面级**竖直渐变（平直着色几何专用，零 tri 零 DC）。
- *
- * 为什么冷杉冠不能用顶点级渐变（真机 7× 放大实锤）：`coneA+coneB` 经 `mergeSafe` 后是
- *   **flat-shaded**（每面独立法线，16 个唯一位置 / 42 顶点，锥尖 5 份重复顶点）⇒
- *   顶点级竖直渐变 = 每面**内部**沿 y 渐变 + 面与面之间**跳变** ⇒ 锥面读出 2~3 条竖向色带。
- *   真实冷杉的层次是**水平枝层**，不是竖条。
- * 本函数：每三角取三顶点质心的 y → 归一化 t → `smoothstep(t)`（避免线性硬边）→
- *   三个顶点写**同一个**值 ⇒ 面内均匀、面间按高度平滑分层 ⇒ 读作枝层。
- * ⚠ 只用于平直着色几何（冷杉冠）；连续曲面（阔叶冠 / 灌木 / 草簇）仍用顶点级渐变。
- * ⚠ 非索引几何：每 3 顶点一面（本仓 canopyGeo 已由 mergeSafe 去索引）。
- */
-function paintFaceGradient(
-  geo: THREE.BufferGeometry,
-  bot: number,
-  top: number,
-  jit: number,
-  seed: number
-): THREE.BufferGeometry {
-  const pos = geo.getAttribute('position') as THREE.BufferAttribute;
-  let yMin = Infinity;
-  let yMax = -Infinity;
-  for (let i = 0; i < pos.count; i++) {
-    const y = pos.getY(i);
-    if (y < yMin) yMin = y;
-    if (y > yMax) yMax = y;
-  }
-  const span = Math.max(1e-6, yMax - yMin);
-  const arr = new Float32Array(pos.count * 3);
-  for (let f = 0; f < pos.count; f += 3) {
-    let cy = 0;
-    let cx = 0;
-    let cz = 0;
-    for (let k = 0; k < 3; k++) {
-      cx += pos.getX(f + k);
-      cy += pos.getY(f + k);
-      cz += pos.getZ(f + k);
-    }
-    cx /= 3;
-    cy /= 3;
-    cz /= 3;
-    const t = (cy - yMin) / span;
-    const s = t * t * (3 - 2 * t); // smoothstep：面间平滑分层，不产生硬边
-    let v = bot + (top - bot) * s;
-    if (jit > 0) v *= 1 + (hash3(cx * 6.7 + seed, cy * 6.7 + seed, cz * 6.7 + seed) - 0.5) * 2 * jit;
-    for (let k = 0; k < 3; k++) {
-      const i = (f + k) * 3;
-      arr[i] = v;
-      arr[i + 1] = v;
-      arr[i + 2] = v;
-    }
-  }
-  geo.setAttribute('color', new THREE.BufferAttribute(arr, 3));
-  return geo;
-}
-
-/**
  * V116 · 逐实例色抖动的**相对亮度口径**（`offsetHSL` 的 3 号参数是「线性 HSL lightness
  * 的绝对增量」，对暗色放大极狠 —— 实测复核）：
  *   · 灌木绿 0x51603f 线性 L=0.0833，`±0.03L` ⇒ 实际相对亮度 **−36%..+36%**（峰峰 72%）
@@ -933,15 +877,38 @@ export class Scenery {
     trunkGeo.translate(0, 1.3, 0);
     const coneA = new THREE.ConeGeometry(1.9, 3.4, 7, 1, true);
     coneA.translate(0, 3.4, 0);
-    const coneB = new THREE.ConeGeometry(1.3, 2.4, 7, 1, true);
+    /* V119 · coneB 底环 1.3 → **0.55**（零 tri 闭合「环形透视缝」）：
+     *   coneA 在 y=4.0 的半径只有 **0.6147**（= 1.9·(5.1−4.0)/3.4），而 coneB 底环 r=1.3 悬在
+     *   其**外** ⇒ 两者之间是一整圈**径向 0.6853m 的空环**；又因为两锥都是 `openEnded=true`
+     *   （环内无面、无底盖）⇒ 侧面看直接穿到背景（落地审查实测：树冠轮廓面积 3.03% 是背景，
+     *   空隙区 903 采样里 80.6% 直穿；改 DoubleSide 只救回 166 个，其余是真几何缺口）。
+     *   ⚠ 为什么是 **0.55** 而不是 0.60：**coneA 在 y=4.0 的截面不是圆，是正 7 边形** ——
+     *     顶点半径 0.6147、**面中点内切半径 0.6147·cos(π/7) = 0.5538**，表面半径在
+     *     0.5538~0.6147 之间随 θ 波动。取 0.55 < 0.5538（留 **3.8mm** 余量）⇒ 即使 coneB 的
+     *     7 个顶点相对 coneA 的棱错开 π/7，底环也**处处**在壳内（解析自证：720 个 θ 全过，
+     *     最大超出 −3.8mm；相位错开 π/7 情形同样是 −3.8mm）。
+     *   埋进壳内后两锥表面在 y≈4.20 相交（0.55·(6.4−y)/2.4 = 1.9·(5.1−y)/3.4 ⇒ y=4.196），
+     *   轮廓连续、空洞率 **0.00%**（260×260 逐像素射线，见 probe15）；tri 仍 14/冠、DC 不变。
+     *   顶部 tier 仍在：y=5.1 处 coneB r = 0.55·1.3/2.4 = **0.252** > coneA r=0（尖点）。 */
+    const coneB = new THREE.ConeGeometry(0.55, 2.4, 7, 1, true);
     coneB.translate(0, 5.2, 0);
     const canopyGeo = mergeSafe([coneA, coneB]);
-    // V116 · B2 冷杉冠**面级**色（平直着色几何 ⇒ 必须面级，见 paintFaceGradient 注释；
-    //   顶点级会读出 2~3 条竖向色带）。局部 y∈[1.7,6.4]；bot 0.72 是为把面积加权压暗
-    //   收到 −6%~−8%。⚠ **顶点计数口径低估 6.09×**（(1−0.9244)/(1−0.9876)；顶点口径 0.9876
-    //   = −1.2%）：锥尖 5 份重复顶点 + 零面积退化三角 + 面级色把亮面重复计入 ⇒ 定参只能用面积加权。
-    //   ⚠ 本几何被 canopies（北环主林）与 sCanopies（南环坡林）共用，材质 canopyMat 同 ⇒ 一处写两处生效。
-    paintFaceGradient(canopyGeo, 0.72, 1.34, 0.05, 7.7);
+    /* V119 · 冷杉冠色：**顶点级竖直渐变 + jit=0**（零 tri 零 DC）。局部 y∈[1.7,6.4]，
+     *   面积加权 **0.9272（−7.3%）**，落在 −6%~−8% 目标带内（bot 扫描：0.72→−8.7 /
+     *   0.73→−8.0 / **0.74→−7.3** / 0.75→−6.6 / 0.76→−5.9）。
+     *   ① 为什么不是 2c 那版「面级色」：本几何**不是 flat-shaded** —— 法线是 three 按 θ 解析
+     *      算好的**平滑**属性（`CylinderGeometry` 的 `normalize(sinθ, slope, cosθ)`），实测
+     *      面内法线最大差 **0.763**、dot(面法线,顶点法线) 均值 **0.9214** ⇒ 平滑。
+     *      而锥面是**竖直长条三角**，7 个面的质心几乎同高 ⇒ 面级色给每锥只出一个色，
+     *      实测 coneA 0.7843..0.8400 / coneB 1.1420..1.2039 = **层间阶跃 +36.0%、锥内零渐变**
+     *      ⇒ 读作"两层纸板"。顶点级才是这里唯一正确的载体。
+     *   ② 为什么 jit 必须 0：jit=0.05 时底环 7 个唯一位置的 v 落在 0.6896..0.7539（峰峰 9.3%、
+     *      条宽 51.4°）—— 真机看到的 2~3 条"竖向色带"就是它，不是渐变本身。jit=0 后
+     *      y=4.0 处两锥的 t 都是 0.48936、v 都是 **1.02340（逐位相同）⇒ 层间零阶跃**。
+     *   ③ 顶点计数口径在本几何上不可用：42 顶点里锥尖 **7 份**重复顶点（16 个唯一位置）
+     *      把亮端重复计入 ⇒ 面积加权才是唯一口径（实测面积 −7.3% vs 顶点计数 +6.8%）。
+     *   ⚠ 本几何被 canopies（北环主林）与 sCanopies（南环坡林）共用，材质 canopyMat 同 ⇒ 一处写两处生效。 */
+    paintVerticalGradient(canopyGeo, 0.74, 1.34, 0, 7.7);
 
     // 阔叶：短干 + 程序化叶团树冠（主团 + 2 侧瓣，顶点位移 + 光滑法线 ⇒ 不规则叶簇，
     // 消除正二十面体「几何球」棱面感；120 tri/冠，单 InstancedMesh 单材质，DC 不增）
