@@ -24,6 +24,15 @@ import { ACTIVE_ENV, type EnvPreset } from '../../config/environment';
  *   ③ `SKY_FRAG_SAMPLED`    —— 天空球逐帧采样 ② 的结果（再走同样的 tonemap + colorspace）
  * ② 与 ③ 的分工保证「烘前烘后像素一致」：RT 存 tonemap 之前的线性值，
  * tonemap/编码仍由天空球自己负责（与原来的 per-pixel 路径完全同一条管线）。
+ *
+ * V115（P0「云带读作斜向笔刷」）：云的 uv 参数化去掉 vec2(0.6,1.6) 的 2.7× 单向
+ * 轴拉伸，加两次 fbm domain-warp（幅度 0.9），云缘羽化 0.42/0.84 → 0.36/0.88
+ * （上沿取 0.88 而非 0.94：0.94 让云核面积 −81.8%、真机读作天空偏空；0.88 与 legacy
+ *  覆盖率相差 ≤10%，见 SKY_COLOR_GLSL 里的复算表）。
+ * ⚠ 同一份 `SKY_COLOR_GLSL` 也喂 PMREM 环境球（车漆反射），故新增 `uniform float
+ * uCloudV115` 做**总闸门**：上述**三处**改动全部用 mix 门控，可见天空传 1.0、
+ * PMREM 传 0.0 ⇒ 0 档逐式回落 legacy 字面量，车漆反射逐位不变。
+ *   （只门控 warp 而不门控拉伸/云缘是**错的** —— 主理人已驳回首版，勿再拆开门控。）
  */
 
 /** 天空球顶点：半径 5000、`gl_Position.z = w`（永远在最远）。R29 未改动 */
@@ -58,6 +67,12 @@ const SKY_UNIFORMS_GLSL = /* glsl */ `
   uniform vec3 uCloudLit;
   uniform vec3 uCloudDark;
   uniform float uCloudAmount;
+  /** V115 · 云 domain-warp 幅度（**单一值 0.9**，实际生效还要乘 uCloudV115）。 */
+  uniform float uCloudWarp;
+  /** V115 · **总闸门**（1 = 新云形 / 可见天空；0 = legacy / PMREM 车漆反射）。
+   *  云分支的三处 V115 改动（去 2.7× 拉伸、云缘羽化、domain-warp）**全部**由它门控，
+   *  故 uCloudV115=0 时整条云分支逐式回落到本轮之前的字面量 ⇒ PMREM 输出逐位不变。 */
+  uniform float uCloudV115;
 `;
 
 /** 三处共用的颜色计算（原 SKY_FRAG 的 main 体，改为纯函数） */
@@ -145,8 +160,33 @@ const SKY_COLOR_GLSL = /* glsl */ `
     col += uSunColor * (pow(sd, 90.0) * 0.30 + pow(sd, 900.0) * 0.55);
 
     if (h > 0.0) {
+      // ── V115（P0 · 「斜向笔刷」根治）──────────────────────────────────────
+      // 旧式 uv = dir.xz/(h+0.12) 之后再 uv *= vec2(0.6, 1.6)，有两个叠加缺陷：
+      //   ① 地平面投影：uv 只由 (x,z)/h 决定 ⇒ 整半球共用同一张「刷子」，
+      //      云纹走向只随相机朝向转、与仰角无关（每处云区都同一把刷子）；
+      //   ② vec2(0.6, 1.6) = **2.7× 单向轴拉伸** ⇒ 噪声等值线被压成一族平行长条。
+      // 真机实测（.qa/nr/v114/v114e_orbit_2900.png）：右半云区条纹走向 154.8°、
+      // 相干 0.35、各向异性 2.1；中上云区 154.2°、0.27、1.7 —— 两处同向。
+      //
+      // ⚠⚠ 三处 V115 改动**全部**用 uCloudV115 做 mix 门控，不新增分支：
+      //   uCloudV115 = 1 → 新云形（可见天空 bake）；= 0 → legacy（PMREM 环境球）。
+      //   为什么必须门控到「一处都不能漏」：本函数同时喂 PMREM（车漆反射的授权值），
+      //   只门控 warp 而不门控拉伸/云缘，会让 env map 的云等值线方向与覆盖面积都变
+      //   ⇒ 「车漆反射逐位不变」不成立。mix(x,y,0.0) = x*1.0 + y*0.0 = x（IEEE754 精确），
+      //   warp 项 w*(2·0.9·0.0) = ±0.0，uv + ±0.0 = uv（精确）⇒ 0 档严格回落到字面原值。
       vec2 uv = dir.xz / (h + 0.12);
-      uv *= vec2(0.6, 1.6);
+      // ① 参数化：legacy (0.6,1.6) ↔ 新 (1,1)（uv 参数化本身在世界 XZ 上各向同性：
+      //    dir.xz/(h+0.12) = cos(e)/(sin e+0.12)·(cosφ, sinφ)，故 1:1 即各向同性）
+      uv *= mix(vec2(0.6, 1.6), vec2(1.0, 1.0), uCloudV115);
+      // ② domain warp：两次额外 fbm 偏移，把单向长条非线性扭曲成不规则积云团。
+      //    幅度：fbm(5 octave) 标准差 ≈0.11 ⇒ (w−0.5) 典型 ±0.22、±2σ ≈±0.44，
+      //    ×2·0.9 ⇒ 典型 ±0.39 uv、峰值 ±0.79 uv —— 与噪声特征尺度
+      //    （fbm(uv*1.3) ⇒ 0.77 uv / 特征）同量级：够压掉残留走向，又不打碎成雪花点。
+      vec2 w = vec2(
+        fbm(uv * 0.75 + vec2(11.3, 4.7)),
+        fbm(uv * 0.75 + vec2(-6.1, 19.2))
+      ) - 0.5;
+      uv += w * (2.0 * uCloudWarp * uCloudV115);
       float base = fbm(uv * 1.3 + vec2(3.1, 0.7));
       float detail = fbm(uv * 3.4 + vec2(-1.7, 2.3));
       // R28（G8「云弱」）：第三层**宏观云带**（大尺度晴空/密云分区）。前两层是
@@ -157,7 +197,18 @@ const SKY_COLOR_GLSL = /* glsl */ `
       // 两层不同尺度相乘 = 「厚云顶 + 薄云尾」；macro 做密度分区（0.72~1.28 倍）
       // V3 边缘软化：smoothstep(0.44,0.80) → (0.42,0.84)，下沿降 0.02 / 上沿抬 0.04，
       //   薄云覆盖的过渡带更宽 ⇒ 云缘羽化而非硬边；重云 0.85 下仍读得出层理（不糊）。
-      float cover = smoothstep(0.42, 0.84, base) * (0.72 + (detail - 0.5) * 0.55) * (0.72 + macro * 0.56);
+      // ③ V115 云缘再羽化：0 档 = (0.42,0.84) legacy；1 档 = (0.36,0.88)。
+      //   下沿 0.42→0.36：云体外围多一圈淡雾（羽化晕的主要来源，也是「不再读作硬切板」
+      //     的关键 —— 边缘过渡带从 0.42 拉宽到 0.52）。
+      //   上沿 0.84→**0.88（不是 0.94）**：上沿越抬，「cover→1 的云核」面积越小，
+      //     首版取 0.94 被真机判「天空偏空」（暴风预设 cloudAmount 0.85 本应更厚重）。
+      //     equirect 天顶半球 + cos(仰角) 加权复算（.qa/nr/v115/cloud_cover_sweep.mjs，
+      //     口径：c = mix(sky, cloud, c) 的云混合系数）：
+      //       legacy 0.42/0.84  mean c=0.0575 · c>0.1 面积 20.63% · c>0.5 面积 0.22%
+      //       0.36 / 0.94       mean c=0.0514 · 18.18% · 0.04%  （云核面积 −81.8% ✗ 空）
+      //       0.36 / 0.88       mean c=0.0603 · 21.13% · 0.20%  （−9.1% / +4.9% / +2.4% ✓）
+      //     ⇒ 取 0.88：三项与 legacy 相差均 ≤10%（云核面积 −9.1%），观感回到厚重暴云。
+      float cover = smoothstep(mix(0.42, 0.36, uCloudV115), mix(0.84, 0.88, uCloudV115), base) * (0.72 + (detail - 0.5) * 0.55) * (0.72 + macro * 0.56);
       float vertical = smoothstep(0.015, 0.15, h) * (1.0 - smoothstep(0.28, 0.9, h));
       float c = clamp(cover * uCloudAmount * vertical, 0.0, 0.94);
       // 亮边 / 暗底两段映射（不是单一 mix）：
@@ -236,8 +287,34 @@ const SKY_FRAG_SAMPLED = /* glsl */ `
  *  - uCloudLit ：云顶/云缘（mid 往地平线暖色靠 45%）
  *  - uCloudDark：云体厚处（mid 往地面暗褐靠 55% 再 ×0.52）
  * 两者都不硬编码，跟着 preset 色板自动走，换天空基调时不会留下一块「脏紫」。
+ *
+ * V115 · `cloudV115` 是云分支的**总闸门**（显式传，禁止默认值）：
+ *
+ * 为什么必须门控：`SKY_COLOR_GLSL` 同时喂两条完全不同的消费方 ——
+ *   ① `SKY_BAKE_FRAG`  → 启动烘一张 1024×512 equirect，供**天空球逐帧采样**（可见天空）；
+ *   ② `SKY_FRAG_PROCEDURAL` → PMREM 环境球，供**车漆反射**（scene.environment）。
+ * ② 的云亮度分布是 R10b/R26 起多轮视觉审查锁定的「授权值」（柔光板 + 云顶亮边一起
+ * 决定漆面上的横向亮带位置/强度）。云形一变，env map 逐像素就变 ⇒ 车漆反射回归。
+ *
+ * ⚠ V115 的云分支有**三处**改动（去 2.7× 拉伸 / 云缘羽化 / domain-warp），
+ *   三处**全部**由同一个 `uCloudV115` 用 mix 门控 —— 只门控 warp 而不门控另两处，
+ *   env map 的云等值线方向与覆盖面积都会变，「逐位不变」就不成立（主理人已驳回首版）。
+ *
+ * 传参：可见天空 = `CLOUD_V115_SKY`(1)；PMREM = `CLOUD_V115_ENV`(0)。
+ *   `mix(x,y,0.0) = x*1.0 + y*0.0 = x`、`w*(2·0.9·0.0) = ±0.0`、`uv + ±0.0 = uv`
+ *   三者在 IEEE754 下均**精确**（无舍入）⇒ 0 档逐式回落到本轮之前的字面量。
+ *   ⚠ 这是**门控保证 + shader 函数级 float32 复算**（tools 见本轮报告），
+ *     **不是** PMREM RT 的实测像素对比（本机无无头 GL 上下文，未实测，如实声明）。
+ *
+ * 性能：warp 只存在于 `skyColor()`，而 `skyColor()` 只被 ①（启动一次）与 ②（启动一次）
+ * 调用；逐帧路径 `SKY_FRAG_SAMPLED` 不含 `SKY_COLOR_GLSL`（只做 1 次 equirect 采样）
+ * ⇒ **逐帧零新增**（不违反 R29/O4 的「每帧不跑 fbm」契约）。
  */
-function skyUniforms(sunDir: THREE.Vector3, preset: EnvPreset): Record<string, THREE.IUniform> {
+function skyUniforms(
+  sunDir: THREE.Vector3,
+  preset: EnvPreset,
+  cloudV115: number
+): Record<string, THREE.IUniform> {
   const mid = new THREE.Color(preset.sky.mid);
   // 云的两色也是「授权值」而不是「成品像素值」：×0.34 / ×0.30 是对着
   // .qa/r26_sky_predict.mjs 的 ACES 复算定的 —— 不做这个衰减，云在 0.85 云量下会整片读到 L≈150，
@@ -263,14 +340,27 @@ function skyUniforms(sunDir: THREE.Vector3, preset: EnvPreset): Record<string, T
     uSunColor: { value: new THREE.Color(preset.sky.sunColor) },
     uCloudLit: { value: cloudLit },
     uCloudDark: { value: cloudDark },
-    uCloudAmount: { value: preset.sky.cloudAmount }
+    uCloudAmount: { value: preset.sky.cloudAmount },
+    // V115：warp 幅度是**单一值**（生效与否由 uCloudV115 决定，见上方注）
+    uCloudWarp: { value: CLOUD_WARP_AMPLITUDE },
+    // V115：1 = 新云形（可见天空）/ 0 = legacy（PMREM 车漆反射逐位不变）
+    uCloudV115: { value: cloudV115 }
   };
 }
+
+/** V115 · 两条消费方的总闸门值（唯一真源：改这一对常量即可整体回退/开启） */
+const CLOUD_V115_SKY = 1.0;
+const CLOUD_V115_ENV = 0.0;
+/** V115 · domain-warp 幅度（uv 单位；详见 SKY_COLOR_GLSL 里的幅度推导） */
+const CLOUD_WARP_AMPLITUDE = 0.9;
 
 /** ① 程序化天空材质（只给 PMREM 环境球用） */
 function makeProceduralSkyMaterial(sunDir: THREE.Vector3, preset: EnvPreset): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
-    uniforms: skyUniforms(sunDir, preset),
+    // V115 · 传参 1/2：PMREM 环境球（车漆反射）→ CLOUD_V115_ENV = 0.0
+    //   语义：云分支三处 V115 改动（去拉伸 / 云缘羽化 / warp）全部回落 legacy 字面量
+    //   ⇒ env map 与 HEAD 逐式一致（门控保证，非 RT 实测）。**不要**把它改成 1。
+    uniforms: skyUniforms(sunDir, preset, CLOUD_V115_ENV),
     vertexShader: SKY_VERT,
     fragmentShader: SKY_FRAG_PROCEDURAL,
     side: THREE.BackSide,
@@ -329,7 +419,9 @@ function bakeSkyEquirect(
   const scene = new THREE.Scene();
   const geo = new THREE.PlaneGeometry(2, 2);
   const mat = new THREE.ShaderMaterial({
-    uniforms: skyUniforms(sunDir, preset),
+    // V115 · 传参 2/2：可见天空 bake → CLOUD_V115_SKY = 1.0（新云形：去 2.7× 拉伸
+    //   + 云缘羽化 0.36/0.88 + domain-warp 0.9）。天空球逐帧只采样这张贴图，零新增开销。
+    uniforms: skyUniforms(sunDir, preset, CLOUD_V115_SKY),
     vertexShader: BAKE_VERT,
     fragmentShader: SKY_BAKE_FRAG,
     depthTest: false,
