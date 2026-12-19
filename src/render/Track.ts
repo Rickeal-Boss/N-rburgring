@@ -1593,7 +1593,21 @@ export class Track {
      * 立柱**不**用此材质（InstancedMesh 共享材质会一起变、且 Box UV 不合理）——
      * 保持原 `railMat` 给立柱，新建 `beamMat` 只给梁 ⇒ 梁 1 DC / 立柱 1 DC 不变。 */
     const beamMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
+      // V114 · 护栏梁「读作纯白细线」修复（真机 `.qa/nr/v114/z_beam_zoom2.png`）。
+      //   真因：albedo 不是白（`armcoTexture` 横向 7 个 stop 积分均值 = #8a8f96，与立柱
+      //   `RAIL_GREY` 同色），亮是**掠射角镜面**：梁是 0.10m 高的竖直薄带，相机 2.5m 高
+      //   看 20~30m 外入射角 ~87° ⇒ Schlick F→1、反射方向采样地平线亮天空；metalness 0.62
+      //   让 F0 直接取 albedo（金属没有 0.04 介电底）⇒ 整条梁 = 天空色亮线。同一根梁在
+      //   两种背景下两种读法：背景深草 +70（白线）/ 背景砾石肩 +30（灰带）。
+      //   修复杠杆对比（真机同机位「每列峰值中位」口径，改前 135）：
+      //     · 走镜面：metalness 0.62→0.30 + roughness 0.52→0.68 + envMapIntensity 0.35 ⇒ 104；
+      //     · 走 albedo 乘子（**本处采用**）：`color` 0xffffff→0xb0b5bb（0.69×）⇒ 104。
+      //   两条路等效（都是 −23%），选 albedo 是因为**一个数**、且不改 PBR 响应形状
+      //   （镜面高光仍在，只是整体压到与立柱同灰 ⇒ 读作镀锌钢带而不是白线）。
+      //   ⚠ 回退/微调杠杆 = 这一个 `color`（0xb0b5bb → 0xc2c7cd 更亮 / 0x9aa0a7 更暗）。
+      //   ⚠ `armcoTexture` 与几何一个字节不动 ⇒ armco fixture md5 / D_v104 /
+      //     `road_detail.test.ts:324` 的梁高 0.40 断言均不受影响。
+      color: 0xb0b5bb,
       map: armcoTexture(anisotropy),
       roughness: 0.52,
       metalness: 0.62,
