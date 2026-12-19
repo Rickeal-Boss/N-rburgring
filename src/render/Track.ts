@@ -1526,16 +1526,22 @@ export class Track {
     });
     this.materials.push(kerbMat);
     // 左右路缘：4 列剖面（内缘底→内缘顶→外缘顶→外缘底），u 沿宽向 0→1。
+    // V117 · 内缘竖直墙改**斜面**：原列 x=±7 → ±7.5（顶），物理 `surface.ts:474-476` 的
+    //   kerb 过渡是 7→7.5 smoothstep，而几何原本是「±7 处 0→0.15 的零宽竖直墙」⇒ 几何/物理
+    //   差 150mm（压内侧时车会悬在墙外、轮下无面）。改后斜面 0.5m 与物理区对齐，偏差 14.43mm。
+    //   ⚠ 只改 x，不改 y/u/列数/vScale ⇒ `kerbTexture()` 画布与 7 张 md5 字节锁**逐字节不变**
+    //     （uv = (col.u, s/2)，u 仍是 0/0.34/0.67/1）；外缘 8.4 不动（shoulderSurfaceY 起点 8.4）。
+    //   顶面由 1.4m 收窄到 0.84m + 外缘 0.06m 倒角 —— 真实 kerb 就是「斜面 + 窄顶面」。
     const kerbColsL: Column[] = [
       { x: -7, y: 0, u: 0 },
-      { x: -7, y: KERB_LIP, u: 0.34 },
-      { x: -8.4, y: KERB_LIP, u: 0.67 },
+      { x: -7.5, y: KERB_LIP, u: 0.34 },
+      { x: -8.34, y: KERB_LIP, u: 0.67 },
       { x: -8.4, y: -0.02, u: 1 }
     ];
     const kerbColsR: Column[] = [
       { x: 7, y: 0, u: 0 },
-      { x: 7, y: KERB_LIP, u: 0.34 },
-      { x: 8.4, y: KERB_LIP, u: 0.67 },
+      { x: 7.5, y: KERB_LIP, u: 0.34 },
+      { x: 8.34, y: KERB_LIP, u: 0.67 },
       { x: 8.4, y: -0.02, u: 1 }
     ];
     const kerbGeo = mergeSafe([buildRibbon(kerbColsL, 4, 2), buildRibbon(kerbColsR, 4, 2)]);
@@ -1619,11 +1625,17 @@ export class Track {
     // 分段外移：梁横向 = ±guardrailLateral(s)（现代径流弯 14.5、急弯 11.2，cos² 过渡）。
     // 同拓扑（4 条 strip × 环 × 2 tri），只变横向位置 ⇒ tri 增量 ≈0。
     const railDynX = (s: number, col: Column): number => Math.sign(col.x) * guardrailLateral(s) - col.x;
+    // V117 · 梁由「两条 0.10m 细带 + 中间 0.20m 空档」改为**连续 0.40m 面**：
+    //   真机近景（自由相机 `#cam=`，5~10m 侧视）梁读作「一根暗细线」，而真实 armco 是
+    //   0.31m 高的连续 W 形钢板 ⇒ 细线 + 空档在近景完全不成立。
+    //   y 只把内边界 0.53→0.63、0.73→0.63（两条 0.20m 带拼成 0.43~0.83 连续面），
+    //   **外轮廓 0.43/0.83 逐位不变** ⇒ `road_detail.test.ts:316-331` 的 `a−b≈0.40`
+    //   端头三角断言不受影响；tri/DC 不变（仍是 4 条 strip × 环 × 2 tri）。
     const beamGeo = mergeSafe([
-      buildRibbon(strip(-11.2, 0.43, -11.2, 0.53), 4, 4, true, undefined, railDynX),
-      buildRibbon(strip(11.2, 0.43, 11.2, 0.53), 4, 4, true, undefined, railDynX),
-      buildRibbon(strip(-11.2, 0.73, -11.2, 0.83), 4, 4, true, undefined, railDynX),
-      buildRibbon(strip(11.2, 0.73, 11.2, 0.83), 4, 4, true, undefined, railDynX),
+      buildRibbon(strip(-11.2, 0.43, -11.2, 0.63), 4, 4, true, undefined, railDynX),
+      buildRibbon(strip(11.2, 0.43, 11.2, 0.63), 4, 4, true, undefined, railDynX),
+      buildRibbon(strip(-11.2, 0.63, -11.2, 0.83), 4, 4, true, undefined, railDynX),
+      buildRibbon(strip(11.2, 0.63, 11.2, 0.83), 4, 4, true, undefined, railDynX),
       // V85 · B2 现代径流弯护栏端头下压三角（并入 beam 合并 mesh，8 端 × 3 tri = +24 tri / +0 DC）
       buildRailEndTriangles()
     ]);
@@ -1674,9 +1686,15 @@ export class Track {
           al <= SHOULDER_OUTER
             ? f.center.y + f.right.y * lat + f.up.y * shoulderY(al)
             : terrainHeight(s, lat);
+        // V117 · 立柱下沉 0.31m（埋深 0.15→0.46）：真机近景里立柱**明显高出梁顶 0.34m**
+        //   （柱顶 surfY+1.17 vs 梁顶 0.83），读作「栅栏桩」而非 armco 立柱。真实 armco 立柱
+        //   顶与梁顶基本齐平（略高 3~5cm）。下沉后柱顶 = surfY+0.86，只比梁顶高 3cm。
+        //   ⚠ 立柱间距是纯 s 向（step = L/(postCount/2)），与 railInnerAt / railLimitAt /
+        //     REFLECTOR_LAT_OFFSET 等横向契约无关 ⇒ 零碰撞影响；远档交叉片沿用同一
+        //     instanceMatrix（片高 1.32 与柱同），中心一起下移 ⇒ 近远档仍逐位对齐。
         p.set(
           f.center.x + f.right.x * lat,
-          surfY + (0.66 - 0.15),
+          surfY + (0.66 - 0.46),
           f.center.z + f.right.z * lat
         );
         m.compose(p, q, one);

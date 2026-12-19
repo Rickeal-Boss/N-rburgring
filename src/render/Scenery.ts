@@ -263,6 +263,67 @@ function createBannerTexture(): THREE.CanvasTexture {
 }
 
 /**
+ * V117 · 里程牌牌面贴图 —— 192×128 程序化（零外部资源、零字体加载）。
+ *
+ * 为什么需要：`plateMat` 原本是纯色 `0xe8e2d6` + **无 map** ⇒ 0.62×0.42m 的牌在 6~13m
+ *   处是 **30~53px 的纯白矩形**（真机 `#cam=` 近景取证）；而同一条路上 8 块弯道牌有 chevron
+ *   贴图 ⇒ 「一半有图、一半白卡」，反差明显。
+ *
+ * 语汇：沿用 `createBannerTexture` / `createStartWallTexture` 的「抽象字块」（文字为几何块，
+ *   非真实字体 ⇒ 零字体加载）。20 块共享同一张图（抽象数字块在 30~50px 处不可辨具体数值），
+ *   逐实例 `setColorAt` ±5% 明度打破完全重复。
+ *
+ * ⚠ 不进任何字节锁：`tests/road_detail.test.ts:852-871` 的 7 张 md5 fixture 全是**路面系**
+ *   （gravel/shoulder/armco/kerb/road）；`D_v104` 的 dump 名单是 `ci.yml:199`
+ *   `DUMP_TEX: kerb,shoulder,guardrail-beam` ⇒ `km-plates` 不在列。
+ */
+function createKmPlateTexture(): THREE.CanvasTexture {
+  const [canvas, ctx] = makeCanvas(192, 128);
+  // 深色外框（喷漆边）
+  ctx.fillStyle = '#20242a';
+  ctx.fillRect(0, 0, 192, 128);
+  // 米白牌面（内缩 10px）
+  ctx.fillStyle = '#efe9dc';
+  ctx.fillRect(10, 10, 172, 108);
+  // 顶部红带（纽北里程牌的红白语汇，同 createStartWallTexture 的 0xb02418）
+  ctx.fillStyle = '#b02418';
+  ctx.fillRect(10, 10, 172, 14);
+  // 3 段抽象数字块（44/30/44 × 56，段间 4px 竖缝）
+  ctx.fillStyle = '#20242a';
+  ctx.fillRect(26, 42, 44, 56);
+  ctx.fillRect(74, 42, 30, 56);
+  ctx.fillRect(108, 42, 44, 56);
+  // 数字块内留白**竖**缝（读作数字的字腔/孔洞；横缝在 30~50px 处会读成「建筑窗户」）
+  ctx.fillStyle = '#efe9dc';
+  ctx.fillRect(44, 42, 6, 56);
+  ctx.fillRect(86, 42, 6, 56);
+  ctx.fillRect(126, 42, 6, 56);
+  // 底部单位/说明条（米灰底 + 3 段白色小字块）
+  ctx.fillStyle = '#a9a294';
+  ctx.fillRect(10, 104, 172, 14);
+  ctx.fillStyle = '#f4f1ea';
+  ctx.fillRect(20, 108, 40, 6);
+  ctx.fillRect(68, 108, 28, 6);
+  ctx.fillRect(104, 108, 36, 6);
+  // 污渍：确定性 LCG（独立种子 0x117a1，不扰动任何既有序列），28 枚**软填充**褐点
+  //   （V113 kerb 的 ellipse **描边**污渍在近景读作「咖啡渍圆环」—— 这里一律 fill 无 stroke）。
+  const rnd = makeLcg(0x117a1);
+  for (let i = 0; i < 28; i++) {
+    const x = 12 + rnd() * 168;
+    const y = 28 + rnd() * 88;
+    const r = 1 + rnd() * 4;
+    const a = 0.04 + rnd() * 0.06;
+    ctx.fillStyle = `rgba(92,74,52,${a.toFixed(3)})`;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  const tex = canvasTexture(canvas);
+  tex.anisotropy = 4;
+  return tex;
+}
+
+/**
  * P2 维修墙招牌贴图 —— 512×64 程序化（零外部资源）：米白底 + 顶部品牌色带 +
  * 中央深色字条（白色抽象字块多段）+ 竖分块线 + 底缘副标语条。4 块墙牌共享 1 张，
  * 与 createBannerTexture 同「广告牌/喷绘」语汇（文字为抽象字块，非真实字体，无字体加载）。
@@ -2231,7 +2292,16 @@ export class Scenery {
     const plateGeo = new THREE.BoxGeometry(0.62, 0.42, 0.06);
     this.geometries.push(postGeo, plateGeo);
     const postMat = new THREE.MeshStandardMaterial({ color: 0x4a4744, roughness: 0.85 });
-    const plateMat = new THREE.MeshStandardMaterial({ color: 0xe8e2d6, roughness: 0.7, metalness: 0.1 });
+    // V117 · 牌面贴图：纯色白卡 → 程序化牌面（见 createKmPlateTexture 注释）。
+    //   材质 color 改纯白，米白底 bake 进贴图（避免 0xe8e2d6 × 贴图 的二次压色）。
+    const plateTex = createKmPlateTexture();
+    this.textures.push(plateTex);
+    const plateMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: plateTex,
+      roughness: 0.7,
+      metalness: 0.1
+    });
     this.materials.push(postMat, plateMat);
     const posts = new THREE.InstancedMesh(postGeo, postMat, kmCount);
     const plates = new THREE.InstancedMesh(plateGeo, plateMat, kmCount);
@@ -2248,7 +2318,10 @@ export class Scenery {
       const lateral = (i % 2 === 0 ? 1 : -1) * 13.2;
       terrainPoint(s, lateral, p);
       const f = track.at(s);
-      q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.atan2(f.tangent.x, f.tangent.z));
+      // V117 · 朝向 +π：`BoxGeometry` 的牌面贴图只在 +Z 面正读。原代码 `q` 只绕 Y=heading
+      //   ⇒ 来车（沿 +s 行驶）看到的是 **−Z 背面**（贴图镜像，读作反字白卡）；同文件弯道牌
+      //   是 `heading + π`（见下方 chevron 段）。立柱 0.16² 截面绕 Y 对称 ⇒ 一起转零副作用。
+      q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.atan2(f.tangent.x, f.tangent.z) + Math.PI);
       const baseY = p.y;
       p.y = baseY + 0.55;
       m.compose(p, q, sc);
@@ -2259,6 +2332,16 @@ export class Scenery {
     }
     posts.instanceMatrix.needsUpdate = true;
     plates.instanceMatrix.needsUpdate = true;
+    // V117 · 逐实例明度 ±5%（`setScalar` 乘子，均值 1.0 ⇒ 整体亮度零变化）；
+    //   20 块共享同一张牌面图，靠这点抖动打破「同一张图贴 20 遍」的完全重复。
+    //   独立 LCG 0x6d2f18，不扰动任何既有序列。
+    const crnd = makeLcg(0x6d2f18);
+    const ccol = new THREE.Color();
+    for (let i = 0; i < kmCount; i++) {
+      ccol.setScalar(0.95 + 0.1 * crnd());
+      plates.setColorAt(i, ccol);
+    }
+    if (plates.instanceColor) plates.instanceColor.needsUpdate = true;
     posts.computeBoundingSphere();
     plates.computeBoundingSphere();
     group.add(posts, plates);
