@@ -542,6 +542,144 @@ function paintGeo(geo: THREE.BufferGeometry, r: number, g: number, b: number): T
 }
 
 /**
+ * V116 · 竖直顶点色渐变（假 AO / 假接触遮蔽）—— 零 tri 零 DC。
+ *
+ * 为什么需要（机理）：整帧后处理链只有 `RenderPass → UnrealBloom → SpeedBlur → OutputPass`
+ * （`Postfx.ts:145/153/161/162`），**没有任何 SSAO/GTAO**；而全部植被又都是
+ * `castShadow=false / receiveShadow=false` ⇒ 近景植被**既不自遮蔽也不收遮蔽**，
+ * 与草地之间零接触暗部。唯一的零成本载体就是顶点色（`instanceColor × vertexColor ×
+ * material.color` 三者相乘）。
+ *
+ * ⚠ 前置条件（否则会读作随机花斑，而不是 AO）：该几何所属的 InstancedMesh **只绕 Y 旋转**
+ *   （局部 Y = 世界 Y）。灌木/花/草/树冠/树干都满足；**岩石不满足**（全 3 轴旋转，见 rocks 处注释）。
+ * ⚠ 必须在 `mergeSafe()` **之后**调用（否则合并几何属性集不一致直接报错）。
+ * ⚠ `jit` 用**位置**哈希（非顶点序号）⇒ 非索引几何的重复顶点得到同值，不裂面。
+ *
+ * @param bot 最低顶点处的乘子（< 1 = 压暗，读作接地阴影）
+ * @param top 最高顶点处的乘子（≈1 = 保持原亮度，读作朝天的受光面）
+ * @param jit 逐顶点明度抖动幅度（±jit，0 = 纯渐变）
+ * @param seed 抖动种子（同一几何不同 seed ⇒ 不同斑纹）
+ */
+function paintVerticalGradient(
+  geo: THREE.BufferGeometry,
+  bot: number,
+  top: number,
+  jit: number,
+  seed: number
+): THREE.BufferGeometry {
+  const pos = geo.getAttribute('position') as THREE.BufferAttribute;
+  let yMin = Infinity;
+  let yMax = -Infinity;
+  for (let i = 0; i < pos.count; i++) {
+    const y = pos.getY(i);
+    if (y < yMin) yMin = y;
+    if (y > yMax) yMax = y;
+  }
+  const span = Math.max(1e-6, yMax - yMin);
+  const arr = new Float32Array(pos.count * 3);
+  for (let i = 0; i < pos.count; i++) {
+    const t = (pos.getY(i) - yMin) / span; // 0 = 最低顶点、1 = 最高顶点
+    let v = bot + (top - bot) * t;
+    if (jit > 0) {
+      const x = pos.getX(i);
+      const y = pos.getY(i);
+      const z = pos.getZ(i);
+      v *= 1 + (hash3(x * 6.7 + seed, y * 6.7 + seed, z * 6.7 + seed) - 0.5) * 2 * jit;
+    }
+    arr[i * 3] = v;
+    arr[i * 3 + 1] = v;
+    arr[i * 3 + 2] = v;
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(arr, 3));
+  return geo;
+}
+
+/**
+ * V116 · **面级**竖直渐变（平直着色几何专用，零 tri 零 DC）。
+ *
+ * 为什么冷杉冠不能用顶点级渐变（真机 7× 放大实锤）：`coneA+coneB` 经 `mergeSafe` 后是
+ *   **flat-shaded**（每面独立法线，16 个唯一位置 / 42 顶点，锥尖 5 份重复顶点）⇒
+ *   顶点级竖直渐变 = 每面**内部**沿 y 渐变 + 面与面之间**跳变** ⇒ 锥面读出 2~3 条竖向色带。
+ *   真实冷杉的层次是**水平枝层**，不是竖条。
+ * 本函数：每三角取三顶点质心的 y → 归一化 t → `smoothstep(t)`（避免线性硬边）→
+ *   三个顶点写**同一个**值 ⇒ 面内均匀、面间按高度平滑分层 ⇒ 读作枝层。
+ * ⚠ 只用于平直着色几何（冷杉冠）；连续曲面（阔叶冠 / 灌木 / 草簇）仍用顶点级渐变。
+ * ⚠ 非索引几何：每 3 顶点一面（本仓 canopyGeo 已由 mergeSafe 去索引）。
+ */
+function paintFaceGradient(
+  geo: THREE.BufferGeometry,
+  bot: number,
+  top: number,
+  jit: number,
+  seed: number
+): THREE.BufferGeometry {
+  const pos = geo.getAttribute('position') as THREE.BufferAttribute;
+  let yMin = Infinity;
+  let yMax = -Infinity;
+  for (let i = 0; i < pos.count; i++) {
+    const y = pos.getY(i);
+    if (y < yMin) yMin = y;
+    if (y > yMax) yMax = y;
+  }
+  const span = Math.max(1e-6, yMax - yMin);
+  const arr = new Float32Array(pos.count * 3);
+  for (let f = 0; f < pos.count; f += 3) {
+    let cy = 0;
+    let cx = 0;
+    let cz = 0;
+    for (let k = 0; k < 3; k++) {
+      cx += pos.getX(f + k);
+      cy += pos.getY(f + k);
+      cz += pos.getZ(f + k);
+    }
+    cx /= 3;
+    cy /= 3;
+    cz /= 3;
+    const t = (cy - yMin) / span;
+    const s = t * t * (3 - 2 * t); // smoothstep：面间平滑分层，不产生硬边
+    let v = bot + (top - bot) * s;
+    if (jit > 0) v *= 1 + (hash3(cx * 6.7 + seed, cy * 6.7 + seed, cz * 6.7 + seed) - 0.5) * 2 * jit;
+    for (let k = 0; k < 3; k++) {
+      const i = (f + k) * 3;
+      arr[i] = v;
+      arr[i + 1] = v;
+      arr[i + 2] = v;
+    }
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(arr, 3));
+  return geo;
+}
+
+/**
+ * V116 · 逐实例色抖动的**相对亮度口径**（`offsetHSL` 的 3 号参数是「线性 HSL lightness
+ * 的绝对增量」，对暗色放大极狠 —— 实测复核）：
+ *   · 灌木绿 0x51603f 线性 L=0.0833，`±0.03L` ⇒ 实际相对亮度 **−36%..+36%**（峰峰 72%）
+ *   · 草簇 0x8a8a54  线性 L=0.1714，`±0.05L` ⇒ −37%..+30%
+ *   · 碎石 0x7f786c  线性 L=0.1811，`±0.03L` ⇒ −19%..+21%
+ *   · 巨石 0x9a958c  线性 L=0.2927，`±0.04L` ⇒ −16%..+18%
+ *   · 花黄 0xe8c04a  线性 L=0.4377，`±0.06L` ⇒ −24%..+29%
+ * ⇒ 直接写「±0.03L」会被读成 ±3%，实际 ±36%（500 株相邻灌木/800 束草簇有椒盐噪点风险）。
+ * 本函数按「**L 通道的相对偏移**」定义：先取该色自己的线性 HSL lightness `L`，再抖
+ * `Δ = L·k` ⇒ `k=0.10` 界的是 **HSL 的 L 通道偏移量（= 0.10·L_base）**，线性偏移量随基色自适应。
+ * ⚠⚠ **`k` 不直接等于「相对亮度摆动幅度」**：H/S 抖动会额外推动亮度 ⇒ 只有纯明度路（ΔH=ΔS=0）
+ *   实测才恰好 ±10%。逐族实测（`probe13`，真实 LCG + 真实实例数 + 真实调用顺序，单位=线性
+ *   luma 相对变化）：
+ *     · 灌木绿 0x51603f（dH=0,dS=0）    −10.0% .. +10.0%（均值 −0.14%）
+ *     · 巨石   0x9a958c（0.03,0.10）   −11.3% .. +11.6%（0.00%）
+ *     · 碎石   0x7f786c（0.03,0.10）   −12.3% .. +12.8%（−0.64%）
+ *     · 草簇   0x8a8a54（0.06,0.12）   **−18.2% .. +13.3%（−2.87%）** ← 见下方总压暗
+ *     · 花·白/粉/黄/紫（0.04,0.10）    −7.3..+8.0 / −14.2..+17.6 / −14.9..+19.2 / −10.9..+11.3
+ *   相对旧写法（灌木 ±36%、草 −37%..+30%、巨石 −16%..+18%）已大幅收窄。
+ * ⚠ 色相/饱和仍用绝对量（ΔH/ΔS 是无量纲比值，不存在「相对」问题）。
+ */
+const _hslTmp = { h: 0, s: 0, l: 0 };
+function jitterRelL(col: THREE.Color, rnd: () => number, dH: number, dS: number, k: number): void {
+  col.getHSL(_hslTmp);
+  const dl = _hslTmp.l * k; // 相对亮度 ±k
+  col.offsetHSL((rnd() - 0.5) * dH, (rnd() - 0.5) * dS, (rnd() - 0.5) * 2 * dl);
+}
+
+/**
  * V78 · 确定性 3D 位置哈希（[0,1)）。
  * IcosahedronGeometry 是**非索引**（同一角点有 3 份重复顶点），位移必须以「位置」为
  * 输入而非顶点序号 ⇒ 同一角点的 3 份重复顶点得到相同位移，**不裂开**。
@@ -581,7 +719,22 @@ function clumpBlob(geo: THREE.BufferGeometry, amp: number, seed: number): THREE.
     const d = (h1 - 0.5) * 0.7 + (h2 - 0.5) * 0.3; // 加权 [-0.5, 0.5]
     const r2 = len * (1 + d * amp);
     pos.setXYZ(i, nx * r2, ny * r2, nz * r2);
-    nor.setXYZ(i, nx, ny, nz); // 光滑（归一化位置方向）
+    /* V116 · B1 法线抖动（叶团斑驳）—— 零 tri 零 DC，是本项「完美光滑球」的**主因修复**：
+     * 原来 `nor = normalize(position)` ⇒ 法线场 = **标准球的法线场**，无论轮廓怎么抖，
+     * 明暗过渡永远是均匀球面梯度（这就是近距读作"光滑球"的机理）。
+     * 现改为 `normalize(radial + J*0.7)`：J 三个分量各取 [−0.5,0.5] ⇒ 每轴偏移 ≤0.35，
+     * 最坏 dot(n, radial) = 1/√(1+3·0.35²) = **0.855**（≥0.73，不会翻面出反向暗斑）。
+     * ⚠ J 必须由**归一化位置**（nx/ny/nz）派生 —— 非索引几何同一角点有 3 份重复顶点，
+     *   按顶点序号派生会让三份法线不同 ⇒ 冠面撕裂。频率 9.1 高于位移用的 1.7/4.3，
+     *   三个轴各用独立常量偏移 ⇒ 三个独立抽样。 */
+    const j1 = hash3(nx * 9.1 + 41.3 + seed, ny * 9.1 + 41.3 + seed, nz * 9.1 + 41.3 + seed) - 0.5;
+    const j2 = hash3(nx * 9.1 + 17.9 + seed, ny * 9.1 + 17.9 + seed, nz * 9.1 + 17.9 + seed) - 0.5;
+    const j3 = hash3(nx * 9.1 + 73.1 + seed, ny * 9.1 + 73.1 + seed, nz * 9.1 + 73.1 + seed) - 0.5;
+    const ax = nx + j1 * 0.7;
+    const ay = ny + j2 * 0.7;
+    const az = nz + j3 * 0.7;
+    const al = Math.sqrt(ax * ax + ay * ay + az * az) || 1;
+    nor.setXYZ(i, ax / al, ay / al, az / al); // 光滑（叶团斑驳的归一化方向）
   }
   pos.needsUpdate = true;
   nor.needsUpdate = true;
@@ -596,11 +749,19 @@ function clumpBlob(geo: THREE.BufferGeometry, amp: number, seed: number): THREE.
  * 930 棵阔叶 ⇒ +37,200 tri（V76 基线 671,052 → 708,252，≤ 711k 预算门）。
  * 单 InstancedMesh 单材质 ⇒ DC 不增（55 维持）。合并前所有瓣都是 IcosahedronGeometry
  * （position/normal/uv 齐全、全非索引）⇒ mergeSafe 属性集一致。
+ *
+ * V116 · 「完美光滑球」三项修复（全部零 tri 零 DC，面数恒 120）：
+ *   ① amp 0.26 → **0.40**（主团位移率 −10.4%/+8.4% → **−16.0%/+12.9%**，不规则度
+ *      rMax/rMin 1.210 → 1.344）⇒ 轮廓不再规则；
+ *   ② `clumpBlob` 内法线由 `normalize(position)` 改 `normalize(radial + J·0.7)`（B1）——
+ *      原法线场是标准球场，明暗恒为均匀球面梯度，是"光滑球"的主因；
+ *   ③ 合并+压扁+抬升**之后**写竖直顶点色渐变（B2，假 AO，补整帧无 SSAO 的缺失）。
+ *   ⚠ ②③ 之后必须同步给远档 `makeFarBroadleafCanopy()` 写 color attr（同一材质）。
  */
 function makeBroadleafCanopy(): THREE.BufferGeometry {
-  // 主叶团：略缩小半径（1.3）留出侧瓣空间，位移 ±13% ⇒ 轮廓不规则叶团
+  // 主叶团：略缩小半径（1.3）留出侧瓣空间，位移 ±20% ⇒ 轮廓不规则叶团
   const base = new THREE.IcosahedronGeometry(1.3, 1);
-  clumpBlob(base, 0.26, 3.1);
+  clumpBlob(base, 0.4, 3.1);
   // 侧瓣 1：+x 上侧探出，打破 +x 轮廓
   const lobe1 = new THREE.IcosahedronGeometry(0.5, 0);
   clumpBlob(lobe1, 0.18, 7.7);
@@ -612,6 +773,11 @@ function makeBroadleafCanopy(): THREE.BufferGeometry {
   const g = mergeSafe([base, lobe1, lobe2]);
   g.scale(1, 0.75, 1);
   g.translate(0, 1.8 + 1.3 * 0.75, 0); // 干顶 1.8 + 冠半高 0.975
+  // V116 · B2 顶点色假 AO（**mergeSafe 之后**写，属性集才一致）。**面积加权**实测 0.9688
+  //   ⇒ 整树平均亮度 **−3.1%**（近似中性；顶点计数口径 0.9754 = −2.5%，**低估 1.27×**），
+  //   只加竖向遮蔽梯度：冠底 0.60、冠顶 1.34。
+  //   实测 bbox y∈[1.749,3.837]（amp0.40）。回退杠杆 = 这两个数（0.72/1.22 即完全均值中性）。
+  paintVerticalGradient(g, 0.6, 1.34, 0.05, 3.1);
   return g;
 }
 
@@ -624,6 +790,11 @@ function makeFarBroadleafCanopy(): THREE.BufferGeometry {
   const g = new THREE.IcosahedronGeometry(1.4, 0);
   g.scale(1, 0.75, 1);
   g.translate(0, 1.8 + 1.4 * 0.75, 0); // 干顶 1.8 + 冠半高 1.05
+  // V116 · B2：远档 lo 与近档 hi **共用 blCanopyMat**（material.vertexColors=true）⇒
+  //   本几何必须同样带 color attr，否则 750m 换档出现色差 pop（材质缺属性会渲异常）。
+  //   包络对齐近档（近档 amp0.40 后 rMax 1.4683，此处常量半径 1.4 ⇒ 750m 处差 1.29px）。
+  //   面积加权实测 0.9584（近档 0.9688）⇒ 两档亮度差 1.0%（换档不可辨）。
+  paintVerticalGradient(g, 0.6, 1.34, 0.05, 3.1);
   return g;
 }
 
@@ -667,6 +838,12 @@ export class Scenery {
     const coneB = new THREE.ConeGeometry(1.3, 2.4, 7, 1, true);
     coneB.translate(0, 5.2, 0);
     const canopyGeo = mergeSafe([coneA, coneB]);
+    // V116 · B2 冷杉冠**面级**色（平直着色几何 ⇒ 必须面级，见 paintFaceGradient 注释；
+    //   顶点级会读出 2~3 条竖向色带）。局部 y∈[1.7,6.4]；bot 0.72 是为把面积加权压暗
+    //   收到 −6%~−8%。⚠ **顶点计数口径低估 6.09×**（(1−0.9244)/(1−0.9876)；顶点口径 0.9876
+    //   = −1.2%）：锥尖 5 份重复顶点 + 零面积退化三角 + 面级色把亮面重复计入 ⇒ 定参只能用面积加权。
+    //   ⚠ 本几何被 canopies（北环主林）与 sCanopies（南环坡林）共用，材质 canopyMat 同 ⇒ 一处写两处生效。
+    paintFaceGradient(canopyGeo, 0.72, 1.34, 0.05, 7.7);
 
     // 阔叶：短干 + 程序化叶团树冠（主团 + 2 侧瓣，顶点位移 + 光滑法线 ⇒ 不规则叶簇，
     // 消除正二十面体「几何球」棱面感；120 tri/冠，单 InstancedMesh 单材质，DC 不增）
@@ -675,9 +852,19 @@ export class Scenery {
     const blCanopyGeo = makeBroadleafCanopy();
     this.geometries.push(trunkGeo, canopyGeo, blTrunkGeo, blCanopyGeo);
 
+    // V116 · B2：两个冠材质开 vertexColors（几何已带 color attr，见上方两处 paintVerticalGradient）。
+    //   ⚠ 树干材质**不开** vertexColors（树干几何无 color attr），改用 instanceColor 作纯乘子（B3）。
     const trunkMat = new THREE.MeshStandardMaterial({ color: 0x4a3a2c, roughness: 0.95 });
-    const canopyMat = new THREE.MeshStandardMaterial({ color: 0x8a9a72, roughness: 0.92 });
-    const blCanopyMat = new THREE.MeshStandardMaterial({ color: 0x96a05c, roughness: 0.92 });
+    const canopyMat = new THREE.MeshStandardMaterial({
+      color: 0x8a9a72,
+      roughness: 0.92,
+      vertexColors: true
+    });
+    const blCanopyMat = new THREE.MeshStandardMaterial({
+      color: 0x96a05c,
+      roughness: 0.92,
+      vertexColors: true
+    });
     this.materials.push(trunkMat, canopyMat, blCanopyMat);
 
     const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, nConifer);
@@ -699,6 +886,23 @@ export class Scenery {
     const p = new THREE.Vector3();
     const sc = new THREE.Vector3();
     const col = new THREE.Color();
+    /* V116 · B3 树干逐实例明度抖动（零 tri 零 DC）。
+     * 为什么：2602 根树干此前**完全同色**（trunkMat 常量 0x4a3a2c，全文件无一处 setColorAt），
+     *   近景读作"同色纸筒"。
+     * 手法：instanceColor 作**纯乘子**（均值恒 1.0 ⇒ 整体亮度零变化），材质 color 保持原色；
+     *   R×warm / B÷warm 给 ±4% 冷暖差，避免 2602 根一起"变灰"。
+     * ⚠ 独立 LCG（不追加消费 rnd / RND2..4 任何序列 ⇒ 布局逐点不变）。
+     * ⚠ 乘子可 >1（instanceColor 是 Float32 属性，shader 只做乘法，不 clamp）。 */
+    const TR = makeLcg(0x6a1d47);
+    const trunkJitter = (im: THREE.InstancedMesh, n: number): void => {
+      for (let i = 0; i < n; i++) {
+        const lum = 1 + (TR() - 0.5) * 0.24; // 0.88..1.12
+        const warm = 1 + (TR() - 0.5) * 0.08; // 0.96..1.04
+        col.setRGB(lum * warm, lum, lum / warm, THREE.LinearSRGBColorSpace);
+        im.setColorAt(i, col);
+      }
+      if (im.instanceColor) im.instanceColor.needsUpdate = true;
+    };
     let ci = 0;
     let bi = 0;
     let slot = 0;
@@ -732,6 +936,9 @@ export class Scenery {
         slot++;
       }
     }
+    // V116 · B3 树干抖动（在实例矩阵写完之后调用；只写 instanceColor，不动矩阵）
+    trunkJitter(trunks, nConifer);
+    trunkJitter(blTrunks, nBroad);
     for (const im of [trunks, canopies, blTrunks, blCanopies]) {
       im.instanceMatrix.needsUpdate = true;
       if (im.instanceColor) im.instanceColor.needsUpdate = true;
@@ -776,6 +983,7 @@ export class Scenery {
           sCanopies.setMatrixAt(i, sMats[i]);
           sCanopies.setColorAt(i, sCols[i]);
         }
+        trunkJitter(sTrunks, sMats.length); // V116 · B3（共用 trunkMat，同乘子手法）
         sTrunks.castShadow = false;
         sCanopies.castShadow = false;
         sTrunks.instanceMatrix.needsUpdate = true;
@@ -803,7 +1011,10 @@ export class Scenery {
      * 主 rnd 序列，原 300 散石与树/牌/废墟布局逐点不变。 */
     const rockGeo = new THREE.DodecahedronGeometry(1, 0);
     this.geometries.push(rockGeo);
-    const rockMat = new THREE.MeshStandardMaterial({ color: 0x9a958c, roughness: 0.92, metalness: 0.02 });
+    // V116 · D：材质色改纯白，岩石本色改由 instanceColor 承载（见下方岩石着色块）。
+    //   ⚠ 不改成 vertexColors 渐变：岩石是全 3 轴随机旋转（下方 e.set(rnd()*π, rnd()*π, rnd()*π)）
+    //   ⇒ 竖直渐变会被随机翻成上/下/侧，读作脏斑而不是接地遮蔽。只用 instanceColor。
+    const rockMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.92, metalness: 0.02 });
     this.materials.push(rockMat);
     const RND2 = makeLcg(0x51f15e); // B2 新增散布专用 LCG
     const SCATTER_BASE = 300;
@@ -872,7 +1083,31 @@ export class Scenery {
       m.compose(p, q, sc);
       rocks.setMatrixAt(ri++, m);
     }
+    /* V116 · D 岩石逐实例色（零 tri 零 DC）—— 补「956 个实例共用一个 albedo 0x9a958c」的扁平读法。
+     * 三族分离：
+     *   · 散石 [0,300) + 巨石簇 [300,316)：暖灰 0x9a958c + `jitterRelL(dH=0.03, dS=0.10, k=0.10)`
+     *     （= L 通道 ±0.10·L_base，**实测相对亮度 −11.3%..+11.6%、均值 0.00%** ⇒ 均值中性；
+     *     巨石 1.2~2.6m、20m 处 ≈100px，此前是"均匀灰块"）；
+     *   · 路肩碎石带 [316,956)：**刻意压暗**到 0x7f786c + 同参数（**实测 −12.3%..+12.8%、
+     *     均值 −0.64%**；0.12~0.52m 小岩屑，读作更暗更暖的石屑，与巨石族一眼分开；
+     *     此项**不是**均值中性，是有意的亮度下移）。
+     * ⚠ 必须在 `new LodSplitter(rocks, …)` **之前**写完 —— LodSplitter 构造时快照 instanceColor
+     *   （`Track.ts:1304-1305`），写晚了远档 lo 拿不到色、300m 换档出现明度跳变。
+     * ⚠ 独立 LCG（不追加消费 rnd / RND2 / RND4 ⇒ 位置序列逐点不变）。 */
+    const RK = makeLcg(0x3f8c2a);
+    const ROCK_BOULDER_END = SCATTER_BASE + clusterRocks;
+    for (let i = 0; i < rockCount; i++) {
+      if (i < ROCK_BOULDER_END) {
+        col.setHex(0x9a958c);
+        jitterRelL(col, RK, 0.03, 0.1, 0.1);
+      } else {
+        col.setHex(0x7f786c);
+        jitterRelL(col, RK, 0.03, 0.1, 0.1);
+      }
+      rocks.setColorAt(i, col);
+    }
     rocks.instanceMatrix.needsUpdate = true;
+    if (rocks.instanceColor) rocks.instanceColor.needsUpdate = true;
     rocks.computeBoundingSphere();
     group.add(rocks);
 
@@ -897,16 +1132,49 @@ export class Scenery {
      * V2 植被多样性再一档：在**既有 shrubs InstancedMesh** 内用 instanceColor
      * 分出「花丛」（粉/白/黄/紫，约 28%，略小）与灌木绿 —— 零新增 DC。
      * instanceColor 与 material.color 相乘 ⇒ 材质色改纯白，绿/花色全部走
-     * instanceColor；用独立 LCG RND3（不扰动 RND2 序列，草簇/散石布局不变）。 */
+     * instanceColor；用独立 LCG RND3（不扰动 RND2 序列，草簇/散石布局不变）。
+     *
+     * V116 · 「花丛近景读作扁平色卡」三项修复（零 tri 零 DC）：
+     *   机理（真机 1280×720）：单实例是 **20 tri / 法线 100% 平面**的 Icosahedron，
+     *     尺寸 0.7~1.6m 宽 × 0.6~1.2m 高（15m 处 ≈53px、10m 处 ≈80px）⇒ 读者看到的是
+     *     "一块 50~80px 的纯色硬面多边形"；配色 sRGB 明度 白93% / 粉79% / 紫65% / 黄60%
+     *     / 灌木绿31%（线性 0.84 / 0.52 / 0.39 / 0.44 / 0.083）⇒ 相邻色块线性光量差 10.4×，
+     *     且每色内部**零抖动**、receiveShadow=false（无任何遮蔽）。
+     *   F1 逐实例 HSL 抖动 `jitterRelL`（花 dH=0.04/dS=0.10/k=0.10；灌木绿 dH=dS=0 不动色相）。
+     *      **实测相对亮度**：灌木绿 −10.0%..+10.0%（均值 −0.14%）；花 白 −7.3..+8.0 /
+     *      粉 −14.2..+17.6 / 黄 −14.9..+19.2 / 紫 −10.9..+11.3（H/S 抖动会额外推动亮度，
+     *      故不都等于 ±10%）；150 株 / 20.8km ⇒ 平均 139m 一株、永不相邻 ⇒ 无椒盐风险；
+     *   F2 shrubGeo 竖直顶点色渐变（顶 1.04 / 底 0.68 + 逐顶点位置哈希 ±4%）假 AO；
+     *   F3 花实例压扁（sy×0.55 / sx×0.85）⇒ 0.9×0.55m 低矮花丛堆，而不是 1m 圆球。
+     *   ⚠ 花判定必须**提前**到摆放循环之前（F3 要按花/灌木区分实例矩阵）：RND3 上移、
+     *     一次性掷完 500 次，**每次 1~2 抽与原块顺序逐抽相同** ⇒ 花色分配 43/27/44/36 与
+     *     150 株、以及 RND2 序列（位置）全部逐点不变。
+     *   ⚠ 抖动色另开独立 LCG（CR），不追加消费 RND2 / RND3 / rnd 任何序列。 */
     const shrubGeo = new THREE.IcosahedronGeometry(0.5, 0);
+    // F2：竖直渐变（灌木/花只绕 Y 旋转 ⇒ 局部 Y = 世界 Y，渐变才成立）。
+    //   面积加权实测 **0.8588（−14.1%）**（顶点计数口径同值 —— 球面顶点分布均匀，无锥尖重复；
+    //   刻意的接地遮蔽；回退杠杆 = 0.75/0.98 即更中性）。
+    paintVerticalGradient(shrubGeo, 0.68, 1.04, 0.04, 1.9);
     this.geometries.push(shrubGeo);
-    const shrubMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.95 });
+    const shrubMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.95,
+      vertexColors: true // V116 · F2（几何已带 color attr）
+    });
     this.materials.push(shrubMat);
     const SHRUB_COUNT = 500;
     const shrubs = new THREE.InstancedMesh(shrubGeo, shrubMat, SHRUB_COUNT);
     shrubs.name = 'shrubs';
     shrubs.castShadow = false;
     shrubs.receiveShadow = false;
+    // F1/F3 预掷：−1 = 灌木；0..3 = FLOWER_HEX 索引（消费次数与原「摆放后」色块逐抽相同）
+    const RND3 = makeLcg(0x1f3a5c);
+    const FLOWER_HEX = [0xe58bb0, 0xf2efe6, 0xe8c04a, 0xa98bc0] as const;
+    const flowerIdx = new Int8Array(SHRUB_COUNT);
+    for (let i = 0; i < SHRUB_COUNT; i++) {
+      flowerIdx[i] =
+        RND3() < 0.28 ? Math.floor(RND3() * FLOWER_HEX.length) % FLOWER_HEX.length : -1;
+    }
     for (let i = 0; i < SHRUB_COUNT; i++) {
       const s = RND2() * L;
       const side = RND2() < 0.5 ? -1 : 1;
@@ -916,19 +1184,25 @@ export class Scenery {
       e.set(0, RND2() * Math.PI * 2, 0);
       q.setFromEuler(e);
       const sx = 0.7 + RND2() * 0.9;
-      sc.set(sx, 0.6 + RND2() * 0.6, sx * (0.7 + RND2() * 0.5));
+      const sy = 0.6 + RND2() * 0.6;
+      const sz = sx * (0.7 + RND2() * 0.5);
+      // F3：花压扁成低矮花丛堆（RND2 抽取次数不变 ⇒ 位置逐点不变）
+      const isFl = flowerIdx[i] >= 0;
+      sc.set(isFl ? sx * 0.85 : sx, isFl ? sy * 0.55 : sy, isFl ? sz * 0.85 : sz);
       if (inPitLane(s, lateral)) sc.set(0, 0, 0);
       m.compose(p, q, sc);
       shrubs.setMatrixAt(i, m);
     }
-    // 花丛色：粉/白/黄/紫；灌木绿：HSL 微抖动
-    const RND3 = makeLcg(0x1f3a5c);
-    const FLOWER_HEX = [0xe58bb0, 0xf2efe6, 0xe8c04a, 0xa98bc0];
+    // F1 逐实例色抖动（均值对齐改前常量色：见下方自证；灌木绿只抖明度不改色相）
+    const CR = makeLcg(0x2b7e41); // 独立种子：只抖动，不动任何既有序列
     for (let i = 0; i < SHRUB_COUNT; i++) {
-      if (RND3() < 0.28) {
-        col.setHex(FLOWER_HEX[Math.floor(RND3() * FLOWER_HEX.length) % FLOWER_HEX.length]);
+      const fi = flowerIdx[i];
+      if (fi >= 0) {
+        col.setHex(FLOWER_HEX[fi]);
+        jitterRelL(col, CR, 0.04, 0.1, 0.1); // 相对亮度 ±10%（原 ±0.06 绝对 ≈ -24%..+29%）
       } else {
-        col.setHex(0x51603f); // 灌木绿：保持原观感，避免整片色相偏移
+        col.setHex(0x51603f); // 灌木绿：保持色相（dH=0），只抖相对亮度 ±10%
+        jitterRelL(col, CR, 0, 0, 0.1);
       }
       shrubs.setColorAt(i, col);
     }
@@ -939,11 +1213,32 @@ export class Scenery {
 
     /* ── 草簇（|x|∈[12,20]，~800，1 DC）────────────────────────────────
      * R5：现代弯窗口内推出到护栏后 `max(12+RND2*8, guardrailLateral(s)+0.6)`
-     * （护栏 14.5 ⇒ 草簇 ≥15.1，内缘 14.8>14.5 不穿模）；急弯保持 [12,20]。 */
+     * （护栏 14.5 ⇒ 草簇 ≥15.1，内缘 14.8>14.5 不穿模）；急弯保持 [12,20]。
+     *
+     * V116 · 「草簇读作同色塑料钉板」修复（零 tri 零 DC）：
+     *   机理：800 束此前**共用一个常量材质色 0x8a8a54**（全文件无一处 setColorAt），
+     *     4 tri / 平面法线 / receiveShadow=false；|lat| 从 12.4m 起 = **离路缘最近的植被**，
+     *     15m 处 14~32px 的同色锥阵。这是全植被里唯一漏掉逐实例抖动的一类（灌木/树冠都有）。
+     *   C1 `setColorAt` 抖动 `jitterRelL(dH=0.06, dS=0.12, k=0.10)`（基色仍 0x8a8a54，材质转白）；
+     *      **实测相对亮度 −18.2%..+13.3%、均值 −2.87%（非中性！）**；
+     *   C2 `grassGeo` 竖直顶点色渐变（底 0.76 / 顶 1.05 + 逐顶点位置哈希 ±4%，面积加权 −14.2%）——
+     *     草尖提亮读作逆光透光，草根压暗补 receiveShadow=false 的缺失接触暗部。
+     *   ⚠ **总压暗 = 顶点色 −14.2% × instanceColor 均值 −2.87% ⇒ −16.6%**（有效反照率
+     *     0.2422→0.2019，sRGB8 135→124）。两个乘子是分开的，不能只报顶点色那一个。
+     *   ⚠ 草只绕 Y 旋转 ⇒ 局部 Y = 世界 Y，竖直渐变成立。
+     *   ⚠ 独立 LCG（GR），不追加消费 RND2 序列 ⇒ 800 束位置逐点不变。 */
     const grassGeo = new THREE.ConeGeometry(0.22, 0.5, 4, 1, true);
     grassGeo.translate(0, 0.25, 0); // 底面对齐地面
+    // V116 · C2（**面积加权**口径定参，bot 0.60→0.76）：面积加权 −24.9%(0.60) → **−14.2%(0.76)**；
+    //   顶点计数口径**低估 1.51×**（(1−0.8583)/(1−0.9062)；锥尖 5 份重复顶点 + 零面积退化三角），
+    //   不可用于定参。叠加 instanceColor 抖动均值 −2.87% ⇒ 总压暗 **−16.6%**。
+    paintVerticalGradient(grassGeo, 0.76, 1.05, 0.04, 5.7);
     this.geometries.push(grassGeo);
-    const grassMat = new THREE.MeshStandardMaterial({ color: 0x8a8a54, roughness: 0.95 });
+    const grassMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff, // V116 · C1：本色改由 instanceColor 承载（均值 = 原 0x8a8a54）
+      roughness: 0.95,
+      vertexColors: true
+    });
     this.materials.push(grassMat);
     const GRASS_COUNT = 800;
     const grass = new THREE.InstancedMesh(grassGeo, grassMat, GRASS_COUNT);
@@ -964,7 +1259,14 @@ export class Scenery {
       m.compose(p, q, sc);
       grass.setMatrixAt(i, m);
     }
+    const GR = makeLcg(0x5d2f91); // 独立种子（C1）
+    for (let i = 0; i < GRASS_COUNT; i++) {
+      col.setHex(0x8a8a54);
+      jitterRelL(col, GR, 0.06, 0.12, 0.1);
+      grass.setColorAt(i, col);
+    }
     grass.instanceMatrix.needsUpdate = true;
+    if (grass.instanceColor) grass.instanceColor.needsUpdate = true;
     grass.computeBoundingSphere();
     group.add(grass);
 
