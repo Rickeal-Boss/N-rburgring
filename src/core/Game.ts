@@ -235,6 +235,21 @@ export class Game {
     | undefined;
   private readonly viewHash = /[#&]view=([a-zA-Z]+)/.exec(window.location.hash)?.[1] as CameraMode | undefined;
   private readonly topCam = /[#&]topcam=([\d.]+),([\d.]+)/.exec(window.location.hash);
+  /** V117 QA：`#cam=s,lat,y,ts,tlat,ty[,fov]` 自由相机（**DEV only**，参数为**赛道坐标**）。
+   *  为什么需要：`#view=` 只收 `CYCLE_VIEWS` 四档（chase/hood/cabin/side，全锚在车上），
+   *  `#topcam` 只能车后上方 ⇒ 花丛（150 株 / 20.8km，平均 139m 一株）、草簇（14~32px）、
+   *  树冠近景、kerb 剖面、里程牌牌面 这些**近景取证**全部给不出机位。
+   *  赛道坐标（s, lat, y）经 `track.toWorld(lat, y, s)` 转世界，省掉「先算世界坐标」这一步。
+   *  每帧在 `rig.update` 之后覆写 position/lookAt（与 `applyTopCam` 同一通道、同帧覆盖 rig 的写值），
+   *  不写 `near`（near 由 POSE 每帧写）⇒ 不碰 `frameZunjieV800LuxuryMPVCamera` 的 near 契约。
+   *  生产构建里 `import.meta.env.DEV` 为常量 false ⇒ 整块被摇树删除、零开销。 */
+  private readonly freeCam = import.meta.env.DEV
+    ? /[#&]cam=([-\d.]+),([-\d.]+),([-\d.]+),([-\d.]+),([-\d.]+),([-\d.]+)(?:,([\d.]+))?/.exec(
+        window.location.hash
+      )
+    : null;
+  /** 上次已应用的 fov（避免每帧 updateProjectionMatrix） */
+  private freeCamFov = -1;
   /** QA：`#s=<米>` 直接把车放到指定弧长（截图/分段目检用） */
   private readonly teleportS = /[#&]s=([\d.]+)/.exec(window.location.hash)?.[1];
   /** QA：`#offlat=<米>` 自动驾驶目标横向偏移（压路缘/草地极端工况测试，默认 0 中心线） */
@@ -917,6 +932,7 @@ export class Game {
     // ---- 相机 ----
     this.rig.update(dt, focus, this.phase !== 'menu' ? absSpeed : 0, this.car.root.quaternion);
     this.applyTopCam();
+    this.applyFreeCam();
     this.env.update(this.rig.camera.position);
     this.car.updateSteeringGate?.(this.rig.camera);
     this.applyVisibility?.({ interior: isInteriorMode(this.rig.mode) });
@@ -1015,6 +1031,25 @@ export class Game {
     const p = this.car.root.position;
     this.rig.camera.position.set(p.x - d * 0.7, p.y + h, p.z - d * 0.7);
     this.rig.camera.lookAt(p.x, p.y, p.z);
+  }
+
+  /** QA：`#cam=s,lat,y,ts,tlat,ty[,fov]` 自由相机（DEV only，赛道坐标；见字段注释） */
+  private applyFreeCam(): void {
+    const m = this.freeCam;
+    if (!m) return;
+    const track = getTrack();
+    const p = track.toWorld(Number(m[2]), Number(m[3]), Number(m[1]));
+    this.rig.camera.position.set(p.x, p.y, p.z);
+    const t = track.toWorld(Number(m[5]), Number(m[6]), Number(m[4]));
+    this.rig.camera.lookAt(t.x, t.y, t.z);
+    if (m[7] !== undefined) {
+      const fov = Number(m[7]);
+      if (fov !== this.freeCamFov) {
+        this.freeCamFov = fov;
+        this.rig.camera.fov = fov;
+        this.rig.camera.updateProjectionMatrix();
+      }
+    }
   }
 
   private onImpact(strength: number, x: number, y: number, z: number): void {
