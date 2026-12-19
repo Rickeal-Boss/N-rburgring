@@ -745,6 +745,43 @@ function jitterRelL(col: THREE.Color, rnd: () => number, dH: number, dS: number,
  * IcosahedronGeometry 是**非索引**（同一角点有 3 份重复顶点），位移必须以「位置」为
  * 输入而非顶点序号 ⇒ 同一角点的 3 份重复顶点得到相同位移，**不裂开**。
  */
+/**
+ * V118 · 草簇几何：单锥 → **3 片交叉窄三角叶**。
+ *
+ * 真机定名（`#cam=` 近景 1~2m）：`ConeGeometry(0.22, 0.5, 4, 1, true)` 是一个 0.5m 高的
+ * 纯色四棱锥 ⇒ 读作「黄色金字塔」（截图 `.qa/nr/v116/v118_flowers.png` 梁下那个黄锥）。
+ * 真实草丛是若干细长叶片。
+ *
+ * 3 片按 60° 间隔交叉、每片外倾 0.10m，叶根宽 0.09m、叶尖收窄到一点 ⇒ **3 tri/株**
+ * （原 4 tri/株 ⇒ 800 株**反而少 800 tri**）。材质必须 `side: DoubleSide`（单面片背面
+ * 会被剔除），法线取片法向（平直着色），配合 `paintVerticalGradient` 的草根压暗/草尖提亮。
+ * ⚠ 顶点位置确定性（无随机）⇒ 每株形状相同，靠实例的缩放/朝向抖动打破重复（既有行为）。
+ */
+function makeGrassTuftGeo(): THREE.BufferGeometry {
+  const H = 0.5;
+  const Wb = 0.09;
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const uvs: number[] = [];
+  for (let k = 0; k < 3; k++) {
+    const a = (k * Math.PI) / 3 + 0.25;
+    const ca = Math.cos(a);
+    const sa = Math.sin(a);
+    const px = -sa * Wb;
+    const pz = ca * Wb;
+    const tx = ca * 0.1;
+    const tz = sa * 0.1;
+    positions.push(px, 0, pz, -px, 0, -pz, tx, H, tz);
+    for (let v = 0; v < 3; v++) normals.push(ca, 0, sa);
+    uvs.push(0, 0, 1, 0, 0.5, 1);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  return g;
+}
+
 function hash3(x: number, y: number, z: number): number {
   const s = Math.sin(x * 127.1 + y * 311.7 + z * 74.7) * 43758.5453;
   return s - Math.floor(s);
@@ -1288,8 +1325,8 @@ export class Scenery {
      *     0.2422→0.2019，sRGB8 135→124）。两个乘子是分开的，不能只报顶点色那一个。
      *   ⚠ 草只绕 Y 旋转 ⇒ 局部 Y = 世界 Y，竖直渐变成立。
      *   ⚠ 独立 LCG（GR），不追加消费 RND2 序列 ⇒ 800 束位置逐点不变。 */
-    const grassGeo = new THREE.ConeGeometry(0.22, 0.5, 4, 1, true);
-    grassGeo.translate(0, 0.25, 0); // 底面对齐地面
+    // V118 · 单锥 → 3 片交叉窄三角叶（见 makeGrassTuftGeo 注释）。几何底面已 y=0，无需 translate。
+    const grassGeo = makeGrassTuftGeo();
     // V116 · C2（**面积加权**口径定参，bot 0.60→0.76）：面积加权 −24.9%(0.60) → **−14.2%(0.76)**；
     //   顶点计数口径**低估 1.51×**（(1−0.8583)/(1−0.9062)；锥尖 5 份重复顶点 + 零面积退化三角），
     //   不可用于定参。叠加 instanceColor 抖动均值 −2.87% ⇒ 总压暗 **−16.6%**。
@@ -1298,7 +1335,9 @@ export class Scenery {
     const grassMat = new THREE.MeshStandardMaterial({
       color: 0xffffff, // V116 · C1：本色改由 instanceColor 承载（均值 = 原 0x8a8a54）
       roughness: 0.95,
-      vertexColors: true
+      vertexColors: true,
+      // V118 · 交叉单面片必须双面渲染（否则背面叶被剔除，草簇只剩一半）
+      side: THREE.DoubleSide
     });
     this.materials.push(grassMat);
     const GRASS_COUNT = 800;
