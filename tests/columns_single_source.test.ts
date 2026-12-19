@@ -38,6 +38,18 @@ describe('V83 单一真源：GRID_COLS / Landscape.COLUMNS / columns.COLUMNS 同
 
 describe('V84 真实网格顶点（landscapeVertex = Landscape Pass-1 生成式，构造与测试共用）', () => {
   it('真实网格顶点 y = terrainHeight(i·step, COLUMNS[c])（<1e-3，全 ring×列）', () => {
+    // ⚠ 第三参 timeout=20000ms（V115 root cause，与 tests/v90_halfwidth.test.ts:106-111 同一约定）：
+    // ① 循环内 **15,504 次 expect**（i=0..n 共 969 次迭代 × |COLUMNS|=16）—— 纯 CPU 密集。
+    //    数字可复算：SUED_TRACK_LENGTH 7747 / spacing 8 ⇒ n=968（实测 track.length=7746.94）、
+    //    src/track/columns.ts 的 COLUMNS 16 项 ⇒ 969×16 = 15504。**不是 3750**（早前口径
+    //    按 16 列以外的假设估的，已按实测更正）。
+    // ② 四次实测（同机、同一用例）：孤立单跑 **1370ms**（余量 3.6×）/ `npm test` 全量 fork 池
+    //    并行 **6362ms**（默认 5s 线 ⇒ 超时红）/ 把 V115 新测试移出、回到 24 文件基线
+    //    **6125ms**（⇒ 与 V115 无关，是既存脆弱点）/ 显式 20s 线内并行 **4574ms** 通过
+    //    （只比 5000ms 低 8.5%，争用系数 3.3×~4.6× 浮动 ⇒ 5s 默认线对该用例永远不可靠）。
+    // ③ 断言本身恒绿（maxErr = 0.000000）：本条治的是**超时**，不是断言。
+    // 勿放宽阈值（<1e-3 是好的，实测 0）、勿改 toBeCloseTo、勿改成全局 testTimeout（会把
+    // 真正挂死的用例从 5s 藏到 20s，且回归面 25 文件）。
     setTrackMode('suedschleife');
     const track = getTrack();
     const spacing = 8;
@@ -55,7 +67,7 @@ describe('V84 真实网格顶点（landscapeVertex = Landscape Pass-1 生成式�
       }
     }
     console.log('[cols] 真实网格顶点 y vs terrainHeight maxErr =', maxY.toFixed(6), '（V84 锁 <1e-3）');
-  });
+  }, 20000);
 
   it('顶点水平位置复现轨道水平右向（Landscape Pass-1 pos 生成式，<1e-3）', () => {
     setTrackMode('suedschleife');

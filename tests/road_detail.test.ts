@@ -136,6 +136,18 @@ describe('V76 路肩剖面 · 渲染/物理同源（唯一真源 shoulderSurface
   });
 
   it('8.4~8.85 路缘外立面窄带：物理 − 渲染 ∈ (0, 0.17]', () => {
+    // ⚠ 第三参 timeout=20000ms（V115 root cause，与 tests/v90_halfwidth.test.ts:106-111、
+    // 以及**本文件下一条 it**（「全程连续无 Y 台阶」30s）同一约定）：
+    // ① 循环体 `for (lat = 8.4+1e-4; lat <= 8.85; lat += 1e-4)` 每次迭代 **4500 次** × 4 个 s
+    //    ⇒ **18,020 次 surfaceHeight / 18,028 次 expect**（已复算：每 s = 3+1+4500+1 次
+    //    surfaceHeight、6+4500+1 次 expect；数字不是估的，别改成"≈1.8 万"以外的口径）。
+    //    纯 CPU 密集（surfaceHeight 内部走 terrainHeight/gridInterp），不是 I/O。
+    // ② 实测（同机）：孤立单跑 **909ms** / `npm test` 全量 fork 池并行 **>5000ms（争用 >5.5×）**
+    //    ⇒ 默认 5s 线必红 / 显式 20s 线内通过。
+    // ③ 因果证据（防被当成"随手调大"）：把上面 columns_single_source 那条超时修好之后，
+    //    **本条仍然红**，而那条在同两次红跑里都是 ✓ 2630ms 通过 ⇒ 这是**另一条**既存脆弱点，
+    //    不是同一个用例的余波。
+    // 断言（∈ (0, 0.17]）与扫描步长一个字节未动：本条治的是**超时**，不是断言。
     const track = getTrack();
     for (const s of [0, 5000, 10000, 17200]) {
       const f = track.at(s);
@@ -154,7 +166,7 @@ describe('V76 路肩剖面 · 渲染/物理同源（唯一真源 shoulderSurface
       // 8.85 处与剖面逐位相等（混合带终点 ⇒ 渲染值）
       expect(Math.abs(surfaceHeight(s, 8.85) - f.center.y - shoulderSurfaceY(8.85))).toBeLessThan(1e-6);
     }
-  });
+  }, 20000);
 
   it('全程连续无 Y 台阶（8.0→13.2 @0.1mm 扫描，单步 <1e-3）', () => {
     // ⚠ 0.1mm × 5.2m × 4 s 值 ≈ 20.8 万次 surfaceHeight（其中 ~30% 经 terrainHeight/gridInterp），

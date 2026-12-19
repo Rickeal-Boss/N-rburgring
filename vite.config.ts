@@ -2,7 +2,7 @@
 //   用 vite 的 defineConfig 会被 tsc 判「对象字面量只能指定已知属性」（vite.config.ts 在
 //   tsconfig 的 include 里，属于 `npm run build` 的 `tsc --noEmit` 门禁范围）。
 //   'vitest/config' 导出的是 vite UserConfig 的超集，build 段行为完全一致。
-import { defineConfig } from 'vitest/config';
+import { configDefaults, defineConfig } from 'vitest/config';
 
 // three@0.186.1 的 package.json exports 已内置 "three/addons/*" 映射，
 // 无需额外 alias；base 用相对路径便于静态托管。
@@ -73,7 +73,24 @@ export default defineConfig({
    * 若仍 OOM ⇒ 走 F1 ②号预案（改 r32_zone.test.ts 用 low 档 Castle，见该文件注释）。
    */
   test: {
-    pool: 'forks'
+    pool: 'forks',
+    /**
+     * V115 · 把 `.qa/` 排除出测试集。
+     *
+     * 根因：`.qa/` 是 **.gitignore 的 QA 暂存区，但 vitest 不看 .gitignore** —— 谁往
+     * `.qa/` 放一个 `*.test.ts`，它就会被**静默收进测试集**、改变基线用例数
+     * （实测：我放了一个一次性探针，`npx vitest list` 从 **316 → 317** 用例）。
+     * 这类「基线数字被悄悄改掉」正是本仓反复出过的那一类静默回归，故在此根治。
+     *
+     * ⚠ 必须 `...configDefaults.exclude` 展开：vitest 的 `test.exclude` 是**整体覆盖**
+     * 而不是追加 —— 直接写一条只含 .qa 的 exclude，会把默认排除表（node_modules、dist、
+     * .idea/.git/.cache/.output/.temp 等隐藏目录、各类 *.config.* 构建配置）**整张丢掉**，
+     * node_modules 里的测试会被重新收进来。这里只**追加** `.qa` 这一个递归 pattern。
+     *
+     * （⚠ 本注释刻意不写 glob 字面量：块注释里出现 星号+斜杠 会提前终止注释 —— 我第一次
+     *  写进来时就踩了，tsc 报「Unterminated template literal」、`vitest list` 掉到 27。）
+     */
+    exclude: [...configDefaults.exclude, '**/.qa/**']
   },
   build: {
     target: 'es2022',
