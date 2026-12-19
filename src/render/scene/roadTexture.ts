@@ -467,8 +467,17 @@ export function armcoTexture(anisotropy: number): THREE.CanvasTexture {
     // V96 · 描边 alpha 直接引用契约常量 RUST_EDGE_ALPHA（数值即契约，防 *0 抵消仍绿）
     ctx.strokeStyle = `rgba(96,74,52,${RUST_EDGE_ALPHA.toFixed(3)})`;
     ctx.lineWidth = SHARP_STROKE_PX; // V99 · 锈斑锐边描边拆常量（V98 起 2px；SHARP_STROKE_PX 独立于车辙暗线）
+    // V118 · 闭合环 → 两段弧：`#cam=` 近景（1~2m，梁 0.40m 高）下 2px **闭合**椭圆读作
+    //   「咖啡渍圆环」（贴图 dump 实证：`guardrail-beam.png` 上十几个棕色描边圆环）。
+    //   锈蚀凸缘在真实护栏上是断续局部边缘。角度由 i 确定性派生、**不新增 rustRng() 调用**
+    //   ⇒ rust 序列逐位不变；strokeStyle/lineWidth 不变 ⇒ 局部单点差 >40 仍由描边承载。
+    const ra0 = Math.PI * (0.15 + ((i * 7) % 10) * 0.07);
+    const rspan = Math.PI * (0.30 + ((i * 3) % 5) * 0.10);
     ctx.beginPath();
-    ctx.ellipse(cx, cy, r, r, 0, 0, Math.PI * 2);
+    ctx.ellipse(cx, cy, r, r, 0, ra0, ra0 + rspan);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, r * 0.98, r * 0.98, 0, ra0 + rspan + Math.PI * 0.2, ra0 + rspan + Math.PI * 0.2 + rspan * 0.7);
     ctx.stroke();
   }
 

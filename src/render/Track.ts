@@ -884,11 +884,23 @@ export function kerbTexture(anisotropy = ROAD_TEX_ANISOTROPY): THREE.CanvasTextu
     const g = Math.floor(158 + wear() * 52);
     ctx.fillStyle = `rgba(${g},${g - 6},${g - 12},${(KERB_WEAR_ALPHA_BASE + wear() * 0.14).toFixed(3)})`;
     ctx.beginPath();
-    ctx.ellipse(wx, wy, wr, wr * (0.5 + wear() * 0.8), 0, 0, Math.PI * 2);
+    const ry = wr * (0.5 + wear() * 0.8);
+    ctx.ellipse(wx, wy, wr, ry, 0, 0, Math.PI * 2);
     ctx.fill();
-    // V95 · 磨损斑锐利描边（复用既有椭圆路径，读作露底石屑锐边）
+    // V118 · 闭合环 → 两段弧：`#cam=` 近景（1~2m）下 2px **闭合**椭圆描边读作「咖啡渍圆环」
+    //   （真机 `.qa/nr/v116/v117b_kerb_close.png`）。真实「露底石屑锐边」是断续的局部边缘、
+    //   不是完整圆。改成两段随机弧（长 0.28π~0.72π、起始角确定性派生），保留同一
+    //   strokeStyle/lineWidth ⇒ 「局部单点差 >40」仍由描边承载；角度由 i 派生、**不新增
+    //   wear() 调用** ⇒ wear LCG 序列逐位不变。
     ctx.strokeStyle = `rgba(120,112,104,${KERB_WEAR_EDGE_ALPHA.toFixed(3)})`;
     ctx.lineWidth = SHARP_STROKE_PX; // V99 · 磨损斑锐边描边拆常量（V98 起 2px；SHARP_STROKE_PX 独立于车辙暗线）
+    const a0 = Math.PI * (0.2 + ((i * 7) % 10) * 0.06);
+    const span = Math.PI * (0.28 + ((i * 3) % 5) * 0.11);
+    ctx.beginPath();
+    ctx.ellipse(wx, wy, wr, ry, 0, a0, a0 + span);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.ellipse(wx, wy, wr * 0.97, ry * 0.97, 0, a0 + span + Math.PI * 0.2, a0 + span + Math.PI * 0.2 + span * 0.75);
     ctx.stroke();
   }
 
