@@ -78,7 +78,14 @@ const FAMILY_OF: Readonly<Record<string, Family>> = {
   wall: 'ashlar',
   grey: 'ashlar',
   pave: 'ashlar',
-  roof: 'ashlar',
+  /* V128 · `roof` 由 ashlar 改投 dark（屋顶/瓦面读作深色）。
+   * 机理（真机 s=3850 主视角，远景塔楼 = `landmark-ashlar-far`，664~810m）：
+   *   ashlar 256² 代表 4m ⇒ texel 15.6mm；750m 处 px/m = 783/(2·750·tan27.5°) = 1.003
+   *   ⇒ **1 texel = 0.0157px（每屏幕像素平均 64 texel）** ⇒ 贴图在该距离只能是纯色；
+   *   而 `roof→ashlar` 让**平顶与墙同色** ⇒ 轮廓内明度近乎常数 = "米色纸板盒"。
+   *   改投 dark（1a1714）后顶部整块变深 ⇒ 读作"石墙 + 深色瓦顶"。
+   * ⚠ castleKit 里 'roof' 共 15 处（hall/castle/gate）⇒ 近景大门（s=200/7500）顶也会变深，已目检。 */
+  roof: 'dark',
   marble: 'ashlar',
   gold: 'gold',
   agedGold: 'gold',
@@ -522,11 +529,28 @@ export class Landmarks {
     };
     for (const f of FAMILIES) this.materials.push(mats[f]);
 
-    const submit = (name: string, fam: Family, parts: THREE.BufferGeometry[], castShadow: boolean): void => {
+    /* V128 · far 组专用 ashlar 材质（**零 DC**：`landmark-ashlar` 与 `landmark-ashlar-far` 本就是
+     * 两个独立 mesh ⇒ 换材质不增 mesh/DC，只多一个 program）。
+     * 依据：远景地标在 664~810m，px/m ≈ 1.0 ⇒ 只能读**色调**，读不出砖缝（texel 0.0157px）。
+     * 原 `e5dcd9`（米白）在漫射光下读作"米色纸板"；压到 `b9b2a8`（灰石）+ roughness 0.90。
+     * **近景组保持 e5dcd9 不动**（s=200/7500 的路边大门）。
+     * ⚠ clone 共享 map 引用 ⇒ 不动贴图、不动 fixture。 */
+    const ashlarFarMat = mats.ashlar.clone() as THREE.MeshStandardMaterial;
+    ashlarFarMat.color.setHex(0xb9b2a8);
+    ashlarFarMat.roughness = 0.9;
+    this.materials.push(ashlarFarMat);
+
+    const submit = (
+      name: string,
+      fam: Family,
+      parts: THREE.BufferGeometry[],
+      castShadow: boolean,
+      matOverride?: THREE.Material
+    ): void => {
       if (parts.length === 0) return;
       const geo = mergeSafe(parts);
       this.geometries.push(geo);
-      const mesh = new THREE.Mesh(geo, mats[fam]);
+      const mesh = new THREE.Mesh(geo, matOverride ?? mats[fam]);
       mesh.name = `landmark-${name}`;
       mesh.castShadow = castShadow;
       mesh.receiveShadow = fam !== 'flame';
@@ -551,7 +575,7 @@ export class Landmarks {
     // shadow pass，但门楼 35×55m 远超 shadow 相机 ±10m 横截面视锥，永远被 clip、
     // 永不投影 —— 永久无效成本）。拱门投影由 buildGateShadows() 静态烘焙贴花补偿。
     submit('ashlar', 'ashlar', near.ashlar, false);
-    submit('ashlar-far', 'ashlar', far.ashlar, false);
+    submit('ashlar-far', 'ashlar', far.ashlar, false, ashlarFarMat); // V128 · far 专用压暗材质
     submit('gold', 'gold', [...near.gold, ...far.gold], false);
     submit('dark', 'dark', [...near.dark, ...far.dark], false);
     submit('flame', 'flame', [...near.flame, ...far.flame], false);
