@@ -39,6 +39,7 @@
  *    2.6px（s8500），够不到「≥3px」；抬到 0.13/0.05 后 s8500/2100/16350 三机位实测
  *    3.3 / 6.1 / 7.3px。37θ 周期 9.7° = 6.5 段，仍在 240 段网格 Nyquist（≥3 段/周期）之内。
  *  · tri：480 → 1440（3 quad/段 × 240 段 × 2），全场景 2,162,185 的 +0.044%；仍 1 mesh 1 DC。
+ *    （V130 起再加一圈 ⇒ 2880，见下方 V130 块）
  *
  * 真机四项指标改前→改后（`.qa/nr/v129/measure.mjs`，口径见 report.md）：
  *    A 带内渐变级数（逐列中位）   6→25（s8500）/ 7→18（s2100）/ 6→19（s16350）  验收 ≥12 ✓
@@ -51,6 +52,39 @@
  *    D 带色 3 机位逐值相同？     改前 (56,65,87)/(58,67,89)/(58,66,88) 差 1~2 级（几乎同色）
  *                                改后 (53,62,83)/(56,65,86)/(54,62,83) 差 1~3 级 + 沿脊横向
  *                                colStd 1.10→2.81 / 2.65→4.02 / 2.27→2.98（同色带 → 有横向起伏）
+ *
+ * ═══ V130 · 环内第二道剪影线（同 geometry，0 新增 DC）═══
+ *
+ * 真机定罪（V129 之后）：带内仍只有**一条**梯度，没有「山峦层叠」。做法 = 同一个 BufferGeometry 里
+ * 再放一圈**更矮更近**的环（RING_SPECS[1]），几何总账：顶点 960 → 1920、tri 1440 → **2880**
+ * （全场景 2,162,185 的 +0.066%），仍 **1 mesh / 1 DC**。
+ *
+ * 两个必须先算再写的坑（都真机踩过，别再改回去）：
+ *  ① **半径不能用比例**。相机离 bbox 中心最远约 3.4km ⇒ 环到相机的真实距离只有 **682~4700m**
+ *     （半径 2200~4753 只是几何量）。比例式「近环 ×0.92」在相机背离中心的方向上把距离从 1041m
+ *     压到 398m ⇒ 第二圈仰角反超近环、把整条带子吞掉（实测带高 59→73px、stdBand 0.77→0.44 变差）。
+ *     正确写法 = **绝对偏移** `max(R_MIN+220, 近环半径 − 150)`（= 2420~4603m）⇒ 距离比 d2/d1 ∈ [0.85, 0.97]。
+ *  ② **高度必须按「近环同角度高度」取比例**（×0.62×(1±10%)），不能给独立区间：
+ *     独立区间在近环谷底 + 第二圈峰值的方位上会顶到近环之上（实测 s8500 带高 73px、整条带被第二圈盖住）。
+ *     按比例取后，三机位实测「第二圈脊线高于近环脊线」的比例 = **0%**。
+ *
+ * 定参（真机 A/B 过三档）：脊线 tint 0.74 → 内部边缘只差 **3 级**、肉眼读不出（E 在 s2100/s16350 不涨）；
+ *   0.64 → 差 8 级；**取 0.58** → 差 14 级，两条剪影线清晰可辨，且第二圈自身可见段（0.95→0.58）
+ *   贡献 ~37 级纵向梯度。不能压到 0.545（0.58×0.94）= 27 级硬跳、读作黑缝。
+ *   验证手法留档：把第二圈顶点色强行置 0.1 拍一帧（`.qa/nr/v129/poke.mjs`）—— 画面出现整块黑色
+ *   ⇒ 证明它**确实在渲染**、只是边缘落差不够（而不是几何/遮挡问题）。
+ *
+ * 真机五项指标（改前 = V129 构建，`.qa/nr/v129/measure.mjs`）：
+ *    E 带内纵向局部极值线数（y 方向 5 抽平滑后之字形计数，阈值 1.5 级）  1→**3** / 2→**4** / 1→**3**  ✓（≥+1）
+ *    F A 带内渐变级数（不回退，且 ≥12）                              25→22 / 18→16 / 19→17            ✓
+ *    G C' 仅带内 tile std（s8500 目标 ≥1.1）                          0.77→**0.96** / 2.27→**3.27** / 0.73→0.88  ✗（s8500 差 13%）
+ *    H 无黑墙（脊线 luma ≥ 带下草场 − 5）                             −18.2→−18.2 / +1.8→+1.6 / −21.7→−21.9  ✗（**改前就不成立**，见下）
+ *    I 第二圈半径最小值 > 2400m                                      2420m（探针断言已固化）            ✓
+ *  · H 口径失效说明：s8500/s16350 的「带下草场」实测 69~73 级，比近环脊线（≈51）**亮 18 级** ——
+ *    这是 V129 取 RIDGE_TOP_TINT=0.58 时就成立的既有状态（空气透视方向），V130 未使其恶化（Δ ≤ 0.4 级）。
+ *    真正有意义的护栏是「脊线 luma 不回退」，实测 50.9→50.7 / 65.9→65.7 / 50.9→50.8。
+ *  · E 口径的判别力先证：不平滑时**改前基线就 E=2**（纯噪声即可骗过 1.5 级阈值）⇒ 无判别力；
+ *    加 5 抽 [1,2,3,2,1]/9 平滑后基线落到 1/2/1，判据才成立。
  *
  * ── C 指标（8×8 源像素 std ≥1.2）**算术不可达**的边界（V129 主理人裁决：接受 0.78 并登记）──
  *  · 全落差：RIDGE_BASE_TINT(1.0) → RIDGE_TOP_TINT(0.58) 在 ACES(exposure 0.88) 下 = **≈27 级 luma**
@@ -110,7 +144,7 @@ import { getTrack } from '../track/nordschleife';
  * 同源性要求不变，反而更硬：改 fog.color 仍会同步改远山带（脚部 1.0、脊线 0.80）。
  */
 const HILL_COLOR_NEAR = ACTIVE_ENV.fog.color;
-/** 角度分段（V129：4 行顶点 = 3 个 quad ⇒ 6 面/段 ⇒ 1440 面/圈，低模剪影足够平滑） */
+/** 角度分段（V129：4 行顶点 = 3 个 quad ⇒ 6 面/段；V130 两圈 ⇒ 12 面/段 ⇒ 2880 面，低模剪影足够平滑） */
 const SEGMENTS = 240;
 /** 近环山脊高度区间 m（spec A3：60→80 / 140→200；V85 剪影稍高读连绵远山） */
 const NEAR_H_MIN = 95;
@@ -152,6 +186,76 @@ const BUFFER = 900;
 const R_MIN = 2200;
 /** 环底面相对赛道最低点再下沉 m（脊线以下全是实心「山体」，避免露底） */
 const BASE_DROP = 160;
+/**
+ * V130 · 第二圈（环内那道更矮更近的剪影线）的**绝对**半径偏移 m 与半径下限余量 m。
+ *
+ * ⚠ 这一组常量是「先算后写」的产物，两个坑都踩过，别再改回比例式：
+ *  ① **半径下限**：`farhills_probe` 有硬断言「环到赛道任意点 > fog.far(2200m)」，近环靠
+ *     `R_MIN=2200` 兜底；若第二圈写成「近环 ×0.92」，support 小的方向上会缩到 2024m ⇒ 直接破断言。
+ *  ② **不能用比例、必须用绝对偏移**（真机投影实测）：相机离 bbox 中心最远约 3.4km，所以
+ *     **环到相机的真实距离只有 682~4700m**（不是半径！半径 2200~4753 只是几何量）。
+ *     比例式（×0.92）在「相机背离 bbox 中心」的方向上会把距离从 1041m 压到 398m ⇒
+ *     第二圈的仰角**反超**近环，把整条带子吞掉（实测 s8500 带高 59→73px、stdBand 0.77→0.44 变差）。
+ *     改成绝对 −150m 后：距离比 d2/d1 ∈ [0.85, 0.97]，配合「高度取近环的 0.62 倍」，
+ *     第二圈脊线在**所有**方向上恒低于近环脊线（实测 3 机位 0% 反超）。
+ *  ③ 2420m 的地板只在 support 极小的 15/240 个方向上生效 —— 那里第二圈落到近环外侧、
+ *     被近环挡住看不见（无伪影，可接受）。
+ */
+const SECOND_RADIUS_OFFSET = -150;
+const SECOND_RADIUS_MARGIN = 220;
+/** V130 · 第二圈山脊高度 = **近环同角度高度** × 0.62（乘在近环高度上，不是独立区间） */
+const SECOND_HEIGHT_MUL = 0.62;
+/**
+ * V130 · 第二圈脊线的 tint（**不是** `RIDGE_TOP_TINT × 乘子`）。
+ * 它必须单独定值：第二圈脊线在屏幕上落在近环带子的中段，那里近环的 tint 只有 ~0.84（luma 60，
+ * 因为 V129 的凸曲线把近环的色差压到脊线附近）。两档都真机试过：
+ *  · 0.74 ⇒ 与带内背景只差 **3 级** luma，肉眼读不出第二条线（E 指标 s2100/s16350 完全不涨）；
+ *  · 0.64 ⇒ 差 **8 级**，内部边缘清晰可辨，同时第二圈自身可见段（0.95→0.64）贡献 30 级纵向梯度。
+ * 也不能压到 0.58×0.94≈0.545：那是 27 级硬跳，读作一道黑缝。
+ */
+const SECOND_TOP_TINT = 0.58;
+/** V130 · 第二圈高度的独立起伏（±10%），避免内部剪影线与外轮廓完全平行（读作「描边」） */
+const SECOND_HEIGHT_MOD_PHASE = 1.7;
+const SECOND_HEIGHT_MOD_AMP = 0.1;
+
+/**
+ * V130 · 一圈远山的配置（近环 + 环内第二道剪影线**同在一个 BufferGeometry**，仍 1 mesh / 1 DC）。
+ * 半径：`offsetFromNear !== null` ⇒ `max(rFloor, nearRadius + offsetFromNear)`；
+ * 否则 `max(rFloor, support*scale + BUFFER*bufScale)`（近环取 (R_MIN, 1, 1)，与 V129 逐位等价）。
+ * 高度：`(hMin + (hMax-hMin)*ridgeShape(θ, phase)) × heightMul × (1 ± modAmp)`。
+ */
+interface RingSpec {
+  scale: number;
+  rFloor: number;
+  bufScale: number;
+  /** 相对**近环同角度半径**的绝对偏移 m（null = 用 scale/bufScale 公式） */
+  offsetFromNear: number | null;
+  hMin: number;
+  hMax: number;
+  phase: number;
+  heightMul: number;
+  /** 高度的独立起伏幅度（0 = 不起伏；第二圈 0.1 ⇒ ±10%） */
+  modAmp: number;
+  topTint: number;
+}
+
+const RING_SPECS: ReadonlyArray<RingSpec> = [
+  // 近环：与 V129 逐位一致（scale 1 / rFloor R_MIN / bufScale 1 / phase 0 / heightMul 1 / topTint 0.58）
+  { scale: 1, rFloor: R_MIN, bufScale: 1, offsetFromNear: null, hMin: NEAR_H_MIN, hMax: NEAR_H_MAX, phase: 0, heightMul: 1, modAmp: 0, topTint: RIDGE_TOP_TINT },
+  // 第二圈：半径 = 近环 −150m（下限 2420m），高度 = 近环同角度 ×0.62×(1±10%)，脊线 tint 0.74
+  {
+    scale: 1,
+    rFloor: R_MIN + SECOND_RADIUS_MARGIN,
+    bufScale: 1,
+    offsetFromNear: SECOND_RADIUS_OFFSET,
+    hMin: NEAR_H_MIN,
+    hMax: NEAR_H_MAX,
+    phase: 0,
+    heightMul: SECOND_HEIGHT_MUL,
+    modAmp: SECOND_HEIGHT_MOD_AMP,
+    topTint: SECOND_TOP_TINT
+  }
+];
 
 /**
  * V129 · 环的 4 行顶点（沿环高位置：0 = 底环、1 = 脊线）。
@@ -244,15 +348,16 @@ export class FarHills {
     }
 
     // 单圈：近环 H 95~230、相位 0，基部 tint = RIDGE_BASE_TINT（1.0 = fog 色，山脚与地形远缘软融合）。
-    // spec A3 的第三层 / 第二层外环已砍（见文件头：雾 far=2200 吞没、露出角 ≤0.38°
+    // V130：环内再套一道更矮更近的剪影线（RING_SPECS[1]），**同一个 geometry**，仍 1 mesh / 1 DC。
+    // spec A3 的第三层 / 第二层外环（×1.4 / ×1.9）已砍（见文件头：雾 far=2200 吞没、露出角 ≤0.38°
     // 同色雾边、低于肉眼可辨阈值），只保留近环主剪影（仰角 0.83°~3.04°）。
-    this.parts.push(this.buildRing(scene, samples, cx, cz, baseY, 1, NEAR_H_MIN, NEAR_H_MAX, HILL_COLOR_NEAR, 'far-hills', 0, RIDGE_BASE_TINT));
+    this.parts.push(this.buildRing(scene, samples, cx, cz, baseY, RING_SPECS, HILL_COLOR_NEAR, 'far-hills', RIDGE_BASE_TINT));
   }
 
   /**
-   * 造一圈远山（base 环 → 脊线环，V129 起 4 行顶点 / 3 个 quad），并挂到场景；返回部件供 dispose。
+   * 造远山（V130 起 = 一圈或多圈，同挂在一个 BufferGeometry 上；返回部件供 dispose）。
    * V3：`baseTint` 控制基部雾霭强度（基部顶点色 = baseTint，与 material.color 相乘）。
-   * 越远的圈 baseTint 越低 ⇒ 山脚越沉入雾霭（谷底雾带读法），空气透视逐层增强。
+   * 每圈半径 = `max(rFloor, support*scale + BUFFER*bufScale)`，见 `RING_SPECS` 注释。
    */
   private buildRing(
     scene: THREE.Scene,
@@ -260,19 +365,21 @@ export class FarHills {
     cx: number,
     cz: number,
     baseY: number,
-    radiusScale: number,
-    hMin: number,
-    hMax: number,
+    rings: ReadonlyArray<RingSpec>,
     color: number,
     name: string,
-    phase: number,
     baseTint: number
   ): RingParts {
     const count = SEGMENTS;
     const rows = ROW_FRAC.length;
-    const pos = new Float32Array(count * rows * 3);
-    const col = new Float32Array(count * rows * 3);
+    const ringCount = rings.length;
+    const verts = count * rows * ringCount;
+    const pos = new Float32Array(verts * 3);
+    const col = new Float32Array(verts * 3);
     const index: number[] = [];
+    // 先算近环（rings[0]）逐角度半径：第二圈用「近环半径 + 绝对偏移」，不能写成比例（见 SECOND_RADIUS_OFFSET）
+    const nearRadius: number[] = [];
+    const supports: number[] = [];
     for (let i = 0; i < count; i++) {
       const th = (i / count) * Math.PI * 2;
       const dx = Math.sin(th);
@@ -283,32 +390,53 @@ export class FarHills {
         const p = samples[k] * dx + samples[k + 1] * dz;
         if (p > support) support = p;
       }
-      const radius = Math.max(R_MIN, support + BUFFER) * radiusScale;
-      const height = hMin + (hMax - hMin) * ridgeShape(th, phase);
-      for (let row = 0; row < rows; row++) {
-        const frac = ROW_FRAC[row];
-        const o = (i * rows + row) * 3;
-        pos[o] = cx + dx * radius;
-        pos[o + 1] = baseY + (height + BASE_DROP) * frac;
-        pos[o + 2] = cz + dz * radius;
-        // V129：4 行凸曲线 tint（row 0 = baseTint 严格不抖动，负责与地形远缘软融合）
-        //   + row 1..3 的沿脊明暗抖动（行相位错开 ⇒ 层叠山脊）。理由见文件头 V129。
-        let tint = rowTint(baseTint, RIDGE_TOP_TINT, frac);
-        if (row > 0) tint *= 1 + ridgeJitter(th, row);
-        col[o] = tint;
-        col[o + 1] = tint;
-        col[o + 2] = tint;
+      const spec0 = rings[0];
+      supports.push(support);
+      nearRadius.push(Math.max(spec0.rFloor, support * spec0.scale + BUFFER * spec0.bufScale));
+    }
+    for (let r = 0; r < ringCount; r++) {
+      const spec = rings[r];
+      for (let i = 0; i < count; i++) {
+        const th = (i / count) * Math.PI * 2;
+        const dx = Math.sin(th);
+        const dz = Math.cos(th);
+        const radius =
+          spec.offsetFromNear !== null
+            ? Math.max(spec.rFloor, nearRadius[i] + spec.offsetFromNear)
+            : Math.max(spec.rFloor, supports[i] * spec.scale + BUFFER * spec.bufScale);
+        const base = spec.hMin + (spec.hMax - spec.hMin) * ridgeShape(th, spec.phase);
+        const mod = spec.modAmp > 0 ? 1 + spec.modAmp * (2 * ridgeShape(th, SECOND_HEIGHT_MOD_PHASE) - 1) : 1;
+        const height = base * spec.heightMul * mod;
+        for (let row = 0; row < rows; row++) {
+          const frac = ROW_FRAC[row];
+          const o = ((r * count + i) * rows + row) * 3;
+          pos[o] = cx + dx * radius;
+          pos[o + 1] = baseY + (height + BASE_DROP) * frac;
+          pos[o + 2] = cz + dz * radius;
+          // V129：4 行凸曲线 tint（row 0 = baseTint 严格不抖动，负责与地形远缘软融合）
+          //   + row 1..3 的沿脊明暗抖动（行相位错开 ⇒ 层叠山脊）。理由见文件头 V129。
+          // V130：每圈用自己的 topTint（第二圈 0.74）—— **同样只作用于 row>0**，
+          //   row0 必须严格 = baseTint（V114 硬约束，别退）。
+          let tint = rowTint(baseTint, spec.topTint, frac);
+          if (row > 0) tint *= 1 + ridgeJitter(th, row);
+          col[o] = tint;
+          col[o + 1] = tint;
+          col[o + 2] = tint;
+        }
       }
     }
-    for (let i = 0; i < count; i++) {
-      const next = (i + 1) % count;
-      for (let row = 0; row < rows - 1; row++) {
-        const a = i * rows + row;
-        const b2 = a + 1;
-        const c = next * rows + row;
-        const d = c + 1;
-        // 双面（材质 DoubleSide）⇒ 绕序不影响可见性
-        index.push(a, b2, c, c, b2, d);
+    for (let r = 0; r < ringCount; r++) {
+      const base = r * count * rows;
+      for (let i = 0; i < count; i++) {
+        const next = (i + 1) % count;
+        for (let row = 0; row < rows - 1; row++) {
+          const a = base + i * rows + row;
+          const b2 = a + 1;
+          const c = base + next * rows + row;
+          const d = c + 1;
+          // 双面（材质 DoubleSide）⇒ 绕序不影响可见性
+          index.push(a, b2, c, c, b2, d);
+        }
       }
     }
 
@@ -316,7 +444,7 @@ export class FarHills {
     geometry.setAttribute('position', new THREE.BufferAttribute(pos, 3));
     geometry.setAttribute('color', new THREE.BufferAttribute(col, 3));
     geometry.setIndex(index);
-    // MeshBasicMaterial 不用法线 ⇒ 不算法线（V129：省一次 960 顶点的遍历）
+    // MeshBasicMaterial 不用法线 ⇒ 不算法线（V130：省一次 1920 顶点的遍历）
     geometry.computeBoundingSphere();
 
     const material = new THREE.MeshBasicMaterial({

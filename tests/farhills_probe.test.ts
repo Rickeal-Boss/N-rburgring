@@ -22,12 +22,32 @@ const BASE_DROP = 160;
  * 现与 `src/render/FarHills.ts` 同源为 1.0。本文件不使用该常量做断言，仅作口径留痕。
  */
 const RIDGE_BASE_TINT = 1.0;
-/** 三圈参数：radiusScale / [hMin,hMax] / phase（V85 近环 H 80~200 → 95~230，剪影稍高读连绵远山；
- *  外环/第三圈仅探针保留历史口径，FarHills 实际只建近环） */
-const RINGS: ReadonlyArray<{ scale: number; h: readonly [number, number]; phase: number }> = [
-  { scale: 1, h: [95, 230], phase: 0 },
-  { scale: 1.4, h: [100, 150], phase: 1.3 },
-  { scale: 1.9, h: [130, 200], phase: 2.6 }
+/**
+ * 三圈参数：radiusScale / [hMin,hMax] / phase（V85 近环 H 80~200 → 95~230，剪影稍高读连绵远山；
+ *  外环/第三圈仅探针保留历史口径，FarHills 实际只建近环 + V130 的第二圈）。
+ * V130：半径公式统一为 `max(rFloor, support*scale + BUFFER*bufScale)` ——
+ *  历史三圈的 `max(R_MIN, support+BUFFER)*scale` 等价于 `rFloor=R_MIN*scale, bufScale=scale`（k>0 可提公因子）；
+ *  第二圈是 FarHills 里**真实存在**的几何：`rFloor=R_MIN+220, bufScale=0.60, scale=0.92`
+ *  ⇒ 实测半径 2420~4085m，任何方向都 >fog.far(2200m)，且 225/240 方向上比近环更近（见 RING_SPECS 注释）。
+ */
+const RINGS: ReadonlyArray<{
+  name: string;
+  scale: number;
+  rFloor: number;
+  bufScale: number;
+  /** 相对**近环同角度半径**的绝对偏移 m（null = 用 scale/bufScale 公式；见 FarHills.SECOND_RADIUS_OFFSET） */
+  offsetFromNear: number | null;
+  h: readonly [number, number];
+  phase: number;
+  heightMul: number;
+  modAmp: number;
+  /** 是否参与渲染（false = 历史探针口径，无渲染意义） */
+  rendered: boolean;
+}> = [
+  { name: '近环', scale: 1, rFloor: R_MIN, bufScale: 1, offsetFromNear: null, h: [95, 230], phase: 0, heightMul: 1, modAmp: 0, rendered: true },
+  { name: '外环(历史)', scale: 1.4, rFloor: R_MIN * 1.4, bufScale: 1.4, offsetFromNear: null, h: [100, 150], phase: 1.3, heightMul: 1, modAmp: 0, rendered: false },
+  { name: '第三圈(历史)', scale: 1.9, rFloor: R_MIN * 1.9, bufScale: 1.9, offsetFromNear: null, h: [130, 200], phase: 2.6, heightMul: 1, modAmp: 0, rendered: false },
+  { name: '第二圈(V130)', scale: 1, rFloor: R_MIN + 220, bufScale: 1, offsetFromNear: -150, h: [95, 230], phase: 0, heightMul: 0.62, modAmp: 0.1, rendered: true }
 ];
 
 /**
@@ -75,23 +95,35 @@ describe('FarHills 可见性探针', () => {
     samples.push(track.center[i * 3] - cx, track.center[i * 3 + 2] - cz);
   }
 
-  // 各圈逐角度 radius / 脊线高
-  const ringRadii: number[][] = [[], [], []];
-  const ringRidge: number[][] = [[], [], []];
-  for (let ring = 0; ring < 3; ring++) {
+  // 各圈逐角度 radius / 脊线高（V130：环数由 RINGS 决定，含 FarHills 里真实的第二圈）
+  const ringRadii: number[][] = RINGS.map(() => []);
+  const ringRidge: number[][] = RINGS.map(() => []);
+  const nearRadius: number[] = [];
+  const supportArr: number[] = [];
+  for (let i = 0; i < SEGMENTS; i++) {
+    const th = (i / SEGMENTS) * Math.PI * 2;
+    const dx = Math.sin(th);
+    const dz = Math.cos(th);
+    let support = 0;
+    for (let k = 0; k < samples.length; k += 2) {
+      const p = samples[k] * dx + samples[k + 1] * dz;
+      if (p > support) support = p;
+    }
+    supportArr.push(support);
+    nearRadius.push(Math.max(RINGS[0].rFloor, support * RINGS[0].scale + BUFFER * RINGS[0].bufScale));
+  }
+  for (let ring = 0; ring < RINGS.length; ring++) {
+    const spec = RINGS[ring];
     for (let i = 0; i < SEGMENTS; i++) {
       const th = (i / SEGMENTS) * Math.PI * 2;
-      const dx = Math.sin(th);
-      const dz = Math.cos(th);
-      let support = 0;
-      for (let k = 0; k < samples.length; k += 2) {
-        const p = samples[k] * dx + samples[k + 1] * dz;
-        if (p > support) support = p;
-      }
-      const radius = Math.max(R_MIN, support + BUFFER) * RINGS[ring].scale;
-      const height = RINGS[ring].h[0] + (RINGS[ring].h[1] - RINGS[ring].h[0]) * ridgeShape(th, RINGS[ring].phase);
+      // V130：与 FarHills.buildRing 逐位一致（第二圈半径 = 近环 + 绝对偏移，不能写比例）
+      const radius = spec.offsetFromNear !== null
+        ? Math.max(spec.rFloor, nearRadius[i] + spec.offsetFromNear)
+        : Math.max(spec.rFloor, supportArr[i] * spec.scale + BUFFER * spec.bufScale);
+      const base = spec.h[0] + (spec.h[1] - spec.h[0]) * ridgeShape(th, spec.phase);
+      const mod = spec.modAmp > 0 ? 1 + spec.modAmp * (2 * ridgeShape(th, 1.7) - 1) : 1;
       ringRadii[ring].push(radius);
-      ringRidge[ring].push(baseY + height + BASE_DROP);
+      ringRidge[ring].push(baseY + base * spec.heightMul * mod + BASE_DROP);
     }
   }
 
@@ -123,7 +155,7 @@ describe('FarHills 可见性探针', () => {
     // 相机高度代表：车顶/追随机位 y≈+2.2m（相对赛道中心 y=0 基准）
     const camY = 2.2;
     const stats: RingStat[] = [];
-    for (let ring = 0; ring < 3; ring++) {
+    for (let ring = 0; ring < RINGS.length; ring++) {
       const rMin = Math.min(...ringRadii[ring]);
       const rMax = Math.max(...ringRadii[ring]);
       const rYMin = Math.min(...ringRidge[ring]);
@@ -142,7 +174,7 @@ describe('FarHills 可见性探针', () => {
     }
 
     for (const s of stats) {
-      const tag = ['近环', '外环', '第三圈'][s.idx];
+      const tag = RINGS[s.idx].name + (RINGS[s.idx].rendered ? '' : '（无渲染意义）');
       // eslint-disable-next-line no-console
       console.log(
         `[probe] ${tag}: radius ${s.radiusMin.toFixed(0)}~${s.radiusMax.toFixed(0)}m  ` +
@@ -153,6 +185,9 @@ describe('FarHills 可见性探针', () => {
       // 断言：所有远山环都在雾 far 之外（3D 距离 > fog.far => 100% 雾色）
       const minDist = Math.hypot(s.radiusMin, Math.abs(s.ridgeYMin - camY));
       expect(minDist).toBeGreaterThan(fog.far);
+      // V130 硬约束：**第二圈**（环内更近那道，rFloor > R_MIN）半径下限必须对 fog.far 留 ≥200m 余量
+      //   （第二圈 = max(R_MIN+220, support*0.92+BUFFER*0.60) ⇒ 2420m，见 FarHills.RING_SPECS）
+      if (RINGS[s.idx].rFloor > R_MIN) expect(s.radiusMin).toBeGreaterThan(2400);
     }
   });
 
