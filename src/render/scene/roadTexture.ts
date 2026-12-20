@@ -514,19 +514,28 @@ export function karussellConcreteTexture(anisotropy: number): THREE.CanvasTextur
   // 横向板缝（judder/板接缝）：v=s/8、4m 一道 ⇒ v=0（顶部，wrap 到 v=1）与 v=0.5 各一
   // 深灰线，读作混凝土板间缝（V45 加浓：rgba(70,68,64,0.55)→rgba(56,54,50,0.80)、宽 1.6→2.2，
   // 使板缝在近距/中距读得出 AC 式横槽；线略抖动（非绝对直线，读作手工浇筑））
+  /* V127 · 板缝加强（真机判别结论 = 「map 生效但板缝太淡」，见下）：
+   *   贴地机位（`#cam=20625,0,0.35,20632,0,0.05,55`）150m 内 37 道板缝一条都看不见。
+   *   三次判别（CDP，同一 page 会话）：① 基线；② `material.map=null` ⇒ 路面 **gt8 47.66%**、
+   *   区均值 137.7→185.5 ⇒ **map 确实生效**（排除接线/渲染顺序）；③ 把板缝两行涂**纯红** ⇒
+   *   画面出现 **4803 个纯红像素**（横贯路面的细红线清晰可见）⇒ **渲染链路正常，只是太淡**。
+   *   ⇒ 本档只加强参数：线宽 2.2→**6**、alpha 0.80→**0.95**、色 56→**48**（更深）；缝旁高光
+   *     0.9→**2** / 0.42→**0.55**；纵向次缝 1.6→**3** / 0.45→**0.6**。
+   *   ⚠ 板缝 1 道 = 2.2px / 256px × 4m = 3.4cm 弧长 ⇒ 屏上只有 1~2px（这才是"看不见"的真因，
+   *     不是 alpha）；6px ⇒ 9.4cm ⇒ 屏上 4~6px。⚠ 不改 UV/repeat/几何，tri/DC/fixture 全不动。 */
   const joint = (y: number): void => {
-    ctx.strokeStyle = 'rgba(56,54,50,0.80)';
-    ctx.lineWidth = 2.2;
+    ctx.strokeStyle = 'rgba(48,46,42,0.95)';
+    ctx.lineWidth = 6;
     ctx.beginPath();
     ctx.moveTo(0, y);
     ctx.lineTo(size, y);
     ctx.stroke();
-    // 缝旁 1px 浅色高光（读作板缘磨损）
-    ctx.strokeStyle = 'rgba(212,211,207,0.42)';
-    ctx.lineWidth = 0.9;
+    // 缝旁浅色高光（读作板缘磨损）
+    ctx.strokeStyle = 'rgba(212,211,207,0.55)';
+    ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.moveTo(0, y + 2.8);
-    ctx.lineTo(size, y + 2.8);
+    ctx.moveTo(0, y + 4.5);
+    ctx.lineTo(size, y + 4.5);
     ctx.stroke();
   };
   joint(1.5);
@@ -535,8 +544,8 @@ export function karussellConcreteTexture(anisotropy: number): THREE.CanvasTextur
   // （u=0.25/0.5/0.75，跨宽 14m ⇒ 3.5m 一道），读作 Karussell 内坡混凝土板格（分块）。
   // 浅一档（主缝横、次缝纵），视觉-only，零物理/赛道数值改动。
   const crossJoint = (x: number): void => {
-    ctx.strokeStyle = 'rgba(70,68,64,0.45)';
-    ctx.lineWidth = 1.6;
+    ctx.strokeStyle = 'rgba(70,68,64,0.6)';
+    ctx.lineWidth = 3;
     ctx.beginPath();
     ctx.moveTo(x, 0);
     ctx.lineTo(x, size);
