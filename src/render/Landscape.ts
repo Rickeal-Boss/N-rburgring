@@ -364,7 +364,7 @@ export function buildLandscapeGeometryData(): {
   const fx = new Float64Array(rings * cols);
   const fy = new Float64Array(rings * cols);
   const fz = new Float64Array(rings * cols);
-  // Pass 1：位置 + UV（spec A1：UV 世界尺度 40m，大块色斑更连贯）
+  // Pass 1：位置 + UV（V116：UV 世界尺度 64m —— 原 40m 在贴地近景里 2~3 次重复可辨）
   for (let i = 0; i < rings; i++) {
     const s = i * step;
     for (let c = 0; c < cols; c++) {
@@ -381,8 +381,11 @@ export function buildLandscapeGeometryData(): {
       fy[idx] = tmp.y;
       fz[idx] = tmp.z;
       const t = idx * 2;
-      uv[t] = tmp.x / 40;
-      uv[t + 1] = tmp.z / 40;
+      // V116 · 贴图 tile 周期 **40m → 64m**（贴地近景实测：40m 周期在画面里能数出 2~3 组
+      //   **完全相同的**斑点阵列 —— 同一张贴图沿世界 xz 重复，一眼可辨；64m 下同机位
+      //   一屏装不满一个周期）。本行是**唯一** uv 消费点（`grep "/ 40"` 已确认无其它）。
+      uv[t] = tmp.x / 64;
+      uv[t + 1] = tmp.z / 64;
     }
   }
   // Pass 2：顶点色 = 4 基色低频混 + 第 5 基色细斑 + 亮度抖（sampleVertexColor），
@@ -565,7 +568,23 @@ export function buildLandscapeGeometryData(): {
   return { pos, uv, col, index: keptIndex, flipped, culled, rockMix: rockMixArr };
 }
 
-/** 草地/泥土混合贴图（1024²，偏灰绿；spec A1：升 1024、加大块低频色斑、UV 世界尺度 40m）
+/** 草地/泥土混合贴图（1024²，偏灰绿；V116：UV 世界尺度 **64m**，texel 6.25cm）
+ *
+ *  V116 · tile 周期 40m → 64m + **面积比 2.56× 密度补偿**（用户指令：贴地近景能数出
+ *  2~3 组完全相同的斑点阵列）。周期拉长后 1024² 画布代表的世界面积从 40² 变 64² m²
+ *  （texel 密度 25.6/m → 16/m），若各层数量不动，「每米颗粒数」直接掉到 39% ⇒ 近景会变糊。
+ *  故**每个层的数量 ×(64/40)²=2.56**，半径 ×(40/64)=0.625（世界尺寸不变）：
+ *    中尺度色斑 420→1075（半径**不缩**：这层是 1~3m 明暗起伏的主载体；实测面积和覆盖率
+ *      124% → 317%（Node 复刻 rnd 序列算的），重度重叠但局部对比不降反升，见验收）
+ *    大块低频 120→307（半径 40~120→25~75px，世界 1.56~4.7m 不变）
+ *    泥土斑   54→138（6~30→3.75~18.75px，世界 0.23~1.17m 不变）
+ *    小尺度苔藓/岩屑 220→563（3~14→1.9~8.75px，世界 0.12~0.55m 不变）
+ *    细颗粒 72,000→184,320（**尺寸不变** ⇒ 世界 1.6×：3.9cm 单粒 → 6.25cm 单粒。这是换周期
+ *      的**唯一真实代价**：近景单粒变大、被双线性放大后略糊；实测屏幕 8px std 0.408→0.522、
+ *      |grad| 1.54→2.11（+37%）⇒ 局部对比没退化，变的是「粒」的尺寸不是「有没有细节」）
+ *    草束短线 900→2,300（长宽 px 不变 ⇒ 世界 1.6×：0.12~0.35m → 0.19~0.56m）
+ *  ⚠ 所有 rnd() 调用次数都变 ⇒ 图案整体重排（可接受：画布内容本就是一次性烘焙）；
+ *   **种子仍 makeLcg(20260832) 不动** ⇒ 同代码同机逐位可复现。
  *
  *  V113 · 提高局部细节密度（用户指令「草地/地形单色无细节」）：
  *  真机实测（Edge 1280×720）草地纯色块局部 `std 1.17~2.01`，同帧沥青 `5~8` —— 草地比沥青
@@ -579,7 +598,7 @@ export function buildLandscapeGeometryData(): {
  *    ② 细颗粒 9,000 → **72,000**（覆盖率 1.7% → **12.6%**，Node 实测）、alpha 0.05~0.14 →
  *       **0.10~0.26**、亮度域 g 72~150 → **60~170**（单枚尺寸仍 0.5~2.3px）；
  *    ③ 新增「草束」短线层 900 条（见该层注释）。
- *  ⚠ 纹理空间 = 世界 (x,z)/40 的正投影 ⇒ **贴图里没有「上」方向**，草叶方向必须逐条全随机
+ *  ⚠ 纹理空间 = 世界 (x,z)/64 的正投影 ⇒ **贴图里没有「上」方向**，草叶方向必须逐条全随机
  *    （统一竖直/统一方向会在俯视时读成条码或网纹）。 */
 function grassTexture(): THREE.CanvasTexture {
   const size = 1024;
@@ -590,7 +609,8 @@ function grassTexture(): THREE.CanvasTexture {
   // 中尺度色斑：草地明暗（保留原颗粒性格，仅随画布升到 1024）
   // V113 · alpha 上限 0.32 → 0.42（下限 0.10 不动）：这层是「1~3m 明暗起伏」的主载体，
   //   原上限在重度重叠（总量 ~103% 画布）后被平均掉，抬上限才留下局部对比。
-  for (let i = 0; i < 420; i++) {
+  // V116 · 420 → 1075（= 420×2.56，密度补偿；半径 8~54px 不缩 ⇒ 世界 0.5~3.4m）。
+  for (let i = 0; i < 1075; i++) {
     const g = Math.floor(84 + rnd() * 44);
     const r = g - Math.floor(6 + rnd() * 16);
     const b = g - Math.floor(20 + rnd() * 18);
@@ -602,39 +622,43 @@ function grassTexture(): THREE.CanvasTexture {
   }
   // 大块低频色斑（spec A1：80~240px 椭圆，与 vertex color 同色系，alpha 0.15~0.3，~120 枚）
   // 在 40m 世界尺度下 = 3~9m 的草甸/林斑/土斑块，给高空俯瞰的中尺度节奏。
+  // V116 · 120 → 307、半径 40~120 → **25~75px**（×0.625）⇒ 世界尺寸仍是 1.56~4.7m
+  //   （画布现在代表 64m，不缩半径会把整片草甸放大 1.6× 成「大块马赛克」）。
   const PATCH: readonly (readonly [number, number, number])[] = [
     [0x6f, 0x7d, 0x4f], // 浅草
     [0x46, 0x52, 0x3a], // 深草
     [0x7a, 0x7a, 0x4e], // 橄榄
     [0x6b, 0x5c, 0x40] // 干土
   ];
-  for (let i = 0; i < 120; i++) {
+  for (let i = 0; i < 307; i++) {
     const p = PATCH[Math.floor(rnd() * PATCH.length)];
     const a = 0.15 + rnd() * 0.15;
     ctx.fillStyle = `rgba(${p[0]},${p[1]},${p[2]},${a.toFixed(3)})`;
-    const rad = 40 + rnd() * 80; // 半径 40~120 ⇒ 直径 80~240px
+    const rad = 25 + rnd() * 50; // 半径 25~75 ⇒ 直径 50~150px（= 世界 1.56~4.7m）
     ctx.beginPath();
     ctx.ellipse(rnd() * size, rnd() * size, rad, rad * (0.5 + rnd() * 0.7), rnd() * Math.PI, 0, Math.PI * 2);
     ctx.fill();
   }
   // 泥土斑（暖褐）
-  for (let i = 0; i < 54; i++) {
+  // V116 · 54 → 138、半径 6~30 → 3.75~18.75px（世界 0.23~1.17m 不变）
+  for (let i = 0; i < 138; i++) {
     ctx.fillStyle = `rgba(${Math.floor(104 + rnd() * 28)},${Math.floor(88 + rnd() * 22)},${Math.floor(62 + rnd() * 18)},${(
       0.06 + rnd() * 0.13
     ).toFixed(3)})`;
-    const rad = 6 + rnd() * 30;
+    const rad = 3.75 + rnd() * 15;
     ctx.beginPath();
     ctx.ellipse(rnd() * size, rnd() * size, rad, rad * (0.5 + rnd() * 0.6), rnd() * Math.PI, 0, Math.PI * 2);
     ctx.fill();
   }
   // V2 更细色斑层次：小尺度苔藓/岩屑点缀（第 5 基色系），给近地草面再加一层细碎节奏
   // （40m 世界尺度下 6~28px = 0.23~1.1m，8m 内可读的「绿地狱」细斑）。一次性烘焙，零逐帧成本。
-  for (let i = 0; i < 220; i++) {
+  // V116 · 220 → 563、半径 3~14 → 1.9~8.75px（世界 0.12~0.55m 不变）
+  for (let i = 0; i < 563; i++) {
     const g = Math.floor(78 + rnd() * 30);
     const r = g - Math.floor(4 + rnd() * 10);
     const b = g - Math.floor(24 + rnd() * 20);
     ctx.fillStyle = `rgba(${r},${g},${b},${(0.05 + rnd() * 0.1).toFixed(3)})`;
-    const rad = 3 + rnd() * 14;
+    const rad = 1.9 + rnd() * 6.85;
     ctx.beginPath();
     ctx.ellipse(rnd() * size, rnd() * size, rad, rad * (0.5 + rnd() * 0.7), rnd() * Math.PI, 0, Math.PI * 2);
     ctx.fill();
@@ -643,15 +667,24 @@ function grassTexture(): THREE.CanvasTexture {
   // V113 · 9,000 → **72,000**、alpha 0.05~0.14 → **0.10~0.26**、亮度域 g 72~150 → **60~170**，
   //   单枚尺寸仍 0.5~2.3px（1024px = 40m ⇒ 1 texel = 3.9cm）。覆盖率 Node 实测 **12.6%**
   //   （原 9000 枚 ≈ 1.7%），近场放大到 4px/texel 时终于读得出颗粒。
-  // ⚠ 实现：**一次 getImageData 直写像素**，而不是 72,000 次 fillRect。
+  // V116 · 72,000 → **184,320**（×2.56，密度补偿）。⚠ **单条 LCG 流不够**：`makeLcg` 的模数
+  //   是 233,280 且满周期 ⇒ 每 233,280 次调用序列就回到种子；本层每枚 5 次调用 ⇒ **每 46,656
+  //   枚位置完全重复**（Node 实测：72,000 枚里唯一位置只有 46,656，184,320 枚仍是 46,656 ——
+  //   多出来的 137,664 枚是同一批位置逐位重画，只把 alpha 叠深）。所以颗粒层按 46,656 一枚
+  //   「流」，共 4 流、每流一条 `makeLcg(20260832 + 104729·k)` 派生种子（整数种子、无
+  //   `Math.random` ⇒ 仍逐位可复现；主 `rnd` 序列留给后续草束层不动）。
+  //   覆盖率 46,656 枚 ≈ 19% → 4 流 ≈ 50%（每米 45 粒，与 V113 同口径）。
+  // ⚠ 实现：**一次 getImageData 直写像素**，而不是 184,320 次 fillRect。
   //   为什么（成本纪律）：72000 次 `fillRect` 的 **JS 侧下限**（LCG + 模板字符串 + `fillStyle`
   //   赋值 + 空调用，**不含任何光栅化**）本机 Node 实测 85ms；本路径（≈20 万次字节写）在
   //   **同一环境**实测 90ms —— 本机 Node 比正常机慢 ~10~20×（校准：1e7 次浮点累加 260ms），
-  //   折算正常机 ≈ 5~9ms。真正的差别是**省掉 72,000 次 canvas 调用 + 逐次 AA 光栅化**，
+  //   折算正常机 ≈ 5~9ms。真正的差别是**省掉 canvas 调用 + 逐次 AA 光栅化**，
   //   那部分在浏览器里才是大头（1~2µs/次 ⇒ 70~140ms），会顶破「烘焙 ≤80ms」预算。
   //   颗粒是 1~2px 的土粒/草籽 ⇒ 用**硬边整数矩形**（等价 fillRect 无 AA 的写法）：
   //   不要抗锯齿晕边，晕边会把它糊回「平滑噪声」，硬边才是颗粒感。
-  //   ⚠ LCG 调用次数与 fillRect 版**逐个相同（5 次/枚：g / r / α / x / y）**，后续层序列不变。
+  //   ⚠ 每枚仍是 5 次 rnd（g / r / α / x / y）—— 与 V113 的 fillRect 版同口径。
+  const GRAIN_TOTAL = 184320;
+  const GRAIN_STREAM = 46656; // = 233280 / 5：一条 LCG 流能给出的唯一位置数
   const gimg = ctx.getImageData(0, 0, size, size);
   const gp = gimg.data;
   /** 单枚土粒直写（n×n 整数块，n = 1 或 2）：逐像素整数乘，跨浏览器逐位确定 */
@@ -670,19 +703,25 @@ function grassTexture(): THREE.CanvasTexture {
       }
     }
   };
-  for (let i = 0; i < 72000; i++) {
-    const g = Math.floor(60 + rnd() * 110);
-    const r = 0.5 + rnd() * 1.8;
-    const a = 0.10 + rnd() * 0.16;
-    // r 0.5~1.2 ⇒ 1px（4cm 单粒）；1.2~2.3 ⇒ 2px（8cm 双粒/小土块）
-    putGrain(rnd() * size, rnd() * size, r < 1.2 ? 1 : 2, g - 4, g + 4, g - 10, a);
+  let grainRnd = rnd; // 第 0 流 = 主序列当前位置（与 V113 前 46,656 枚同源）
+  for (let i = 0; i < GRAIN_TOTAL; i++) {
+    if (i > 0 && i % GRAIN_STREAM === 0) {
+      grainRnd = makeLcg((20260832 + 104729 * (i / GRAIN_STREAM)) >>> 0);
+    }
+    const g = Math.floor(60 + grainRnd() * 110);
+    const r = 0.5 + grainRnd() * 1.8;
+    const a = 0.10 + grainRnd() * 0.16;
+    // r 0.5~1.2 ⇒ 1px（6.25cm 单粒）；1.2~2.3 ⇒ 2px（12.5cm 双粒/小土块）
+    putGrain(grainRnd() * size, grainRnd() * size, r < 1.2 ? 1 : 2, g - 4, g + 4, g - 10, a);
   }
   ctx.putImageData(gimg, 0, 0);
   // V113 · 草束短线层（900 条）：长 3~9px（= 0.12~0.35m）、宽 1~1.6px（= 4~6cm），
   //   暗叶 rgba(96,124,58,α) / 亮叶 rgba(150,170,96,α)，α 0.10~0.22。
   //   ⚠ 方向**逐条全随机**（`rnd()*π`），再让两端方向差 ±25°（0.873 rad）成微弯的叶形 ——
   //     纹理空间是世界 XZ 正投影，没有「上」方向；若统一竖直/统一方向，俯视会读成条码。
-  for (let i = 0; i < 900; i++) {
+  // V116 · 900 → 2,300（×2.56）。px 尺寸不变 ⇒ 世界尺寸 1.6×（长 0.19~0.56m、宽 6~10cm）：
+  //   64m 尺度下若把线宽也缩到 0.6px 会掉进亚像素、AA 糊成灰雾，不如让草束略粗。
+  for (let i = 0; i < 2300; i++) {
     const x = rnd() * size;
     const y = rnd() * size;
     const len = 3 + rnd() * 6; // 3~9px
