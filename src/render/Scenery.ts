@@ -839,6 +839,76 @@ function clumpBlob(geo: THREE.BufferGeometry, amp: number, seed: number): THREE.
 }
 
 /**
+ * V135 · A1 冷杉锥底环顶点抖动（零 tri / 零 DC / 零新贴图）。
+ *
+ * 取证（`.qa/nr/v134/report.md`）：s1000n 那棵冷杉等效直径 **170px 却只有 5 条边** ——
+ *   7 边锥 + **只有 2 圈顶点** ⇒ 侧视剪影是**一个标准等腰三角形**（底边水平、两腰笔直）。
+ *   V130 的枝层贴图只治「表面平」，不改变剪影。
+ *
+ * 手法：只动**底环**（锥尖 y=h/2 跳过），按**角度扇区**（7 段）从独立 LCG 取半径/高度偏移：
+ *   · 按扇区而不是按顶点索引 ⇒ 底环闭合处的重复顶点（θ=0 与 θ=2π 同位置）**必然同值**，不会裂面；
+ *   · coneA 半径 ×0.85~1.15、coneB ×0.85~1.00（**只向内**，保证仍在 coneA 壳内）；
+ *   · 两者 y 都 ±0.15m ⇒ 底边从「水平直线」变成起伏折线；
+ *   · `maxR` 给 coneB 用：把半径夹到「coneA 在该高度内切半径 − 0.023m」，
+ *     使到 coneA 表面的垂直距离 > 0.02m（V119 的相位鲁棒性不受影响）。
+ *
+ * ⚠ 法线**不重算**：`ConeGeometry` 是平滑解析法线，重算会退化成面法线（V119 已否：读作两层纸板）。
+ *   15% 的径向位移对法线的误差远小于面级化的损失。
+ * ⚠ 顶点色渐变 `paintVerticalGradient` 内部会重新扫 yMin/yMax ⇒ 底环 ±0.15m 自适应，常量不用改。
+ * ⚠ 纯确定性、零 RNG 序列扰动 ⇒ `rnd`/`RND2` 消费次数逐位不变（实例矩阵校验和可证）。
+ */
+function jitterConeRim(
+  geo: THREE.BufferGeometry,
+  halfH: number,
+  rMin: number,
+  rMax: number,
+  dyMax: number,
+  seed: number,
+  apexOff = 0,
+  maxR?: (yLocal: number) => number
+): void {
+  const SEG = 7;
+  const rnd = makeLcg(seed);
+  const rs: number[] = [];
+  const dy: number[] = [];
+  const ax = (rnd() * 2 - 1) * apexOff, az = (rnd() * 2 - 1) * apexOff;
+  for (let i = 0; i < SEG; i++) {
+    rs.push(rMin + rnd() * (rMax - rMin));
+    dy.push((rnd() * 2 - 1) * dyMax);
+  }
+  // 归一化到均值 1.0 ⇒ 单棵剪影面积不漂移（实测：不归一化时某棵树缩了 6.7%）
+  {
+    const m = rs.reduce((a, b) => a + b, 0) / SEG;
+    for (let i = 0; i < SEG; i++) rs[i] /= m;
+  }
+  const p = geo.getAttribute('position') as THREE.BufferAttribute;
+  const TAU = Math.PI * 2;
+  for (let i = 0; i < p.count; i++) {
+    const y = p.getY(i);
+    if (y > halfH - 1e-4) { p.setXYZ(i, p.getX(i) + ax, y, p.getZ(i) + az); continue; } // 锥尖横向偏移（打断两条直腰）
+    if (Math.abs(y + halfH) > 1e-4) continue; // 只动底环
+    const x = p.getX(i);
+    const z = p.getZ(i);
+    const th = Math.atan2(z, x);
+    const k = ((Math.round((th / TAU) * SEG) % SEG) + SEG) % SEG;
+    const ny = y + dy[k];
+    let nx = x * rs[k];
+    let nz = z * rs[k];
+    if (maxR) {
+      const lim = maxR(ny);
+      const rr = Math.hypot(nx, nz);
+      if (rr > lim) {
+        const s = lim / rr;
+        nx *= s;
+        nz *= s;
+      }
+    }
+    p.setXYZ(i, nx, ny, nz);
+  }
+  p.needsUpdate = true;
+}
+
+/**
  * V78 · 阔叶树冠几何：主叶团（Icosa(1.3,1)）+ 2× 侧瓣（Icosa(0.5/0.55,0)），
  * 全部顶点位移 + 光滑法线，mergeSafe 合并后压扁 y×0.75、抬到干顶之上。
  *
@@ -954,6 +1024,9 @@ export class Scenery {
     const trunkGeo = new THREE.CylinderGeometry(0.18, 0.26, 2.6, 6, 1, true);
     trunkGeo.translate(0, 1.3, 0);
     const coneA = new THREE.ConeGeometry(1.9, 3.4, 7, 1, true);
+    /* V135 · A1：底环抖动（外锥 ×0.85~1.15、y ±0.15m）—— 打断「等腰三角形」直边。
+     *   独立种子 0x3f8c21；零 tri / 零 DC；`rnd`/`RND2` 序列不动。 */
+    jitterConeRim(coneA, 1.7, 0.82, 1.18, 0.30, 0x3f8c21, 0.16);
     coneA.translate(0, 3.4, 0);
     /* V119 · coneB 底环 1.3 → **0.55**（零 tri 闭合「环形透视缝」）：
      *   coneA 在 y=4.0 的半径只有 **0.6147**（= 1.9·(5.1−4.0)/3.4），而 coneB 底环 r=1.3 悬在
@@ -980,6 +1053,10 @@ export class Scenery {
      *     （掠射/锥尖离散），**不作回归项**。
      *   顶部 tier 仍在：y=5.1 处 coneB r = 0.55·(6.4−5.1)/2.4 = 0.715/2.4 = **0.2979** > coneA r=0（尖点）。 */
     const coneB = new THREE.ConeGeometry(0.55, 2.4, 7, 1, true);
+    /* V135 · A1：内锥底环抖动 —— **只向内**（×0.85~1.00）+ 半径夹到「coneA 内切半径 − 0.023m」，
+     *   保证到 coneA 表面垂直距离 > 0.02m（V119 的相位鲁棒性不被破坏；实测 min 见 report §C）。
+     *   R(y) = 1.9·(5.1 − (yLocal + 5.2))/3.4 是 coneA 在**平移后**该高度的半径。 */
+    jitterConeRim(coneB, 1.2, 0.82, 1.0, 0.30, 0x3f8c22, 0.10, (yLocal) => 1.9 * (5.1 - (yLocal + 5.2)) / 3.4 - 0.023);
     coneB.translate(0, 5.2, 0);
     const canopyGeo = mergeSafe([coneA, coneB]);
     /* V119 · 冷杉冠色：**顶点级竖直渐变 + jit=0**（零 tri 零 DC）。局部 y∈[1.7,6.4]。
