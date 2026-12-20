@@ -104,7 +104,16 @@ export function roadTexture(anisotropy: number): THREE.CanvasTexture {
     const px0 = 60 + patchRng() * (size - 120 - pw);
     const py0 = 60 + patchRng() * (height - 120 - ph);
     // 补丁基色：比周边略深、色相偏冷灰（新旧沥青明度差），半透明以柔和融入
-    const shade = Math.floor(58 + patchRng() * 26);
+    /* V132 · shade 58..83 → **38..51**（注释与实现相反的老 bug 修正）。
+     * 取证（`.qa/nr/v132/report.md`，`#texdump=road-surface` + 贴图域 9×9 盒均值）：
+     *   旧 shade 58..83 与「比周边略深」**正好相反** —— 贴图域实测 5 块补丁中心
+     *   L=57.5~70.4（均值 **64.8**）、周边沥青 L=52.9~64.0（均值 **59.3**）⇒ 补丁**亮 +5.5 级**；
+     *   按 alpha≈0.40 合成 59.3×0.6 + 71×0.4 = **64.0**（+4.7）⇒ 近景读作「亮棕补丁 / 水洼」。
+     * 新区间 38..51（中值 45）⇒ 合成 59.3×0.6 + 45×0.4 = **53.6**（**−5.7 级**，贴图域），
+     *   真机帧域约 −4 级，落在「新旧沥青差」的读法里，不再是亮块。
+     * ⚠ `patchRng` 调用次数与顺序**逐位不变**（只改区间端点）⇒ V85/V110/V111 的 pw/ph/alpha
+     *   与 5 块布局一字不动；`patchShapeRng` / `crackRng` 未动。 */
+    const shade = Math.floor(38 + patchRng() * 14);
     // V111 · 去「轴对齐瓷砖感」：8 点不规则轮廓（4 角 + 4 边中点各自抖动）+ 整块 ±3.4° 微旋转
     //   + 两层封边（外圈淡 2.4px / 内圈实 1.4px，读作密封胶而非瓷砖缝）。密度 5/12m 与
     //   pw/ph/alpha 区间保持 V85 口径不变；抖动/旋转全走独立 patchShapeRng ⇒ patchRng 调用
