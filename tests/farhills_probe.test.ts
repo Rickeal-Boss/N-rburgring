@@ -16,7 +16,12 @@ const SEGMENTS = 240;
 const BUFFER = 900;
 const R_MIN = 2200;
 const BASE_DROP = 160;
-const RIDGE_BASE_TINT = 0.5;
+/**
+ * V129 订正：此值长期写作 `0.5`，是**过期口径**（FarHills 自 V114 起真实值就是 `RIDGE_BASE_TINT
+ * = 1.0`：山脚 = fog 色，与 1400m 地形远缘软融合）。本探针不 import FarHills，副本漂移无人发现。
+ * 现与 `src/render/FarHills.ts` 同源为 1.0。本文件不使用该常量做断言，仅作口径留痕。
+ */
+const RIDGE_BASE_TINT = 1.0;
 /** 三圈参数：radiusScale / [hMin,hMax] / phase（V85 近环 H 80~200 → 95~230，剪影稍高读连绵远山；
  *  外环/第三圈仅探针保留历史口径，FarHills 实际只建近环） */
 const RINGS: ReadonlyArray<{ scale: number; h: readonly [number, number]; phase: number }> = [
@@ -25,11 +30,23 @@ const RINGS: ReadonlyArray<{ scale: number; h: readonly [number, number]; phase:
   { scale: 1.9, h: [130, 200], phase: 2.6 }
 ];
 
+/**
+ * V129：与 `FarHills.ts` 的 `ridgeShape` / `RIDGE_HARMONICS` **逐位一致**（5 项，权重和 = 1.0）。
+ * 旧版 3 项（0.5/0.3/0.2）真机上沿读作直尺线，V129 加入 23θ/37θ 两档高频承担山脊锯齿。
+ * ⚠ 改 `FarHills.ts` 的权重必须同步改这里，否则本探针的仰角/露出角数字全部失真。
+ */
+const RIDGE_HARMONICS: ReadonlyArray<{ k: number; phase: number; w: number }> = [
+  { k: 3, phase: 0.7, w: 0.4 },
+  { k: 7, phase: 2.1, w: 0.24 },
+  { k: 11, phase: 4.3, w: 0.18 },
+  { k: 23, phase: 1.3, w: 0.13 },
+  { k: 37, phase: 5.1, w: 0.05 }
+];
+
 function ridgeShape(theta: number, phase = 0): number {
-  const a = Math.sin(theta * 3 + 0.7 + phase);
-  const b = Math.sin(theta * 7 + 2.1 + phase);
-  const c = Math.sin(theta * 11 + 4.3 + phase);
-  return Math.min(1, Math.max(0, 0.5 + (a * 0.5 + b * 0.3 + c * 0.2) * 0.5));
+  let s = 0;
+  for (const h of RIDGE_HARMONICS) s += h.w * Math.sin(theta * h.k + h.phase + phase);
+  return Math.min(1, Math.max(0, 0.5 + s * 0.5));
 }
 
 interface RingStat {

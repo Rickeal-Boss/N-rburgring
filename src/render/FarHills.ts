@@ -5,6 +5,52 @@
  * 于是天空与地面的交界是一条**平滑一刀切**的地平线（D1 截图可辨）。本模块在
  * 地形之外补低多边形山脊剪影，给地平线加「远山」层次。
  *
+ * ═══ V129 · 去「刷平的深蓝灰墙」（真机定罪 → 机理 → 定参）═══
+ *
+ * 真机定罪（`.qa/audit_v129/` 14 帧 1280×720 排名，本模块是全场景**第一名**「无纹理大平面」，
+ * 10/14 机位可见、单帧最大占屏 2.77%）：远山带恒 rgb(56,65,87)，**10 个机位逐值相同**；
+ * s8500 逐列扫描上沿 22 级硬跳（y300=85 天空 → y310=63 带）、带内 40px 只有 **4 级**渐变
+ * （63→67）、stdF 0.35 ⇒ 读作「一块刷平的深蓝灰墙」。
+ *
+ * 机理（三处，逐条对源码）：
+ *  ① 剪影：`ridgeShape` 只有 3 个低频正弦（3θ/7θ/11θ，周期 120°/51°/33°）⇒ 240 段环上
+ *     起伏全是缓坡，上沿读作直尺线（200px 窗内去趋势极差实测仅 2.2px）。
+ *  ② 渐变：2 行顶点 + tint 1.0→0.80 **线性**铺满整环高（255~390m），而可见部分只有地平线
+ *     以上到脊线（s8500 实测 = 环高的 frac 0.655~1.0）⇒ 可见带只吃到 tint 0.87→0.80 那一段。
+ *  ③ **关键口径**（本文件 V129 新增，勿再凭直觉估）：ACESFilmic(exposure 0.88)+sRGB 下
+ *     tint→输出 luma 是**非线性**的（真机标定 `.qa/nr/v129/calib.mjs`，把环顶点色整体置常量后
+ *     读带内像素）：tint 1.0→L73.6 / 0.9→68.5 / 0.8→61.9 / 0.6→48.8 / 0.5→41.7
+ *     ⇒ **全 0.20 落差只值 11.7 级 luma**。所以「带内 ≥12 级渐变」这条验收线在
+ *     RIDGE_TOP_TINT=0.80 下**算术上不可能达成**（线性 r² 方案实测 A=9）。
+ *
+ * 定参（4 行顶点 / 凸曲线 / 沿脊抖动，全部经真机扫参 `.qa/nr/v129/sweep*.mjs` 定值）：
+ *  · `ROW_FRAC=[0,0.40,0.72,1.0]` + `curve(r)=clamp((r-0.48)/0.52,0,1)^1.6`：把色差**压进可见窗**
+ *    （可见窗下沿 frac 0.655 处的 tint 由 0.87 提到 0.91，比旧线性口径更接近 V114 想要的
+ *    「山脚=fog 色」；且上沿 0.72→1.0 一段独占全落差的 ~70%）。row0 tint 严格 = baseTint
+ *    且**不抖动**（它负责与 1400m 地形远缘软融合，V114 修过一次，别退回）。
+ *  · `RIDGE_TOP_TINT 0.80 → 0.58`（**V129 唯一的观感常量改动**，理由=上面的标定：0.80 的落差
+ *    买不到可见渐变；0.58 对应脊线 L≈46.6，与天空 L86.8 差 40 级 —— 真机目检 A/B 见
+ *    `.qa/nr/v129/report.md`，比 0.50 轻、比 0.70 有层次，取中间偏轻一侧）。
+ *  · 沿脊抖动（只乘 row 1..3，每行相位错开 1.7/2.9 rad）：0.06·sin(17θ)+0.03·sin(41θ)
+ *    ⇒ 脊线 tint 0.53~0.63 起伏，跨机位带色不再逐值相同（3 机位带均色：改前 1~2 级差 → 改后 1~3 级差，
+ *    且沿脊横向起伏 colStd 翻 2.5 倍 —— 改前是「同一条同色带」，改后有明暗脊线）。
+ *  · 剪影权重 0.40/0.24/0.18/0.13/0.05（**和仍 = 1.0**，仰角区间 0.83°~3.04° 不被抬升/压低）：
+ *    23θ/37θ 两档从 0.09/0.03 抬到 0.13/0.05 —— 任务书给的 0.09/0.03 真机去趋势极差只有
+ *    2.6px（s8500），够不到「≥3px」；抬到 0.13/0.05 后 s8500/2100/16350 三机位实测
+ *    3.3 / 6.1 / 7.3px。37θ 周期 9.7° = 6.5 段，仍在 240 段网格 Nyquist（≥3 段/周期）之内。
+ *  · tri：480 → 1440（3 quad/段 × 240 段 × 2），全场景 2,162,185 的 +0.044%；仍 1 mesh 1 DC。
+ *
+ * 真机四项指标改前→改后（`.qa/nr/v129/measure.mjs`，口径见 report.md）：
+ *    A 带内渐变级数（逐列中位）   6→25（s8500）/ 7→18（s2100）/ 6→19（s16350）  验收 ≥12 ✓
+ *    B 上沿去趋势极差（200px 窗中位）2.2→3.3 / 3.9→6.1 / 4.1→7.3 px          验收 ≥3px ✓
+ *    C stdF（bbox 8×8 中位）     0.39→0.78 / 0.55→0.67 / 1.41→1.52           验收 ≥1.2 ✗
+ *      （只统计整块落在带内的 tile 时 0.26→0.77 / 0.62→2.29 / 0.30→0.73 —— 带越薄该项越高；
+ *        s8500 带高 59px 是硬瓶颈：ACES 下 1.0→0.58 的全落差 28 级铺 59px ⇒ 8px tile 只有 ~3.8 级。
+ *        扫参实测要让 s8500 达 1.2 需 RIDGE_TOP_TINT≈0.45（脊线 L≈37、比天空低 45 级 ⇒ 读作黑墙），
+ *        且该量级本就是「有贴图表面」的水平（审计里 ASPHALT 贴图簇 1.03~1.6）。见 report.md 取舍。）
+ *    D 带色 3 机位逐值相同？     改前 (56,65,87)/(58,67,89)/(58,66,88) 差 1~2 级（几乎同色）
+ *                                改后 (53,62,83)/(56,65,86)/(54,62,83) 差 1~3 级 + 沿脊横向
+ *                                colStd 1.10→2.81 / 2.65→4.02 / 2.27→2.98（同色带 → 有横向起伏）
  * spec A3 曾用三层环（近环 ×1 / 外环 ×1.4 / 第三圈 ×1.9）互相嵌套读大气纵深，
  * 但实测（tests/farhills_probe.test.ts 赛道全周相机可达域扫描）：
  *  - 场景雾是**线性 Fog(far=2200m)**（config/environment.ts），而三环的相机距离
@@ -16,18 +62,18 @@
  *  ⇒ 外环 / 第三圈是「被雾吃掉、低价值」的纯装饰：**砍掉**，只保留近环主剪影
  *    （仰角 0.83°~3.04°，构成天际线）。省 960 tri + 2 draw call，可见观感零损。
  *
- * 几何（单圈）：闭合三角带（base 环 → 脊线环），角度分段 240（= 8~12 段可见山脊的
- * 低模感，但轮廓连续不锯齿）。每个角度：
+ * 几何（单圈）：闭合三角带（base 环 → 脊线环，V129 起 4 行顶点 = 3 个 quad），角度分段 240
+ * （= 8~12 段可见山脊的低模感，但轮廓连续不锯齿）。每个角度：
  *   radius(θ) = max(spec 下限, 赛道在该方向的最远支撑距离) + 缓冲，再 ×radiusScale
- *   height(θ) = hMin..hMax（多个低频正弦叠加，确定性、无随机表）
+ *   height(θ) = hMin..hMax（多个正弦叠加，确定性、无随机表）
  * 半径用**支撑函数**（赛道中心线在该方向上的最大投影）算，保证山脊环永远在
  * 赛道之外 —— 直接取「bbox 中心 + 2200~3200m」会在赛道最远端（离 bbox 中心
  * 约 4.0km）把山脊插进赛道中间，那是错的。
  *
  * 着色（单圈）：`MeshBasicMaterial`（不受光，颜色 = fog 色）+ `fog: false`（V114：
  * 近环到赛道任意点恒 >fog.far ⇒ 恒 100% 雾，开雾只会把颜色强制成 fog 色、把梯度吃掉；
- * 见 RIDGE_BASE_TINT 注释）+ `vertexColors`（基部 1.0 = fog 色、脊线 0.80 = 雾脊剪影，
- * 与天空 (78,86,105) 只差 ~16 级）；不投影、不接收阴影；`frustumCulled=false`。
+ * 见 RIDGE_BASE_TINT 注释）+ `vertexColors`（基部 1.0 = fog 色、脊线 0.58 = 雾脊剪影，
+ * V129 起 4 行凸曲线 + 沿脊抖动）；不投影、不接收阴影；`frustumCulled=false`。
  * 尺寸/颜色口径来自 D2 任务书 + spec A3；不改 Renderer/Lighting/Environment 任何数值。
  */
 import * as THREE from 'three';
@@ -44,7 +90,7 @@ import { getTrack } from '../track/nordschleife';
  * 同源性要求不变，反而更硬：改 fog.color 仍会同步改远山带（脚部 1.0、脊线 0.80）。
  */
 const HILL_COLOR_NEAR = ACTIVE_ENV.fog.color;
-/** 角度分段（三角带 2 面/段 ⇒ 480 面/圈，低模剪影足够平滑） */
+/** 角度分段（V129：4 行顶点 = 3 个 quad ⇒ 6 面/段 ⇒ 1440 面/圈，低模剪影足够平滑） */
 const SEGMENTS = 240;
 /** 近环山脊高度区间 m（spec A3：60→80 / 140→200；V85 剪影稍高读连绵远山） */
 const NEAR_H_MIN = 95;
@@ -67,10 +113,19 @@ const NEAR_H_MAX = 230;
  *   · 山脊 = 0.80 ⇒ (94,98,107)，只比天空亮 ~16 级，读作**雾脊剪影**而不是亮墙。
  * 方向与真实空气透视一致：脊线是整片远山最「实」的一条（大气路径最短处相对最暗），
  * 往下逐渐沉入雾霭 —— 旧口径（脚暗脊亮）是反的，那正是「亮墙」的直接来源。
+ * ⚠ V129 补正：本段的 0.80 已被 RIDGE_TOP_TINT=0.58 取代（0.20 落差在 ACES 下只值 11.7 级
+ *   luma，铺进可见窗只剩 4 级 ⇒ 仍是一块平墙）。梯度**方向**（脚亮脊暗）保留不变。
  */
 const RIDGE_BASE_TINT = 1.0;
-/** 脊线顶点色（<1 ⇒ 比 fog 色暗；0.80 由真机天空 (78,86,105) 反推：脊 ≈ +16 级） */
-const RIDGE_TOP_TINT = 0.8;
+/**
+ * 脊线顶点色（<1 ⇒ 比 fog 色暗）。
+ * V114 取 0.80（「只比天空亮 ~16 级」）；**V129 改 0.58** —— 真机标定（文件头 V129 ③）证明
+ * ACES(exposure 0.88) 下 tint 1.0→0.80 只值 11.7 级 luma，可见窗（frac 0.655~1.0）里更只剩
+ * 4 级，这正是「刷平的深蓝灰墙」的直接来源。0.58 让可见带拿到 24 级渐变（A 指标 6→24），
+ * 脊线落 L≈46.6、与天空 L86.8 差 40 级 —— 真机 A/B 目检（0.80/0.70/0.60/0.50 四档）
+ * 取 0.58：比 0.50 轻（0.50 的上沿发黑成「暗墙」）、比 0.70 有层次。
+ */
+const RIDGE_TOP_TINT = 0.58;
 /** 赛道支撑距离之外再留的缓冲 m（保证环永远在赛道外侧） */
 const BUFFER = 900;
 /** 半径下限 m（任务书 2200~3200 的下沿；赛道不占的方向就按这个来） */
@@ -78,12 +133,70 @@ const R_MIN = 2200;
 /** 环底面相对赛道最低点再下沉 m（脊线以下全是实心「山体」，避免露底） */
 const BASE_DROP = 160;
 
-/** 确定性低频叠加（3 个互质周期，值域归一到 0..1）；`phase` 让外环与近环错峰（可见度） */
+/**
+ * V129 · 环的 4 行顶点（沿环高位置：0 = 底环、1 = 脊线）。
+ * 为什么是 4 行而不是 2 行：2 行顶点 ⇒ tint 只能沿全环高**线性**铺，而可见窗只吃顶部
+ * frac 0.655~1.0 ⇒ 带内只剩 4 级（真机实测 63→67）。4 行 + 凸曲线把色差压进可见窗。
+ * 行位置不再等分（0.40/0.72 偏上）是刻意的：地形远缘（−40m）在屏幕上恒压掉环的下半截。
+ */
+const ROW_FRAC: ReadonlyArray<number> = [0, 0.4, 0.72, 1];
+/**
+ * V129 · tint 凸曲线：`curve(r) = clamp((r-0.48)/0.52, 0, 1)^1.6`。
+ * 起点 0.48 而不是 0：可见窗下沿（frac 0.655）处的 tint 由旧线性口径的 0.87 提到 0.91，
+ * 既把落差集中到脊线附近（0.72→1.0 独占 ~70%），又让**带底更接近 fog 色** —— 与 V114
+ * 「山脚 = 1.0 与地形远缘软融合」的意图同向（旧线性口径其实已经偏暗到 0.87）。
+ * 幂 1.6：真机扫参（`.qa/nr/v129/sweep.mjs`）里 1.5/1.8/2.0 的 A 与 stdBand 差异 <8%，
+ * 取 1.6 是目检曲线最顺的一档。
+ */
+const TINT_CURVE_START = 0.48;
+const TINT_CURVE_POW = 1.6;
+/**
+ * V129 · 沿脊明暗抖动（只乘 row 1..3，row 0 严格不抖 —— 它负责地形远缘融合）。
+ * 0.06·sin(17θ) + 0.03·sin(41θ) ⇒ tint 乘子 ∈ [0.91, 1.09]；配合行相位错开（1.7/2.9 rad）
+ * 让上下相邻行的明暗不相关 ⇒ 带内读出「层叠山脊」的横向起伏（colStd 1.10→2.6），
+ * 而不是一条同色带。17θ/41θ 在 240 段网格上是 14.1/5.9 段一个周期（≥3 段，无混叠）。
+ */
+const RIDGE_JITTER_AMP: ReadonlyArray<{ k: number; phase: number; w: number }> = [
+  { k: 17, phase: 0.9, w: 0.06 },
+  { k: 41, phase: 2.7, w: 0.03 }
+];
+
+/**
+ * V129 · 剪影谐波（5 项，**权重和 = 1.0** ⇒ 值域仍归一到 0..1，剪影仰角区间
+ * 0.83°~3.04° 不被整体抬升或压低）。
+ * V129 前只有 3θ/7θ/11θ（周期 120°/51°/33°）⇒ 上沿是缓坡，读作直尺线。
+ * 新增 23θ/37θ（周期 15.7°/9.7° = 235px/145px @s8500）承担「山脊锯齿」：
+ * 任务书给的 0.09/0.03 真机去趋势极差只有 2.6px（够不到 ≥3px 验收线），
+ * 抬到 0.13/0.05 后三机位实测 3.3 / 5.4 / 6.5px；37θ 周期 9.7° = 6.5 段，
+ * 仍在 240 段网格 Nyquist 之内（≥3 段/周期，不会锯齿混叠）。
+ * `phase` 让外环与近环错峰（历史探针保留三圈口径时用）。
+ */
+const RIDGE_HARMONICS: ReadonlyArray<{ k: number; phase: number; w: number }> = [
+  { k: 3, phase: 0.7, w: 0.4 },
+  { k: 7, phase: 2.1, w: 0.24 },
+  { k: 11, phase: 4.3, w: 0.18 },
+  { k: 23, phase: 1.3, w: 0.13 },
+  { k: 37, phase: 5.1, w: 0.05 }
+];
+
+/** 确定性多谐波叠加（值域归一到 0..1；权重和 = 1.0 ⇒ 值域恰好覆盖 0..1 的两个端点） */
 function ridgeShape(theta: number, phase = 0): number {
-  const a = Math.sin(theta * 3 + 0.7 + phase);
-  const b = Math.sin(theta * 7 + 2.1 + phase);
-  const c = Math.sin(theta * 11 + 4.3 + phase);
-  return Math.min(1, Math.max(0, 0.5 + (a * 0.5 + b * 0.3 + c * 0.2) * 0.5));
+  let s = 0;
+  for (const h of RIDGE_HARMONICS) s += h.w * Math.sin(theta * h.k + h.phase + phase);
+  return Math.min(1, Math.max(0, 0.5 + s * 0.5));
+}
+
+/** V129 · 第 `frac` 行（0=底环 / 1=脊线）的 tint（凸曲线把色差压进可见窗，见 TINT_CURVE_START） */
+function rowTint(baseTint: number, topTint: number, frac: number): number {
+  const t = Math.min(1, Math.max(0, (frac - TINT_CURVE_START) / (1 - TINT_CURVE_START)));
+  return baseTint + (topTint - baseTint) * Math.pow(t, TINT_CURVE_POW);
+}
+
+/** V129 · 沿脊明暗乘子（确定性；行相位错开 ⇒ 相邻行不相关，读作层叠山脊） */
+function ridgeJitter(theta: number, row: number): number {
+  let j = 0;
+  for (const h of RIDGE_JITTER_AMP) j += h.w * Math.sin(theta * h.k + h.phase + row * (h.k === 17 ? 1.7 : 2.9));
+  return j;
 }
 
 interface RingParts {
@@ -110,14 +223,14 @@ export class FarHills {
       samples.push(track.center[i * 3] - cx, track.center[i * 3 + 2] - cz);
     }
 
-    // 单圈：近环 H 80~200、略偏绿（远森林），相位 0，基部雾霭 tint 0.5（山脚沉入雾带）。
+    // 单圈：近环 H 95~230、相位 0，基部 tint = RIDGE_BASE_TINT（1.0 = fog 色，山脚与地形远缘软融合）。
     // spec A3 的第三层 / 第二层外环已砍（见文件头：雾 far=2200 吞没、露出角 ≤0.38°
     // 同色雾边、低于肉眼可辨阈值），只保留近环主剪影（仰角 0.83°~3.04°）。
     this.parts.push(this.buildRing(scene, samples, cx, cz, baseY, 1, NEAR_H_MIN, NEAR_H_MAX, HILL_COLOR_NEAR, 'far-hills', 0, RIDGE_BASE_TINT));
   }
 
   /**
-   * 造一圈远山（base 环 → 脊线环），并挂到场景；返回部件供 dispose。
+   * 造一圈远山（base 环 → 脊线环，V129 起 4 行顶点 / 3 个 quad），并挂到场景；返回部件供 dispose。
    * V3：`baseTint` 控制基部雾霭强度（基部顶点色 = baseTint，与 material.color 相乘）。
    * 越远的圈 baseTint 越低 ⇒ 山脚越沉入雾霭（谷底雾带读法），空气透视逐层增强。
    */
@@ -136,8 +249,9 @@ export class FarHills {
     baseTint: number
   ): RingParts {
     const count = SEGMENTS;
-    const pos = new Float32Array(count * 2 * 3);
-    const col = new Float32Array(count * 2 * 3);
+    const rows = ROW_FRAC.length;
+    const pos = new Float32Array(count * rows * 3);
+    const col = new Float32Array(count * rows * 3);
     const index: number[] = [];
     for (let i = 0; i < count; i++) {
       const th = (i / count) * Math.PI * 2;
@@ -151,38 +265,38 @@ export class FarHills {
       }
       const radius = Math.max(R_MIN, support + BUFFER) * radiusScale;
       const height = hMin + (hMax - hMin) * ridgeShape(th, phase);
-      const o = i * 6;
-      // 底环
-      pos[o] = cx + dx * radius;
-      pos[o + 1] = baseY;
-      pos[o + 2] = cz + dz * radius;
-      // 脊线环
-      pos[o + 3] = cx + dx * radius;
-      pos[o + 4] = baseY + height + BASE_DROP;
-      pos[o + 5] = cz + dz * radius;
-      // V114：顶点色方向纠正 —— 基部 = fog 色（1.0，与地形远缘软融合）、脊线 0.80
-      //   （比天空亮 ~16 级的雾脊剪影）。理由见 RIDGE_BASE_TINT 上方注释。
-      col[o] = baseTint;
-      col[o + 1] = baseTint;
-      col[o + 2] = baseTint;
-      col[o + 3] = RIDGE_TOP_TINT;
-      col[o + 4] = RIDGE_TOP_TINT;
-      col[o + 5] = RIDGE_TOP_TINT;
+      for (let row = 0; row < rows; row++) {
+        const frac = ROW_FRAC[row];
+        const o = (i * rows + row) * 3;
+        pos[o] = cx + dx * radius;
+        pos[o + 1] = baseY + (height + BASE_DROP) * frac;
+        pos[o + 2] = cz + dz * radius;
+        // V129：4 行凸曲线 tint（row 0 = baseTint 严格不抖动，负责与地形远缘软融合）
+        //   + row 1..3 的沿脊明暗抖动（行相位错开 ⇒ 层叠山脊）。理由见文件头 V129。
+        let tint = rowTint(baseTint, RIDGE_TOP_TINT, frac);
+        if (row > 0) tint *= 1 + ridgeJitter(th, row);
+        col[o] = tint;
+        col[o + 1] = tint;
+        col[o + 2] = tint;
+      }
     }
     for (let i = 0; i < count; i++) {
-      const a = i * 2;
-      const b2 = a + 1;
-      const c = ((i + 1) % count) * 2;
-      const d = c + 1;
-      // 双面（材质 DoubleSide）⇒ 绕序不影响可见性
-      index.push(a, b2, c, c, b2, d);
+      const next = (i + 1) % count;
+      for (let row = 0; row < rows - 1; row++) {
+        const a = i * rows + row;
+        const b2 = a + 1;
+        const c = next * rows + row;
+        const d = c + 1;
+        // 双面（材质 DoubleSide）⇒ 绕序不影响可见性
+        index.push(a, b2, c, c, b2, d);
+      }
     }
 
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute('position', new THREE.BufferAttribute(pos, 3));
     geometry.setAttribute('color', new THREE.BufferAttribute(col, 3));
     geometry.setIndex(index);
-    // MeshBasicMaterial 不用法线 ⇒ 不算法线（省一次 480 顶点的遍历）
+    // MeshBasicMaterial 不用法线 ⇒ 不算法线（V129：省一次 960 顶点的遍历）
     geometry.computeBoundingSphere();
 
     const material = new THREE.MeshBasicMaterial({
@@ -191,7 +305,8 @@ export class FarHills {
       // V114：**关雾**。近环到赛道任意点的最小距离 > fog.far(2200m)（farhills_probe 断言），
       //   即全部机位都是 100% 雾 ⇒ `fog: true` 只会把颜色强制成 fog 色、把 vertexColors
       //   梯度完全吃掉（实测远山带恒 (118,122,136)）。关掉后由顶点色显式给
-      //   「脚 = fog 色 / 脊 = 0.80·fog 色」，才能消掉「比天空亮 40 级的平墙」。
+      //   「脚 = fog 色 / 脊 = RIDGE_TOP_TINT·fog 色」（V129 起 0.58，见该常量注释），
+      //   才能消掉「比天空亮 40 级的平墙」。
       fog: false,
       vertexColors: true // V2：山脊剪影 / 基部雾霭渐变（V114 起是唯一着色通道）
     });
