@@ -1359,6 +1359,23 @@ export class LodSplitter {
     this.lo.frustumCulled = false;
     this.lo.count = 0;
     hi.frustumCulled = false;
+    /* V121 · **防御性**（假设驱动、未经消去法验证）：构造期就把 lo 的 instanceColor 填好。
+     * 原实现里 lo.instanceColor = null，第一次 setColorAt 发生在 `_apply()`（由
+     * onBeforeRender 触发、**渲染过程中**）⇒ 首帧 lo 的材质 program 是按「无 instanceColor」
+     * 编译的；若 `needsProgramChange` 不覆盖「渲染中途新建 instanceColor」这条路径，
+     * `USE_INSTANCING_COLOR` 会一直缺 ⇒ lo 的着色链路与源码推导不一致（**这可能就是
+     * 「黑冠」的成因之一，但反照率对不上的根因仍未定名**）。
+     * 预填后 program 首帧就带 USE_INSTANCING_COLOR；有 hi 色则用同色，否则白。 */
+    if (this.colors) {
+      const lc = new THREE.Color();
+      for (let i = 0; i < this.n; i++) {
+        lc.setRGB(this.colors[i * 3], this.colors[i * 3 + 1], this.colors[i * 3 + 2], THREE.LinearSRGBColorSpace);
+        this.lo.setColorAt(i, lc);
+      }
+      if (this.lo.instanceColor) this.lo.instanceColor.needsUpdate = true;
+    }
+    // ⚠ 只在 hi 有色时预填：hi 无 instanceColor（如 guardrail-posts 的 LOD）时保持 lo 也不建，
+    //   否则 hi/lo 会编译成两份 program（一份带 USE_INSTANCING_COLOR、一份不带），多一份无收益的变体。
     // 双保险：hi / lo 任一渲染即驱动重分；同帧第二次调用被节流挡下（idempotent）。
     const onFrame = (
       _r: THREE.WebGLRenderer,

@@ -832,6 +832,29 @@ function makeFarBroadleafCanopy(): THREE.BufferGeometry {
   const g = new THREE.IcosahedronGeometry(1.4, 0);
   g.scale(1, 0.75, 1);
   g.translate(0, 1.8 + 1.4 * 0.75, 0); // 干顶 1.8 + 冠半高 1.05
+  /* V121 · 着色风格与近档对齐（SMOOTH）：本几何是 `IcosahedronGeometry(1.4,0)` —— 非索引，
+   * 其自带法线来自 `computeVertexNormals()`，对非索引几何只得到**每面平面法线**
+   * （实测面内法线变化 0/20、最大 0.000000 ⇒ FLAT）。而近档 `clumpBlob` 写了
+   * `normalize(radial + J·0.7)` ⇒ 面内法线变化 0/120 但最大 1.624 ⇒ SMOOTH。
+   * ⇒ 750m 换档时除轮廓外**着色风格也从 SMOOTH 跳到 FLAT**，任何落到 lo 的树都读作
+   *   「硬棱八边形冠」。原注释「轮廓差 <1px ⇒ 无可见 pop」只覆盖轮廓、没覆盖着色。
+   * ⚠ 不能用 `computeVertexNormals()` —— 非索引几何上它只会再算一遍平面法线（等于没改）。
+   *   必须按 `clumpBlob` 同法：`normalize(位置 − 冠心)`，冠心 = (0, 1.8+1.4·0.75, 0)。 */
+  {
+    const p = g.getAttribute('position') as THREE.BufferAttribute;
+    const n = new Float32Array(p.count * 3);
+    const CY = 1.8 + 1.4 * 0.75; // 2.85 = 冠心（与上面 translate 的偏移一致）
+    for (let i = 0; i < p.count; i++) {
+      const x = p.getX(i);
+      const y = p.getY(i) - CY;
+      const z = p.getZ(i);
+      const L = Math.hypot(x, y, z) || 1;
+      n[i * 3] = x / L;
+      n[i * 3 + 1] = y / L;
+      n[i * 3 + 2] = z / L;
+    }
+    g.setAttribute('normal', new THREE.BufferAttribute(n, 3));
+  }
   // V116 · B2：远档 lo 与近档 hi **共用 blCanopyMat**（material.vertexColors=true）⇒
   //   本几何必须同样带 color attr，否则 750m 换档出现色差 pop（材质缺属性会渲异常）。
   //   包络对齐近档（近档 amp0.40 后 rMax 1.4683，此处常量半径 1.4 ⇒ 750m 处差 1.29px）。
