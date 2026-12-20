@@ -603,6 +603,61 @@ function paintGeo(geo: THREE.BufferGeometry, r: number, g: number, b: number): T
 }
 
 /**
+ * V130 · 冷杉冠「枝层」贴图（零 tri / 零 DC / 1 张 128×128 画布）。
+ *
+ * 取证（V129 审计簇 + V130 探针，`.qa/nr/v130/`）：
+ *   · s8500 左缘那棵冷杉 bbox [0,256–107,341]：stdF **0.40**、冠区行均值峰峰 **8.1 级**；
+ *   · 把顶点色整体置常量 0.8 后 stdF 仍 **0.39**、行均值峰峰降到 4.1
+ *     ⇒ **V119 的竖向渐变（0.8→1.22）只贡献「行间」4 级峰峰，对 8×8 块内 std 零贡献**；
+ *   · 红染取证：`tree-canopies` 材质置 0xff0000 后该 bbox 整块变红（树干不变）
+ *     ⇒ 归属确认，是冷杉（不是阔叶/远档），且冷杉**没有** LOD（`Scenery.ts` 注释：14 tri 不值一档）。
+ *   结论：近景「单色暗绿三角板」**不是色值幅度问题，是没有任何贴图细节** ——
+ *   7 边锥在 5~36m 处一个 51° 面就铺满半个屏幕。
+ *
+ * 为什么不用顶点 jit（V119 已否）：本几何每锥只有 2 圈顶点（1 段），jit 只能落在
+ *   底环 7 个唯一位置 ⇒ 7 条 51.4° 宽竖条（V119 实测峰峰 9.3%），读作纸板拼缝。
+ * 为什么不用几何加环：coneA/coneB 各 +1 段 = +28 tri/冠 × 1672 实例 = **+47k tri**，超预算。
+ * ⇒ 唯一零 tri 载体是 map：v 沿锥高 ⇒ 横向枝层暗缝；u 绕锥 ⇒ 针叶竖纹。
+ *
+ * ⚠ 贴图是**乘子**：本图**线性均值 0.8788**（sRGB 0.943，min 0.784）⇒ 直接上会压暗冷杉 **−12.1%**，
+ *   故 `canopyMat.color` 由 0x8a9a72 线性补偿到 **0x94a57a（×1.1379）**，把总反照率拉回 HEAD 水平
+ *   （真机实测：bbox 冠区行均值 38.5 vs 改前 38.8 = **−0.8%**，在 ±10% 闸门内）。
+ * ⚠ 全确定性（无 RNG 调用）⇒ 不动 `rnd` / `RND2` 序列；`tree-canopies.instanceMatrix` 校验和
+ *   改前改后同为 **250510906** ⇒ 植被布局逐点不变（E 判据的硬证）。
+ */
+function createConiferTierTexture(): THREE.CanvasTexture {
+  const S = 128;
+  const [canvas, ctx] = makeCanvas(S, S);
+  ctx.fillStyle = '#ffffff'; // 白底 ⇒ 贴图不改基色，只做暗缝/竖纹
+  ctx.fillRect(0, 0, S, S);
+  // 枝层暗缝：每锥 6 层，**层距不等 + 逐列 ±2px 波浪**（纯直线条会读成「理发店旋转柱」）
+  const tiers = [0.12, 0.27, 0.44, 0.59, 0.79, 0.93];
+  for (let i = 0; i < tiers.length; i++) {
+    const y0 = Math.round(tiers[i] * S);
+    const h = i % 2 ? 4 : 5; // 厚薄交替，避免等距感
+    ctx.fillStyle = 'rgba(220,225,218,0.9)';
+    for (let x = 0; x < S; x += 4) {
+      const dy = Math.round(Math.sin((x / S) * Math.PI * 4 + i * 1.7) * 2.2);
+      ctx.fillRect(x, y0 + dy - (h >> 1), 4, h);
+    }
+  }
+  // 针叶竖纹：确定性位混合（非 RNG），±3% 灰度，2px 一列 ⇒ 打破 7 面平涂感
+  for (let x = 0; x < S; x += 2) {
+    let h = (x * 2654435761) % 4294967296;
+    h = ((h ^ (h >>> 13)) * 1274126177) % 4294967296;
+    const d = (h % 16) - 8; // −8..+7
+    ctx.fillStyle = d < 0 ? `rgba(0,0,0,${-d / 255})` : `rgba(255,255,255,${d / 255})`;
+    ctx.fillRect(x, 0, 2, S);
+  }
+  const tex = canvasTexture(canvas); // 已设 SRGBColorSpace
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(3, 1); // u 绕锥 3 圈、v 每锥 1 组枝层
+  tex.anisotropy = 4;
+  return tex;
+}
+
+/**
  * V116 · 竖直顶点色渐变（假 AO / 假接触遮蔽）—— 零 tri 零 DC。
  *
  * 为什么需要（机理）：整帧后处理链只有 `RenderPass → UnrealBloom → SpeedBlur → OutputPass`
@@ -967,10 +1022,16 @@ export class Scenery {
     // V116 · B2：两个冠材质开 vertexColors（几何已带 color attr，见上方两处 paintVerticalGradient）。
     //   ⚠ 树干材质**不开** vertexColors（树干几何无 color attr），改用 instanceColor 作纯乘子（B3）。
     const trunkMat = new THREE.MeshStandardMaterial({ color: 0x4a3a2c, roughness: 0.95 });
+    // V130 · 冷杉冠加「枝层」贴图（零 tri 零 DC；取证与口径见 createConiferTierTexture 注释）。
+    //   ⚠ 本材质被 canopies（北环主林 1672）+ sCanopies（南环坡林）共用 ⇒ 一处写两处生效。
+    //   ⚠ 阔叶冠 blCanopyMat 不动（它的缺陷是别的成因，本轮不碰）。
+    const coniferTierTex = createConiferTierTexture();
+    this.textures.push(coniferTierTex);
     const canopyMat = new THREE.MeshStandardMaterial({
-      color: 0x8a9a72,
+      color: 0x94a57a, // V130：×1/0.8788 线性补偿枝层贴图的均值（总反照率回到 HEAD 水平）
       roughness: 0.92,
-      vertexColors: true
+      vertexColors: true,
+      map: coniferTierTex
     });
     const blCanopyMat = new THREE.MeshStandardMaterial({
       color: 0x96a05c,
