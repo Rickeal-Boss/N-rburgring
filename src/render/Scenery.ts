@@ -942,9 +942,9 @@ function makeBroadleafCanopy(): THREE.BufferGeometry {
   g.translate(0, 1.8 + 1.3 * 0.75, 0); // 干顶 1.8 + 冠半高 0.975
   // V116 · B2 顶点色假 AO（**mergeSafe 之后**写，属性集才一致）。**面积加权**实测 0.9688
   //   ⇒ 整树平均亮度 **−3.1%**（近似中性；顶点计数口径 0.9754 = −2.5%，**低估 1.27×**），
-  //   只加竖向遮蔽梯度：冠底 0.60、冠顶 1.34。
+  //   只加竖向遮蔽梯度：冠底 **0.72**（V135 · B1，原 0.60）、冠顶 1.34。
   //   实测 bbox y∈[1.749,3.837]（amp0.40）。回退杠杆 = 这两个数（0.72/1.22 即完全均值中性）。
-  paintVerticalGradient(g, 0.6, 1.34, 0.05, 3.1);
+  paintVerticalGradient(g, 0.72, 1.34, 0.05, 3.1); // V135 · B1：底 0.60→0.72
   return g;
 }
 
@@ -984,7 +984,7 @@ function makeFarBroadleafCanopy(): THREE.BufferGeometry {
   //   本几何必须同样带 color attr，否则 750m 换档出现色差 pop（材质缺属性会渲异常）。
   //   包络对齐近档（近档 amp0.40 后 rMax 1.4683，此处常量半径 1.4 ⇒ 750m 处差 1.29px）。
   //   面积加权实测 0.9584（近档 0.9688）⇒ 两档亮度差 1.0%（换档不可辨）。
-  paintVerticalGradient(g, 0.6, 1.34, 0.05, 3.1);
+  paintVerticalGradient(g, 0.72, 1.34, 0.05, 3.1); // V135 · B1：底 0.60→0.72
   return g;
 }
 
