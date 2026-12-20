@@ -1573,7 +1573,10 @@ export class Track {
       this.group.add(conc);
     }
 
-    /* ── 白石路缘（|x| ∈ [7, 8.4]，真实凸起石条 KERB_LIP=0.10）────────────
+    /* ── 白石路缘（|x| ∈ [7, 8.4]，真实凸起石条 KERB_LIP=**0.15**）────────────
+     * ⚠ V136 订正：此处长期写作 `KERB_LIP=0.10`，与 `src/track/surface.ts:369` 的
+     *   常量真值 **0.15**（`tests/road_detail.test.ts:67` 断言 0.15）不符（过期文本）。
+     *   几何一直消费导入的常量 ⇒ 渲染值一直是 0.15，**只有注释是错的**，本行只改注释、不动数值。
      * V2 红白交替贴图（色已烘焙进 kerbTexture，材质色纯白）。
      * 剖面（与 track/surface.surfaceHeight 的 KERB_LIP 同源）：内缘起坡 0→KERB_LIP、
      * 平台、外缘落坡 KERB_LIP→−0.02（接土路肩内缘）—— 压上「顶一下」读作真石条。
