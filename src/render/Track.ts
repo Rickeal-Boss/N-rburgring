@@ -40,7 +40,11 @@ import { terrainPoint } from './Landscape';
  *    `buildStartLine()` 起终格浅色是**独立字面量** `'#e5dcd9'`，不受本常量影响（勿误改）。 */
 const KERB_WHITE = 0xd5cfc2;
 /** 护栏金属灰 */
-const RAIL_GREY = 0x8a8f96;
+/* V120 · 立柱灰阶对齐梁：梁的 albedo 乘子已压到 0xb0b5bb（V114），而立柱仍是 0x8a8f96
+ * ⇒ 梁降 0.31m 后柱顶与梁顶齐平，若还亮 30 级会读成「白桩吊在灰梁下」。linear ×0.49 ⇒
+ * 屏幕 lum 100 → ≈70（梁 61）。⚠ railMat 只给 guardrail-posts + guardrail-post-bases
+ * （底座本就该暗，一起变暗可接受）⇒ 零 tri/零 DC。 */
+const RAIL_GREY = 0x62666a;
 /** 石材基色（龙门架） */
 const STONE_GREY = 0xb9b1a6;
 
@@ -415,6 +419,29 @@ function shoulderY(latAbs: number): number {
   return shoulderSurfaceY(latAbs);
 }
 
+/**
+ * V120 · 护栏系（梁 / 立柱 / 反光片 / 横幅 / 端头三角）**唯一 y 基准**：路肩表面。
+ *
+ * 根因（V117 引入、审查线投影 + 像素剖面双证）：梁按**路中心** +0.43/0.63/0.83 放样，
+ * 而立柱按**路肩表面**（`shoulderY(11.2) = −0.3087`，比路中心低 0.3087m）⇒ 两个基准混用：
+ *   柱顶 = surfY + 0.86 = center − 0.3087 + 0.86 = center + 0.5513
+ *   梁顶 = center + 0.83  ⇒  **柱顶比梁顶低 0.2787m**，梁底距路肩 0.7388m（真实 armco ≈0.45）。
+ * 本函数与立柱段**同源**（肩部剖面 `shoulderY` / 现代径流弯 `terrainHeight`），
+ * 改为同源后：柱顶 − 梁顶 = +0.03m、梁底距路肩 = 0.43m。
+ *
+ * @param lat 带符号横向（与 `right` 同向）；现代径流弯 |lat| > SHOULDER_OUTER 走 terrainHeight
+ * @returns 该横向处的**世界 y**（路肩表面）
+ */
+function railSurfY(s: number, lat: number): number {
+  const f = getTrack().at(s);
+  // ⚠ 铁律#11：at() 返回复用对象 —— 先把要用的标量拷出，再调可能内部再 at() 的 terrainHeight
+  const cy = f.center.y;
+  const ry = f.right.y;
+  const uy = f.up.y;
+  const al = Math.abs(lat);
+  return al <= SHOULDER_OUTER ? cy + ry * lat + uy * shoulderY(al) : terrainHeight(s, lat);
+}
+
 /** 一个横向列：局部 x + 局部 y + 贴图 u */
 interface Column {
   x: number;
@@ -611,13 +638,20 @@ export function buildRailEndTriangles(): THREE.BufferGeometry {
     // A 梁顶、B 梁底、C 端头下压外折点（先推完再取 f2，防 at() 覆写）
     // V86 P1-C · C/D ly 0.43→0.05：真下压（端头从梁底 0.43 下压到 0.05，relY 变
     // [0.83,0.43,0.05,0.05]，出现第三高度层 —— 读作 Armco turned-down end 的向下弯折）。
-    P(fc, fr, fu, lat, 0.83);
-    P(fc, fr, fu, lat, 0.43);
-    P(fc, fr, fu, latOut, 0.05);
+    // V120 · A/B/C/D 的 ly 由**路肩表面**反解（与梁同源）：ly = (railSurfY + 目标高度 − center.y − right.y·lat)/up.y
+    //   目标高度仍是梁顶 0.83 / 梁底 0.43 / 端头下压 0.05（相对路肩表面）。
+    //   ⚠ `|c−b| = 0.38·up.y ≈ 0.38 > 0.30`、`a−b = 0.40·up.y ≈ 0.40` 均与改动前逐位同量级
+    //     ⇒ `road_detail.test.ts:316-331` 两条端头断言不受影响。
+    const lyOf = (ss: number, ll: number, h: number): number =>
+      (railSurfY(ss, ll) + h - fc.y - fr.y * ll) / fu.y;
+    P(fc, fr, fu, lat, lyOf(sp.s, lat, 0.83));
+    P(fc, fr, fu, lat, lyOf(sp.s, lat, 0.43));
+    P(fc, fr, fu, latOut, lyOf(sp.s, latOut, 0.05));
     // D 沿 tangent 收尾点
     const sD = ((sp.s + sp.foldDir * RAIL_END_RUNOUT) % L + L) % L;
     const f2 = track.at(sD);
-    P(f2.center, f2.right, f2.up, latOut, 0.05);
+    P(f2.center, f2.right, f2.up, latOut,
+      (railSurfY(sD, latOut) + 0.05 - f2.center.y - f2.right.y * latOut) / f2.up.y);
     // uv：u = 梁高分数（0 底 / 1 顶）、v = s/4（与 beam vScale 4 同口径）
     uv.push(1, sp.s / 4); // A 顶
     uv.push(0, sp.s / 4); // B 底
@@ -1637,17 +1671,32 @@ export class Track {
     // 分段外移：梁横向 = ±guardrailLateral(s)（现代径流弯 14.5、急弯 11.2，cos² 过渡）。
     // 同拓扑（4 条 strip × 环 × 2 tri），只变横向位置 ⇒ tri 增量 ≈0。
     const railDynX = (s: number, col: Column): number => Math.sign(col.x) * guardrailLateral(s) - col.x;
+    /* V120 · 梁的 y 与立柱同源（见 railSurfY）：dynY 返回**局部 cy 增量**，使 buildRibbon 的
+     * `center + right·cx + up·cy` 落到 `railSurfY(s, cx) + col.y`。互逆式：
+     *   cy = (目标世界 y − center.y − right.y·cx) / up.y − col.y
+     * ⚠ cx 必须与 railDynX 同一表达式（= sign·guardrailLateral(s)），否则两处横向脱钩。
+     * ⚠ 铁律#11：railSurfY 内部可能经 terrainHeight 再调 at() ⇒ 之后重新取回本环 s。 */
+    const railDynY = (s: number, col: Column): number => {
+      const cx = col.x + railDynX(s, col);
+      const surf = railSurfY(s, cx);
+      const f = track.at(s);
+      return (surf + col.y - f.center.y - f.right.y * cx) / f.up.y - col.y;
+    };
     // V117 · 梁由「两条 0.10m 细带 + 中间 0.20m 空档」改为**连续 0.40m 面**：
     //   真机近景（自由相机 `#cam=`，5~10m 侧视）梁读作「一根暗细线」，而真实 armco 是
     //   0.31m 高的连续 W 形钢板 ⇒ 细线 + 空档在近景完全不成立。
     //   y 只把内边界 0.53→0.63、0.73→0.63（两条 0.20m 带拼成 0.43~0.83 连续面），
     //   **外轮廓 0.43/0.83 逐位不变** ⇒ `road_detail.test.ts:316-331` 的 `a−b≈0.40`
     //   端头三角断言不受影响；tri/DC 不变（仍是 4 条 strip × 环 × 2 tri）。
+    // ⚠ V120 订正：V117 当时把立柱下沉 0.31m 用的算式是「柱顶 surfY+0.86 vs 梁顶 0.83」
+    //   —— 那是**跨基准减法**（柱以路肩表面为基准、梁以路中心为基准，两者差 0.3087m），
+    //   实际柱顶比梁顶低 **0.2787m**，V117 的「只高 3cm」不成立。本版把梁也接到
+    //   `railSurfY`（见 railDynY）⇒ 同源后柱顶 − 梁顶 = +0.03m、梁底距路肩 = 0.43m。
     const beamGeo = mergeSafe([
-      buildRibbon(strip(-11.2, 0.43, -11.2, 0.63), 4, 4, true, undefined, railDynX),
-      buildRibbon(strip(11.2, 0.43, 11.2, 0.63), 4, 4, true, undefined, railDynX),
-      buildRibbon(strip(-11.2, 0.63, -11.2, 0.83), 4, 4, true, undefined, railDynX),
-      buildRibbon(strip(11.2, 0.63, 11.2, 0.83), 4, 4, true, undefined, railDynX),
+      buildRibbon(strip(-11.2, 0.43, -11.2, 0.63), 4, 4, true, railDynY, railDynX),
+      buildRibbon(strip(11.2, 0.43, 11.2, 0.63), 4, 4, true, railDynY, railDynX),
+      buildRibbon(strip(-11.2, 0.63, -11.2, 0.83), 4, 4, true, railDynY, railDynX),
+      buildRibbon(strip(11.2, 0.63, 11.2, 0.83), 4, 4, true, railDynY, railDynX),
       // V85 · B2 现代径流弯护栏端头下压三角（并入 beam 合并 mesh，8 端 × 3 tri = +24 tri / +0 DC）
       buildRailEndTriangles()
     ]);
@@ -1694,10 +1743,8 @@ export class Track {
         //   现代径流弯立柱（|railLat|>11.6，砾石带外）改贴 terrainHeight（shoulderY 只到 11.6）。
         const lat = side * railLat;
         const al = Math.abs(lat);
-        const surfY =
-          al <= SHOULDER_OUTER
-            ? f.center.y + f.right.y * lat + f.up.y * shoulderY(al)
-            : terrainHeight(s, lat);
+        // V120 · 与梁/反光片/横幅**同源**（railSurfY 即原式的抽函数，逐位等价）
+        const surfY = railSurfY(s, lat);
         // V117 · 立柱下沉 0.31m（埋深 0.15→0.46）：真机近景里立柱**明显高出梁顶 0.34m**
         //   （柱顶 surfY+1.17 vs 梁顶 0.83），读作「栅栏桩」而非 armco 立柱。真实 armco 立柱
         //   顶与梁顶基本齐平（略高 3~5cm）。下沉后柱顶 = surfY+0.86，只比梁顶高 3cm。
@@ -1799,10 +1846,14 @@ export class Track {
       // V90 · −0.05 用 REFLECTOR_LAT_OFFSET 单一真源（guardrail.ts 导出，测试共用）。
       const reflLat = guardrailLateral(s) - REFLECTOR_LAT_OFFSET;
       for (const side of [-1, 1]) {
+        // V120 · 反光片贴**上梁**（y=0.78 相对路肩表面，与梁同源）——
+        //   梁降 0.31m 后若不同步，反光片会浮在梁顶上方 0.31m。
+        const latR = side * reflLat;
+        const lyR = (railSurfY(s, latR) + 0.78 - f.center.y - f.right.y * latR) / f.up.y;
         p.set(
-          f.center.x + f.right.x * side * reflLat + f.up.x * 0.78,
-          f.center.y + f.right.y * side * reflLat + f.up.y * 0.78,
-          f.center.z + f.right.z * side * reflLat + f.up.z * 0.78
+          f.center.x + f.right.x * latR + f.up.x * lyR,
+          f.center.y + f.right.y * latR + f.up.y * lyR,
+          f.center.z + f.right.z * latR + f.up.z * lyR
         );
         m.compose(p, rq, one);
         refl.setMatrixAt(ridx++, m);
@@ -2495,10 +2546,12 @@ export class Track {
       tv.set(f.tangent.x, f.tangent.y, f.tangent.z);
       basis.makeBasis(rv, uv3, tv);
       q.setFromRotationMatrix(basis);
+      // V120 · 横幅贴双梁（BANNER_Y=0.63，覆盖 0.43~0.83）⇒ 与梁同源，否则浮起 0.31m
+      const lyB = (railSurfY(s, lateral) + BANNER_Y - f.center.y - f.right.y * lateral) / f.up.y;
       p.set(
-        f.center.x + f.right.x * lateral + f.up.x * BANNER_Y,
-        f.center.y + f.right.y * lateral + f.up.y * BANNER_Y,
-        f.center.z + f.right.z * lateral + f.up.z * BANNER_Y
+        f.center.x + f.right.x * lateral + f.up.x * lyB,
+        f.center.y + f.right.y * lateral + f.up.y * lyB,
+        f.center.z + f.right.z * lateral + f.up.z * lyB
       );
       const geo = new THREE.BoxGeometry(BANNER_THICK, BANNER_HEIGHT, BANNER_LEN);
       geo.applyMatrix4(m.compose(p, q, one));
