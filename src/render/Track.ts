@@ -1723,9 +1723,22 @@ export class Track {
     beam.receiveShadow = true;
     this.group.add(beam);
 
-    const postGeo = new THREE.BoxGeometry(0.16, 1.32, 0.16);
+    /* V133 · 立柱「栅栏感」修复（MEMORY 自 V116 登记的未决项）：真机 chase 机位 12× 目检，
+     *   立柱在近段读作**一道接一道的栅栏立杆**（屏幕间距 ~22px ⇒ 4~5 根/100px），盖过横梁主体感。
+     * 修法（**零 tri、零 DC，且 tri 反而大幅下降**）：
+     *   ① 间距 5m → **10m**：`postCount = floor(L/10)*2`。⚠ 间距是**纯 s 向**量
+     *      （`step = L/(postCount/2)`），与 railInnerAt / railLimitAt / wallHysteresis / railKeep
+     *      等横向碰撞契约**完全无关** ⇒ 零物理影响（本条由 V117 注释先行确认，V133 沿用）。
+     *      为什么取 10 而不是 8/7：反光片在 `s = 20k + 12`，10 | 20 ⇒ `(20k+12) mod 10 = 2` **恒为 2m**，
+     *      永不与立柱（10 的整数倍）重合 ⇒ 不需要动反光片（8m 会让一半反光片压在立柱上 z-fighting）。
+     *   ② 立柱截面 0.16 → **0.12m**（×0.75）：近段立杆更细。内缘 11.2−0.06 = 11.14 > 车走廊红线 11.100
+     *      （余 4cm，比原 0.16 的 2cm 余量更安全）；远档交叉片同步 0.12 保持 LOD 一致。
+     *   成本：立柱 8332 → 4166 根 ⇒ hi 档 12 tri/根 **99,984 → 49,992 tri（−49,992）**，1 DC 不变。
+     *   未做：横梁加厚（W 形 +41,664 tri 且要改 railDynX 保深度，MEMORY 已否）。
+     */
+    const postGeo = new THREE.BoxGeometry(0.12, 1.32, 0.12);
     this.geometries.push(postGeo);
-    const postCount = Math.floor(track.length / 5) * 2;
+    const postCount = Math.floor(track.length / 10) * 2;
     const posts = new THREE.InstancedMesh(postGeo, railMat, postCount);
     posts.name = 'guardrail-posts';
     posts.castShadow = false;
@@ -1797,8 +1810,9 @@ export class Track {
      * 近距立柱细节（底座/螺栓）受 0.16m 立柱细度 + 11.100 车走廊红线限制 —— 任何可辨
      * 的加宽都侵入红线，故近距保持标准箱体（12 tri），详见报告。 */
     const farPostGeo = mergeSafe([
-      new THREE.PlaneGeometry(0.16, 1.32),
-      new THREE.PlaneGeometry(0.16, 1.32).rotateY(Math.PI / 2)
+      // V133：宽度随近档 0.16 → 0.12（LOD 在 300m 换档时立柱屏幕宽度不跳变）
+      new THREE.PlaneGeometry(0.12, 1.32),
+      new THREE.PlaneGeometry(0.12, 1.32).rotateY(Math.PI / 2)
     ]);
     this.geometries.push(farPostGeo);
     const postLod = new LodSplitter(posts, farPostGeo, 300, 360);
