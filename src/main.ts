@@ -64,12 +64,16 @@ const steadyProbe = ((): (() => { ok: boolean; why: string }) => {
 /* V149 · **生产**稳态信号（零 UI / 零渲染开销，只写一个 data 属性）：
  * 外部截图工具（Edge 扩展 / cua_execute）读 `document.documentElement.dataset.steady === '1'`
  * 即可判断「环境已就绪」，不必靠「等久一点」猜 —— 后者正是把加载中间态当稳态的根因。
- * 满足后**自停**（不再排队）；60s 超时则不设属性（外部读到 undefined ⇒ 知道没就绪）。 */
+ * 满足后**自停**（不再排队）；60s 超时则不设属性（外部读到 undefined ⇒ 知道没就绪）。
+ * V162 · 同时给 `document.title` 加 ` · ready` 后缀：实测 `dom_cua_get_visible_dom`
+ * 只返回**可见元素**（三个链接），读不到 `<html>` 的 data 属性 ⇒ 而 `tab_title`
+ * 在 Edge 扩展与内置浏览器**两边都支持**。标题后缀是这两条通道唯一可靠的就绪信号。 */
 if (!import.meta.env.DEV) {
   const t0 = performance.now();
   const tick = (): void => {
     if (steadyProbe().ok) {
       document.documentElement.dataset.steady = '1';
+      if (!document.title.includes(' · ready')) document.title += ' · ready';
       return;
     }
     if (performance.now() - t0 > STEADY_TIMEOUT_MS) return;
