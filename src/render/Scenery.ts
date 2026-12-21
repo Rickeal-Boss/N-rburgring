@@ -1587,7 +1587,8 @@ export class Scenery {
     }
     const GR = makeLcg(0x5d2f91); // 独立种子（C1）
     for (let i = 0; i < GRASS_COUNT; i++) {
-      col.setHex(0x8a8a54);
+      // V147 · 草簇基色 0x8a8a54 → **0x5c6b42**（明度压到草地的 1.09×；见 .qa/nr/v147/report.md）
+      col.setHex(0x5c6b42);
       jitterRelL(col, GR, 0.06, 0.12, 0.1);
       grass.setColorAt(i, col);
     }
