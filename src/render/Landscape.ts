@@ -749,11 +749,198 @@ function grassTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+/**
+ * V164 · 细节层平铺周期（`vMapUv` = 世界 xz / **64**）。
+ * `vMapUv * DETAIL_TILE_SCALE` 即该层的世界周期：
+ *   · ×16 ⇒ **4m** 一循环（512²/4m = 7.8mm/texel；2m 俯视 1 texel ≈ 4 屏幕像素）；
+ *   · ×32 ⇒ 2m 一循环（3.9mm/texel，更细，但 8~20m 处更容易读出重复）；
+ *   · ×24 ⇒ 2.67m 一循环（折中）。
+ * ⚠ 改这个数**不需要重烘贴图**（贴图是无量纲乘子，周期只由着色器 uv 决定）。
+ */
+const DETAIL_TILE_SCALE = 16.0;
+
+/** V164-b/c · 法线强度（Sobel 斜率 → 法线的放大系数，烘贴图时用）。
+ *  V164-b（0.9）实测 mean 偏角只有 **1.34°**、max 11.47° ⇒ 太阳仰角 12° 时
+ *  N·L = cos(78°±1.34°) = 0.208 → 0.216，**仅 ±4%**，再被 mip/双线性一滤就归零
+ *  （真机 A/B：grad p90 与无该通道时**完全相同**）。
+ *  V164-c 提到 **2.4** 并配合「由粗到细 + 覆盖率 15.5%→85.6%」，实测
+ *  mean 偏角 **8.57°** / max **31.43°** ⇒ N·L 变化 ±13%，才是可测的量级。
+ *  ⚠ 改它要重烘贴图（在 `grassDetailNormalTexture` 内使用）。 */
+const DETAIL_NORMAL_STRENGTH = 2.4;
+
+/** V164-b · 法线通道的**材质侧**强度（= `material.normalScale`，two-vector 同值）。
+ *  与 `DETAIL_NORMAL_STRENGTH`（烘图侧）是两个独立旋钮：这个只缩放已烘好的法线扰动。
+ *  ⚠ 改它**不需要重烘贴图**，只需重编 program（本文件里 `normalScale` 是 uniform）。 */
+const DETAIL_NORMAL_SCALE = 0.9;
+
+/**
+ * V164 · 地形「细节贴图层」—— 512² **灰度乘子**贴图（**不是颜色贴图**）。
+ *
+ * 为什么需要（病根，真机实测 `#cam=4881,25,2.2,4881,27.5,0.2,55`）：`grassTexture` 是
+ * 1024² 覆盖 **64m** 世界（uv = xz/64 ⇒ 6.25cm/texel）。2m 俯视时 1 texel = **21px**，
+ * 1~2px 的颗粒层被双线性放大成 20~40px 的软斑 ⇒ 中心区 32×32 tile 只有 7~10 个不同色值、
+ * `std 3.38`、`grad p90 = 0.93`（同帧沥青 5~8），目检是一块深橄榄绿涂漆地板。
+ * 这不是对比度问题，是**纹理空间频率不够**：1024²/64m 在 2m 视野里只覆盖 ~1500 texel。
+ *
+ * 解法：一张**独立周期**的高频乘子层叠在 `map` 之上（周期 = `DETAIL_TILE_SCALE`，
+ * 16 ⇒ 4m 一循环、512²/4m = 7.8mm/texel，比底色贴图密 8×；零 tri、零 DC、零几何/uv 改动）。
+ *  · **存储是「半刻度」**：均值归一化到 **128**，而 `NoColorSpace` 下采样值 = 字节/255
+ *    ⇒ 灰 128 读出来是 **0.502**，不是 1.0。所以着色器里必须 `dDetail * 2.0` 还原成
+ *    乘子中值 **1.0**（存储域 102~154 ⇒ ×2 后 **0.800~1.208**）—— **不改整体亮度**。
+ *    ⚠ V164 首版漏了这个 ×2：整片地形被乘 0.5，真机 mean luma 37.9 → 28.3（−25%）。
+ *  · 9 宫格绘制 ⇒ 4m 循环在 20m 处不会读出格子；
+ *  · `colorSpace = NoColorSpace` ⇒ 它是**线性乘子**，不能被 sRGB 解码（否则被 gamma 拉伸）。
+ *
+ * @returns `map` = 反照率乘子层；`normal` = 由**同一份**高度场烘出的切线空间法线层
+ *          （V164-b：反照率在暗地上量级不够，法线直接改光照，见 grassDetailNormalTexture）。
+ */
+function grassDetailTexture(): { map: THREE.CanvasTexture; normal: THREE.CanvasTexture } {
+  const size = 512;
+  const [canvas, ctx] = makeCanvas(size, size);
+  ctx.fillStyle = '#808080'; // **半刻度**中值 128 ⇒ 采样 0.502，着色器 ×2 后乘子 1.0
+  ctx.fillRect(0, 0, size, size);
+  const rnd = makeLcg(0x5a3d71); // 独立种子：不消费 grassTexture 的 20260832 主序列
+  /* 一枚硬边矩形按 **9 宫格**落笔（dx/dy ∈ {-512, 0, +512}）：贴图 4m 一循环，
+   * 任何跨边界的颗粒必须在对面镜像出现，否则接缝在 20m 处读成格子。
+   * ⚠ 与「无脑 9 次 fillRect」**像素逐位等价**（canvas 本来会把界外矩形裁掉），但 JS 侧
+   *   先剔除必不落笔的偏移：40,000 枚 × 9 = 360,000 次 → ≈41,300 次。本文件既有纪律是
+   *   浏览器侧 fillRect 1~2µs/次（见上方细颗粒层注释）⇒ 不剔除会 360~720ms，顶破
+   *   「烘焙 ≤80ms」预算；剔除后 ≈41~83ms（V164-c 枚数 ×2.6 后的**已知代价**，一次性）。
+   * ⚠ 硬边整数矩形、**不用椭圆/AA**：晕边会把它糊回平滑噪声，硬边才是颗粒感。 */
+  const put = (x: number, y: number, w: number, h: number, v: number): void => {
+    // ⚠ 坐标取整：`fillRect` 传小数会做**部分覆盖/抗锯齿**（边缘出半透明灰），
+    //   必须落整数像素才是硬边颗粒（与细颗粒层「硬边整数矩形」同口径）。
+    const x0 = x | 0;
+    const y0 = y | 0;
+    ctx.fillStyle = `rgb(${v},${v},${v})`;
+    for (const ox of [-size, 0, size]) {
+      const px = x0 + ox;
+      if (px >= size || px + w <= 0) continue;
+      for (const oy of [-size, 0, size]) {
+        const py = y0 + oy;
+        if (py >= size || py + h <= 0) continue;
+        ctx.fillRect(px, py, w, h);
+      }
+    }
+  };
+  /* 三层颗粒（V164-c 加强）。⚠ **必须由粗到细绘制**，这是算术结论不是口味：
+   * 若按「细→中→草垫」反序，8,000 枚 4~9px 的大块（自身覆盖 138% 画布）会盖在最上层，
+   * 实测**顶层只剩 6.1% 的像素还能看到 1~2px 细节**（其余 76.8% 被 4~9px 大块占满）
+   * ⇒ 法线/反照率的空间频率退回 31~70mm，等于把「纸板」换成「粗麻布」，正是要修的病。
+   * 由粗到细后实测顶层占比：细 1~2px **29.3%** / 中 2~4px 16.5% / 草垫 4~9px 42.3%。
+   * 枚数/尺寸/灰度域：
+   *   ① 草垫   8,000 枚 4~9px（128×(0.88~1.12) = 113~143）—— 给高度场**低频载体**
+   *   ② 中颗粒 6,000 枚 2~4px（128×(0.86~1.14) = 110~146）
+   *   ③ 细颗粒 26,000 枚 1~2px（128×(0.80~1.20) = 102~154）—— 2m 视野里的主载体
+   * ⚠ RNG 总量 = (8,000+6,000+26,000) × 4 = **160,000 < 233,280**（`makeLcg` 满周期）
+   *   ⇒ 单流不重复位置，**仍只用一个 `makeLcg(0x5a3d71)`**，不派生第二流。 */
+  for (let i = 0; i < 8000; i++) {
+    const v = Math.round(128 * (0.88 + rnd() * 0.24));
+    const n = 4 + Math.floor(rnd() * 6); // 4~9px
+    put(rnd() * size, rnd() * size, n, n, v);
+  }
+  for (let i = 0; i < 6000; i++) {
+    const v = Math.round(128 * (0.86 + rnd() * 0.28));
+    const n = 2 + Math.floor(rnd() * 3); // 2~4px
+    put(rnd() * size, rnd() * size, n, n, v);
+  }
+  for (let i = 0; i < 26000; i++) {
+    const v = Math.round(128 * (0.80 + rnd() * 0.40));
+    const n = rnd() < 0.35 ? 1 : 2; // 35% 单 px、65% 双 px
+    put(rnd() * size, rnd() * size, n, n, v);
+  }
+  /* ③ 均值归一化（防远场整体亮度漂移）：目标 R 通道均值 = **128（半刻度中值）**。
+   * ⚠ 128 不是乘子 1.0 —— `NoColorSpace` 下采样值 = 字节/255 ⇒ 128/255 = 0.502，
+   *   由着色器里的 `dDetail * 2.0` 还原成乘子中值 1.0（见文件上方 grassDetailTexture 注释）。
+   * 抖动域本身已以 128 为中心（0.80~1.20 / 0.86~1.14），归一化因子实测 ≈1.000；
+   * 但**保留这一步**是纪律：任何后续调层数/灰度域都不会把整片草地整体提亮/压暗。 */
+  const img = ctx.getImageData(0, 0, size, size);
+  const px = img.data;
+  let sum = 0;
+  for (let i = 0; i < px.length; i += 4) sum += px[i];
+  const k = 128 / (sum / (size * size));
+  /** 归一化后的**高度场**（= R 通道，灰度域 102~154）：法线通道由这**同一份**数据烘出
+   *  ⇒ 两层频率/相位/周期完全同源（反照率与法线不会各说各话）。 */
+  const height = new Uint8Array(size * size);
+  for (let i = 0, j = 0; i < px.length; i += 4, j++) {
+    const v = Math.min(255, Math.max(0, Math.round(px[i] * k)));
+    px[i] = v;
+    px[i + 1] = v;
+    px[i + 2] = v;
+    height[j] = v;
+  }
+  ctx.putImageData(img, 0, 0);
+  const tex = canvasTexture(canvas);
+  // ⚠ `canvasTexture()` 会把 colorSpace 设成 SRGBColorSpace —— 本贴图是**线性乘子**，
+  //   必须回 NoColorSpace，否则采样时被 sRGB 解码二次拉伸（乘子域被 gamma 化）。
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = 8;
+  return { map: tex, normal: grassDetailNormalTexture(height, size) };
+}
+
+/**
+ * V164-b · 细节层**切线空间法线贴图**（three 原生 `normalMap` 通道，零 shader 改动）。
+ *
+ * 为什么必须再加这一层（真机实测，`#cam=4881,25,2.2,4881,27.5,0.2,55` 中心区）：
+ *   修好半刻度后 mean luma 已回正（37.9 → 38.0）、std 3.38 → 3.44，但 **grad p90 只有
+ *   0.93 → 1.00（+7.5%）**，放大 2× 目检看不出差别。算术：基色线性反照率 ≈ **0.015**
+ *   （暗橄榄），反照率乘子 ±17% 线性 ⇒ 只有 **±2.7 luma 级**，再被 sRGB 编码在暗端的
+ *   斜率压一半。**反照率乘子在暗地上物理量级不够，不是参数没调对。**
+ *   法线直接改光照：半球光 + 12° 低角太阳对法线极敏感 ⇒ 同样的高度场，感知量级完全不同。
+ *
+ * @param h    归一化后的高度场（长度 size×size，取值 0~255，与反照率层同一份数据）
+ * @param size 边长（512）
+ *
+ * ⚠ **Sobel 必须环绕采样**（`(x±1+size)%size` / `(y±1)%size`）：高度场是 4m 周期的无缝
+ *   平铺图，非环绕采样会在贴图四条边界算出一圈假法线 ⇒ 4m 格子。
+ * ⚠ 编码约定 = OpenGL（+Y 朝上）：`g = -hy·S`。`CanvasTexture.flipY` 默认 true（上传时
+ *   上下翻转），所以这里「图像行 y+1 对应 −v 方向」，`g = -hy·S` 翻转后恰好等于 `+dH/dv·S`，
+ *   即**凸起朝上**的正确符号（若改成 `+hy` 会让整个高度场反相成凹坑）。
+ */
+function grassDetailNormalTexture(h: Uint8Array, size: number): THREE.CanvasTexture {
+  const [canvas, ctx] = makeCanvas(size, size);
+  const img = ctx.createImageData(size, size);
+  const px = img.data;
+  const wrap = (i: number): number => ((i % size) + size) % size;
+  for (let y = 0; y < size; y++) {
+    const row = y * size;
+    const rowUp = wrap(y + 1) * size;
+    const rowDn = wrap(y - 1) * size;
+    for (let x = 0; x < size; x++) {
+      const hx = h[row + wrap(x + 1)] - h[row + wrap(x - 1)]; // dH/du（±60 量级）
+      const hy = h[rowUp + x] - h[rowDn + x]; // dH/dv（±60 量级，符号见上方 flipY 说明）
+      const nx = -hx * DETAIL_NORMAL_STRENGTH;
+      const ny = -hy * DETAIL_NORMAL_STRENGTH;
+      const nz = 255;
+      const inv = 1 / Math.sqrt(nx * nx + ny * ny + nz * nz);
+      const o = (row + x) * 4;
+      px[o] = Math.round((nx * inv * 0.5 + 0.5) * 255);
+      px[o + 1] = Math.round((ny * inv * 0.5 + 0.5) * 255);
+      px[o + 2] = Math.round((nz * inv * 0.5 + 0.5) * 255);
+      px[o + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  const tex = canvasTexture(canvas);
+  // ⚠ 法线贴图存的是**向量**，绝不能被 sRGB 解码（`canvasTexture()` 默认设 SRGB）。
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = 8;
+  return tex;
+}
+
 export class Landscape {
   private readonly mesh: THREE.Mesh;
   private readonly geometry: THREE.BufferGeometry;
   private readonly material: THREE.MeshStandardMaterial;
   private readonly texture: THREE.CanvasTexture;
+  /** V164 · 4m 一循环的高频灰度乘子层（见 grassDetailTexture） */
+  private readonly detail: THREE.CanvasTexture;
+  /** V164-b · 与乘子层**同源同周期**的切线空间法线（three 原生 normalMap 通道） */
+  private readonly detailNormal: THREE.CanvasTexture;
 
   constructor(scene: THREE.Scene) {
     // V87 P0-1 · 网格几何数据由导出纯函数 `buildLandscapeGeometryData` 生成
@@ -770,12 +957,57 @@ export class Landscape {
     this.geometry.computeBoundingSphere();
 
     this.texture = grassTexture();
+    const detailTex = grassDetailTexture();
+    this.detail = detailTex.map;
+    this.detailNormal = detailTex.normal;
     this.material = new THREE.MeshStandardMaterial({
       map: this.texture,
       vertexColors: true, // spec A1：大尺度色块
       roughness: 0.95,
       metalness: 0.02
     });
+    /* V164 · 细节乘子层注入（零 tri 零 DC，零几何/uv 改动）。
+     * 着色链 = material.color × map × **detail** × vertexColor：
+     *   · `vMapUv * DETAIL_TILE_SCALE`（= 16.0）：vMapUv 是 `map` 的 uv（= 世界 xz / 64）
+     *     ⇒ ×16 = **4m 一循环**（改 `DETAIL_TILE_SCALE` 即可换周期，不必重烘贴图）；
+     *   · **`dDetail * 2.0` 不可省**：贴图存的是「半刻度」（均值 128 ⇒ 采样 0.502），
+     *     ×2 才是乘子 1.0；漏掉它就是整片地形被乘 0.5 —— V164 首版真机
+     *     mean luma 37.9 → 28.3（−25%）、grad p90 零提升的根因；
+     *   · 注入点在 `#include <map_fragment>` **之后**、`<color_fragment>`（顶点色）之前 ⇒
+     *     与既有乘序一致（detail 只乘 albedo，不碰顶点色的低频色块逻辑）；
+     *   · `detailStrength` **1.0**（V164-c 由 0.85 放到满）⇒ 存储域 102~154
+     *     （×2 = **0.800~1.208**）全额生效；0.85 会把颗粒域收成 0.830~1.177（−15% 幅度）。 */
+    const detail = this.detail;
+    const detailUvScale = DETAIL_TILE_SCALE.toFixed(1); // GLSL 字面量（浮点，避免 vec2 * int）
+    this.material.onBeforeCompile = (shader) => {
+      shader.uniforms.detailMap = { value: detail };
+      shader.uniforms.detailStrength = { value: 1.0 };
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          '#include <common>\nuniform sampler2D detailMap;\nuniform float detailStrength;'
+        )
+        .replace(
+          '#include <map_fragment>',
+          `#include <map_fragment>\n\tvec3 dDetail = texture2D( detailMap, vMapUv * ${detailUvScale} ).rgb;\n\tdiffuseColor.rgb *= mix( vec3( 1.0 ), dDetail * 2.0, detailStrength );`
+        );
+    };
+    // 缓存键带上周期值：改 DETAIL_TILE_SCALE 一定换 program（不吃到旧编译产物）。
+    this.material.customProgramCacheKey = () => `grass-detail-v2-${DETAIL_TILE_SCALE}`;
+    /* V164-b · 法线通道（three 原生 `normalMap`，**零 shader 改动**）—— 为什么必须走法线：
+     * 修好半刻度后 mean luma 已回正（37.9→38.0），但 grad p90 只 0.93→1.00（+7.5%）、目检无差别。
+     * 算术：基色线性反照率 ≈0.015，反照率 ±17% 只有 ±2.7 luma 级；法线**直接改光照**
+     * （半球光 + 12° 低角太阳对法线极敏感）⇒ 同一高度场，感知量级完全不同。
+     * · `repeat = DETAIL_TILE_SCALE` ⇒ 与反照率层**同周期**（4m 一循环 = 世界 xz/64 × 16）；
+     * · repeat 走 three 自己的 uv 变换（`normalMapTransform` → `vNormalMapUv`），
+     *   **不要**再手写 `vMapUv * N`（会和 `map` 的 repeat 打架）；
+     * · `map` 的 repeat 保持 (1,1)：底色贴图 uv 已是世界/64，周期 64m；
+     * · 挂 `normalMap` 会让材质走 `USE_NORMALMAP` 分支并重编 program ⇒
+     *   `needsUpdate = true` 必须在**首次渲染前**置位（本处即构造器内，安全）。 */
+    this.detailNormal.repeat.set(DETAIL_TILE_SCALE, DETAIL_TILE_SCALE);
+    this.material.normalMap = this.detailNormal;
+    this.material.normalScale = new THREE.Vector2(DETAIL_NORMAL_SCALE, DETAIL_NORMAL_SCALE);
+    this.material.needsUpdate = true;
 
     const mesh = new THREE.Mesh(this.geometry, this.material);
     this.mesh = mesh;
@@ -792,5 +1024,7 @@ export class Landscape {
     this.geometry.dispose();
     this.material.dispose();
     this.texture.dispose();
+    this.detail.dispose();
+    this.detailNormal.dispose();
   }
 }
