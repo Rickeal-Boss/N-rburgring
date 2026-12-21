@@ -684,7 +684,9 @@ function createConiferTierTexture(): THREE.CanvasTexture {
  * material.color` 三者相乘）。
  *
  * ⚠ 前置条件（否则会读作随机花斑，而不是 AO）：该几何所属的 InstancedMesh **只绕 Y 旋转**
- *   （局部 Y = 世界 Y）。灌木/花/草/树冠/树干都满足；**岩石不满足**（全 3 轴旋转，见 rocks 处注释）。
+ *   （局部 Y = 世界 Y）。灌木/花/草/树冠/树干都满足；岩石在 N-rburgring Phase A/A3 起
+ *   也已改 yaw-only（±6.3° 微倾），但其「逐面明度 × 底部压暗」是在 rocks 处**内联**写的
+ *   （需要逐面 kFace，本函数只有逐顶点路径），此处不调用。
  * ⚠ 必须在 `mergeSafe()` **之后**调用（否则合并几何属性集不一致直接报错）。
  * ⚠ `jit` 用**位置**哈希（非顶点序号）⇒ 非索引几何的重复顶点得到同值，不裂面。
  *
@@ -735,6 +737,8 @@ function paintVerticalGradient(
  *   · 碎石 0x7f786c  线性 L=0.1811，`±0.03L` ⇒ −19%..+21%
  *   · 巨石 0x9a958c  线性 L=0.2927，`±0.04L` ⇒ −16%..+18%
  *   · 花黄 0xe8c04a  线性 L=0.4377，`±0.06L` ⇒ −24%..+29%
+ * （Phase A/A4 起岩石基色下沉为巨石 0x7e786e / 碎石 0x6a6358 —— 上表「巨石/碎石」两行是
+ *   V116 口径，只作量级参照；新口径的 `k` 同样界的是「0.10·L_base」这类**相对**偏移。）
  * ⇒ 直接写「±0.03L」会被读成 ±3%，实际 ±36%（500 株相邻灌木/800 束草簇有椒盐噪点风险）。
  * 本函数按「**L 通道的相对偏移**」定义：先取该色自己的线性 HSL lightness `L`，再抖
  * `Δ = L·k` ⇒ `k=0.10` 界的是 **HSL 的 L 通道偏移量（= 0.10·L_base）**，线性偏移量随基色自适应。
@@ -1325,10 +1329,75 @@ export class Scenery {
      * 主 rnd 序列，原 300 散石与树/牌/废墟布局逐点不变。 */
     const rockGeo = new THREE.DodecahedronGeometry(1, 0);
     this.geometries.push(rockGeo);
-    // V116 · D：材质色改纯白，岩石本色改由 instanceColor 承载（见下方岩石着色块）。
-    //   ⚠ 不改成 vertexColors 渐变：岩石是全 3 轴随机旋转（下方 e.set(rnd()*π, rnd()*π, rnd()*π)）
-    //   ⇒ 竖直渐变会被随机翻成上/下/侧，读作脏斑而不是接地遮蔽。只用 instanceColor。
-    const rockMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.92, metalness: 0.02 });
+    /* ── A1 破对称：唯一顶点径向抖动（**零 tri 零 DC**）────────────────────────
+     * 病根（真机 `#cam=4881,10,2,4881,19.6,0.5,45` 巨石簇 #0 实测）：`Dodecahedron(1,0)`
+     * 是 12 个**全等正五边形**的完美凸多面体 ⇒ 任何视角的轮廓都读作晶体/纸模。
+     * 手法：按「位置」合并后的**唯一顶点**做确定性径向抖动 `r' = r·(1 + u·0.30)`
+     * （u∈[-0.5,0.5) ⇒ ±15%），再叠加各轴 ±0.06 的小扰动 ⇒ 破正五边形对称，
+     * 面数/顶点数不变（仍 36 面 × 3 = 108，tri 不变）。
+     * ⚠ 非索引几何里同一角点有 3~5 份**重复顶点**，必须按位置量化成 key 去重 ——
+     *   逐顶点位移会让同一角点被推开到不同位置 ⇒ 面与面之间**开裂**（dodeca 实为 20 个
+     *   唯一顶点 / 108 个顶点记录，去重后位移量逐点一致）。
+     * ⚠ 独立 LCG（不消费 rnd / RND2 / RND4 / RK ⇒ 956 个实例的位置序列逐点不变）。
+     * ⚠ 不调 `computeVertexNormals()`（要保留平法线）；但必须重算 boundingSphere ——
+     *   抖动会改半径，LodSplitter / 视锥剔除都读它。 */
+    const rockJitRnd = makeLcg(0x7d31b9); // A1 专用种子（与 rnd/RND2/RND4/RK 全不同）
+    const rockPos = rockGeo.getAttribute('position') as THREE.BufferAttribute;
+    const rockJitSeen = new Map<string, [number, number, number]>();
+    for (let i = 0; i < rockPos.count; i++) {
+      const x = rockPos.getX(i);
+      const y = rockPos.getY(i);
+      const z = rockPos.getZ(i);
+      const key = Math.round(x * 1e4) + ',' + Math.round(y * 1e4) + ',' + Math.round(z * 1e4);
+      let dst = rockJitSeen.get(key);
+      if (dst === undefined) {
+        const r = Math.sqrt(x * x + y * y + z * z);
+        const s = r > 1e-6 ? (r * (1 + (rockJitRnd() - 0.5) * 0.30)) / r : 1;
+        dst = [
+          x * s + (rockJitRnd() - 0.5) * 0.12,
+          y * s + (rockJitRnd() - 0.5) * 0.12,
+          z * s + (rockJitRnd() - 0.5) * 0.12,
+        ];
+        rockJitSeen.set(key, dst);
+      }
+      rockPos.setXYZ(i, dst[0], dst[1], dst[2]);
+    }
+    rockPos.needsUpdate = true;
+    rockGeo.computeBoundingSphere();
+    /* ── A2 逐面明度 + 底部压暗（vertexColors，**零 tri 零 DC**）──────────────
+     * 病根：V116 的逐实例 `jitterRelL(k=0.10)` 只给 ±10% 亮度抖动，**同一块石头的各个面
+     * 亮度几乎相同** ⇒ 12 个面读作「一整张纸」。
+     *   · `kFace ∈ [0.80, 1.14]` 逐面乘子（非索引几何天然面序，同一面 3 个顶点同值）；
+     *   · 再叠 `kV = lerp(0.72, 1.06, (y+1)/2)` 按**几何局部 y** 压暗底部（接地暗部）。
+     * ⚠ 竖直暗化**只在 A3（yaw-only + ±6.3° 微倾）下成立** —— 旧的全 3 轴随机旋转会把
+     *   渐变翻成上/下/侧，读作脏斑而不是接地遮蔽。A2/A3 必须同批落地。
+     * ⚠ 不碰 `Color`/HSL：本仓实测 `offsetHSL` 的 `±0.03L` ≈ **±36% 相对亮度**（差 24×），
+     *   这里直接对 `color` 属性写**线性灰度乘子标量**（色相/饱和仍由 instanceColor 决定，
+     *   最终 albedo = material.color(白) × vertexColor × instanceColor）。
+     * ⚠ 抖动后局部 y 会略微越出 ±1（最大 ±1.15），t 做 clamp。 */
+    const rockFaceRnd = makeLcg(0x2c6b93); // A2 专用种子
+    const rockColArr = new Float32Array(rockPos.count * 3);
+    for (let f = 0; f < rockPos.count / 3; f++) {
+      const kFace = 0.80 + rockFaceRnd() * 0.34;
+      for (let v = 0; v < 3; v++) {
+        const vi = f * 3 + v;
+        const t = Math.min(1, Math.max(0, (rockPos.getY(vi) + 1) / 2));
+        const k = kFace * (0.72 + (1.06 - 0.72) * t);
+        rockColArr[vi * 3] = k;
+        rockColArr[vi * 3 + 1] = k;
+        rockColArr[vi * 3 + 2] = k;
+      }
+    }
+    rockGeo.setAttribute('color', new THREE.BufferAttribute(rockColArr, 3));
+    // V116 · D 起材质色为纯白，岩石本色由 instanceColor 承载（见下方岩石着色块）；
+    //   Phase A 起再叠 A2 的 vertexColors（逐面明度 × 底部压暗）。
+    //   ⚠ 前置条件：岩石已改 yaw-only + ±6.3° 微倾（下方三处 e.set），竖直渐变才读作接地遮蔽。
+    const rockMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.92,
+      metalness: 0.02,
+      vertexColors: true,
+    });
     this.materials.push(rockMat);
     const RND2 = makeLcg(0x51f15e); // B2 新增散布专用 LCG
     const SCATTER_BASE = 300;
@@ -1354,7 +1423,9 @@ export class Scenery {
       const lateral = side * (20 + rnd() * 100);
       terrainPoint(s, lateral, p);
       p.y += ROCK_LIFT; // 抬一点露半（防 z-fight，设计偏移）
-      e.set(rnd() * Math.PI, rnd() * Math.PI, rnd() * Math.PI);
+      // A3：yaw-only + ±0.11 rad（±6.3°）微倾 —— 原全 3 轴 `rnd()*π` 让岩块任意翻滚悬停，
+      //   物理上不成立，且使 A2 的「底部压暗」被翻成侧/上（读作脏斑）。RNG 调用 3 次、顺序不变。
+      e.set((rnd() - 0.5) * 0.22, rnd() * Math.PI * 2, (rnd() - 0.5) * 0.22);
       q.setFromEuler(e);
       const sx = 0.5 + rnd() * 1.9;
       sc.set(sx, 0.4 + rnd() * 1.4, sx * (0.7 + rnd() * 0.6));
@@ -1373,7 +1444,8 @@ export class Scenery {
         // 梯度 8~17.6% 时 ±4m 扰动即 ~0.7m 高差，曾致最大 ~1.7m 埋/浮）。
         // RND2 调用次数与顺序不变 ⇒ 布局逐点不扰动，只改 y 源。
         p.y = p.y + (RND2() - 0.5) * BOULDER_JITTER + BOULDER_LIFT;
-        e.set(RND2() * Math.PI, RND2() * Math.PI, RND2() * Math.PI);
+        // A3：yaw-only + ±0.11 rad 微倾（同散石；RNG 调用 3 次、顺序不变）。
+        e.set((RND2() - 0.5) * 0.22, RND2() * Math.PI * 2, (RND2() - 0.5) * 0.22);
         q.setFromEuler(e);
         const sx = 0.6 + RND2() * 0.7; // 半径 0.6~1.3 ⇒ 直径 1.2~2.6m
         sc.set(sx, 0.45 + RND2() * 0.5, sx * (0.7 + RND2() * 0.5));
@@ -1389,7 +1461,8 @@ export class Scenery {
       const lateral = side * (11.6 + RND4() * 4.4);
       terrainPoint(s, lateral, p);
       p.y += GRAVEL_LIFT; // 大半埋土，只露上半（碎石贴地、不浮空；设计偏移）
-      e.set(RND4() * Math.PI, RND4() * Math.PI, RND4() * Math.PI);
+      // A3：yaw-only + ±0.11 rad 微倾（同散石；RND4 调用 3 次、顺序不变）。
+      e.set((RND4() - 0.5) * 0.22, RND4() * Math.PI * 2, (RND4() - 0.5) * 0.22);
       q.setFromEuler(e);
       const sx = 0.06 + RND4() * 0.2;
       sc.set(sx, 0.04 + RND4() * 0.12, sx * (0.7 + RND4() * 0.6));
@@ -1397,14 +1470,14 @@ export class Scenery {
       m.compose(p, q, sc);
       rocks.setMatrixAt(ri++, m);
     }
-    /* V116 · D 岩石逐实例色（零 tri 零 DC）—— 补「956 个实例共用一个 albedo 0x9a958c」的扁平读法。
-     * 三族分离：
-     *   · 散石 [0,300) + 巨石簇 [300,316)：暖灰 0x9a958c + `jitterRelL(dH=0.03, dS=0.10, k=0.10)`
-     *     （= L 通道 ±0.10·L_base，**实测相对亮度 −11.3%..+11.6%、均值 0.00%** ⇒ 均值中性；
-     *     巨石 1.2~2.6m、20m 处 ≈100px，此前是"均匀灰块"）；
-     *   · 路肩碎石带 [316,956)：**刻意压暗**到 0x7f786c + 同参数（**实测 −12.3%..+12.8%、
-     *     均值 −0.64%**；0.12~0.52m 小岩屑，读作更暗更暖的石屑，与巨石族一眼分开；
-     *     此项**不是**均值中性，是有意的亮度下移）。
+    /* V116 · D 岩石逐实例色（零 tri 零 DC）—— 补「956 个实例共用一个 albedo」的扁平读法。
+     * 三族分离（A4 起基色**整体下沉**：原 0x9a958c 在 ACESFilmic + 这套光照下出图接近
+     *   #d8cfc0 米白，与深橄榄草地反差过大 ⇒ 读作贴上去的纸片）：
+     *   · 散石 [0,300) + 巨石簇 [300,316)：Eifel 冷灰岩 0x7e786e + `jitterRelL(dH=0.05, dS=0.12, k=0.14)`
+     *     （色相/饱和/亮度抖动同时加大；逐面明度由 A2 的 vertexColors 再乘一层）；
+     *   · 路肩碎石带 [316,956)：再压暗到 0x6a6358 + `jitterRelL(dH=0.04, dS=0.10, k=0.12)`
+     *     （0.12~0.52m 小岩屑，读作更暗的石屑，与巨石族一眼分开；此项**不是**均值中性，
+     *     是有意的亮度下移）。
      * ⚠ 必须在 `new LodSplitter(rocks, …)` **之前**写完 —— LodSplitter 构造时快照 instanceColor
      *   （`Track.ts:1304-1305`），写晚了远档 lo 拿不到色、300m 换档出现明度跳变。
      * ⚠ 独立 LCG（不追加消费 rnd / RND2 / RND4 ⇒ 位置序列逐点不变）。 */
@@ -1412,11 +1485,11 @@ export class Scenery {
     const ROCK_BOULDER_END = SCATTER_BASE + clusterRocks;
     for (let i = 0; i < rockCount; i++) {
       if (i < ROCK_BOULDER_END) {
-        col.setHex(0x9a958c);
-        jitterRelL(col, RK, 0.03, 0.1, 0.1);
+        col.setHex(0x7e786e);
+        jitterRelL(col, RK, 0.05, 0.12, 0.14);
       } else {
-        col.setHex(0x7f786c);
-        jitterRelL(col, RK, 0.03, 0.1, 0.1);
+        col.setHex(0x6a6358);
+        jitterRelL(col, RK, 0.04, 0.1, 0.12);
       }
       rocks.setColorAt(i, col);
     }
@@ -1436,6 +1509,16 @@ export class Scenery {
      * Icosahedron 同为凸近球，轮廓差 <1px（亚像素，护栏立柱同款口径）。 */
     const farRockGeo = new THREE.IcosahedronGeometry(1, 0);
     this.geometries.push(farRockGeo);
+    /* ⚠ 远档几何必须补一份**全 1.0 白**的 `color` 属性：rockMat 自 Phase A 起
+     *   `vertexColors: true`（A2），而 three r186 的
+     *   `WebGLBindingStates.setupVertexAttributes` 在几何**缺**该属性时不绑任何 buffer
+     *   （通用顶点属性保持默认值 `(0,0,0,1)`，`defaultAttributeValues` 只对 ShaderMaterial 生效）
+     *   ⇒ 远档实例会被乘成**纯黑**。补白 ⇒ 远档外观与改前逐像素一致（0 tri、0 DC）。 */
+    const farRockPos = farRockGeo.getAttribute('position') as THREE.BufferAttribute;
+    farRockGeo.setAttribute(
+      'color',
+      new THREE.BufferAttribute(new Float32Array(farRockPos.count * 3).fill(1), 3)
+    );
     const rockLod = new LodSplitter(rocks, farRockGeo, 300, 360);
     group.add(rockLod.lo);
 
