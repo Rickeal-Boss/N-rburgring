@@ -623,76 +623,6 @@ function createMarkTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-/** V158 · 贯穿三联屏 UI：深色底 + 左侧大时钟 + 中部状态行 + 右侧两张卡片。
- *  spec 把 `screen-ui` 声明为 textureless（"屏幕内容由集成层 Canvas 贴图提供"），
- *  而集成层此前从未提供 ⇒ 只剩 emissive #9FB6C8 × 1.4 的纯色 ⇒ 真机读作「纯灰方块」。
- *  画布 1024×144 ≈ 屏面 1.52:0.212 的 7.17:1，避免拉伸。 */
-function createScreenUiTexture(): THREE.CanvasTexture {
-  const W = 1024;
-  const H = 144;
-  const canvas = document.createElement('canvas');
-  canvas.width = W;
-  canvas.height = H;
-  const ctx = canvas.getContext('2d')!;
-  // 底：近黑（与 spec baseColor #0A0C10 同族），保证未点亮的边角仍是屏
-  ctx.fillStyle = '#0a0c10';
-  ctx.fillRect(0, 0, W, H);
-  // 左区：大时钟
-  ctx.fillStyle = '#f2f6fb';
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'middle';
-  ctx.font = 'bold 86px "Segoe UI", Arial, sans-serif';
-  ctx.fillText('14:53', 26, 76);
-  ctx.font = '500 22px "Segoe UI", Arial, sans-serif';
-  ctx.fillStyle = '#8fa6bd';
-  ctx.fillText('SUNDAY  21 DEC', 28, 122);
-  // 中区：三行状态（导航 / 里程 / 胎压）
-  ctx.font = '500 24px "Segoe UI", Arial, sans-serif';
-  const rows: ReadonlyArray<readonly [string, string]> = [
-    ['NAV', 'Wippermann  201 m'],
-    ['ODO', '20 832 km   LAP 1'],
-    ['TYRE', '2.31  2.30  2.29  2.31 bar']
-  ];
-  rows.forEach(([k, v], i) => {
-    const y = 34 + i * 38;
-    ctx.fillStyle = '#6c8299';
-    ctx.fillText(k, 300, y);
-    ctx.fillStyle = '#e6edf5';
-    ctx.fillText(v, 360, y);
-  });
-  // 右区：两张卡片（圆角 + 图标点）
-  const cards: ReadonlyArray<readonly [number, string, string]> = [
-    [700, '#2a4a6b', 'MEDIA'],
-    [862, '#2b5540', 'CLIMATE']
-  ];
-  // ⚠ 不用 ctx.roundRect：Node 的 canvas shim（vitest 跑工厂）没有这个方法，
-  //    会抛 TypeError 并把 v90_halfwidth 拖红。arcTo 是两边都有的。
-  const roundRectFill = (x: number, y: number, w: number, h: number, r: number): void => {
-    ctx.beginPath();
-    ctx.moveTo(x + r, y);
-    ctx.arcTo(x + w, y, x + w, y + h, r);
-    ctx.arcTo(x + w, y + h, x, y + h, r);
-    ctx.arcTo(x, y + h, x, y, r);
-    ctx.arcTo(x, y, x + w, y, r);
-    ctx.closePath();
-    ctx.fill();
-  };
-  for (const [x, bg, label] of cards) {
-    ctx.fillStyle = bg;
-    roundRectFill(x, 26, 140, 92, 10);
-    ctx.fillStyle = '#dce8f4';
-    ctx.font = '600 20px "Segoe UI", Arial, sans-serif';
-    ctx.fillText(label, x + 18, 62);
-    ctx.fillStyle = '#9fc0e0';
-    ctx.font = '500 16px "Segoe UI", Arial, sans-serif';
-    ctx.fillText('— —', x + 18, 92);
-  }
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.needsUpdate = true;
-  return tex;
-}
-
 /** 尾灯中部签名屏：16×24 金色点阵「展翅鹰形 + 中央盾形」 */
 const GOLD_MATRIX_PATTERN: readonly string[] = [
   '##............##',
@@ -2722,20 +2652,6 @@ export function createV800CarAdapter(tier: QualityTier = 'high', paintId: string
     goldMat.color.set(0xffffff); // 底色交给 map（同 plate 先例：避免 albedo 相乘压色）
     goldMat.roughness = 0.45;
     goldMat.needsUpdate = true;
-  }
-  // V158 · 贯穿三联屏 + 后排控制屏：spec 声明 screen-ui 为 textureless（内容由集成层提供），
-  // 而集成层从未提供 ⇒ 真机只剩 emissive #9FB6C8 × 1.4 的纯色 ⇒ 读作「纯灰方块」。
-  // 补一张 Canvas UI 贴图（map + emissiveMap 同源）；发光强度 1.4 → 1.0，
-  // 因为有了内容后 1.4 会把文字糊掉（bloom 阈值 0.72）。
-  const screenUiMat = matById.get('screen-ui') ?? null;
-  if (screenUiMat && !screenUiMat.map) {
-    const tex = createScreenUiTexture();
-    ownedTextures.push(tex);
-    screenUiMat.map = tex;
-    screenUiMat.emissiveMap = tex;
-    screenUiMat.emissive.set(0xffffff);
-    screenUiMat.emissiveIntensity = 1.0;
-    screenUiMat.needsUpdate = true;
   }
   // 字标贴图只在真正命中 lamp-mark 时挂，避免污染回退到的 lamp-white（星空顶也在用它）
   let markBase = MARK_BASE_INTENSITY;
