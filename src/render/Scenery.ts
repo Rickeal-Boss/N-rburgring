@@ -666,22 +666,6 @@ function createConiferTierTexture(): THREE.CanvasTexture {
     }
   }
   ctx.globalCompositeOperation = 'source-over';
-  // V151 · 枝层缝处浅镂空 ⇒ 剪影出现锯齿，破「等腰三角形」（V135 的顶点抖动只对 160~170px
-  //   大树有效，40~70px 中景树的抖动被 DP 容差吞掉）。零 tri / 零新增贴图（复用同一张画布）。
-  //   ⚠ 必须 alpha < alphaTest(0.5) 才会被丢弃：0.55~0.65 会是**静默 no-op**（V151 首版踩过 ——
-  //     指标全绿但画面零变化）。此处 destination-out 0.65 ⇒ 保留 alpha 0.35。
-  //   ⚠ 远景 mip 平均 = 0.211×0.35 + 0.789×1.0 = 0.873 ≥ 0.7 ⇒ 远处不会消失（即使 alpha=0 也有 0.789）。
-  ctx.globalCompositeOperation = 'destination-out';
-  for (let i = 0; i < tiers.length; i++) {
-    const y0 = Math.round(tiers[i] * S);
-    const h = i % 2 ? 4 : 5;
-    ctx.fillStyle = 'rgba(0,0,0,0.65)';
-    for (let x = 0; x < S; x += 4) {
-      const dy = Math.round(Math.sin((x / S) * Math.PI * 4 + i * 1.7) * 2.2);
-      ctx.fillRect(x, y0 + dy - (h >> 1), 4, h);
-    }
-  }
-  ctx.globalCompositeOperation = 'source-over';
   const tex = canvasTexture(canvas); // 已设 SRGBColorSpace
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
