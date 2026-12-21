@@ -649,6 +649,39 @@ function createConiferTierTexture(): THREE.CanvasTexture {
     ctx.fillStyle = d < 0 ? `rgba(0,0,0,${-d / 255})` : `rgba(255,255,255,${d / 255})`;
     ctx.fillRect(x, 0, 2, S);
   }
+  /* V151 · 剪影镂空（零 tri / 零 DC / 零新增贴图）：把 6 道枝层暗缝的 alpha 打到 **0.35**，
+   *   配 canopyMat.alphaTest = 0.5 ⇒ 缝处被 discard，剪影出现锯齿（40~70px 中景树也能读出，
+   *   而 V135 的顶点抖动在 40~70px 上被 DP 容差 2px 吞掉）。
+   * ⚠ alphaTest=0.5 只丢弃 alpha<0.5 的片元 ⇒ 缝处必须 <0.5（0.55~0.65 是静默 no-op）。
+   * ⚠ 远景安全：缝面积 6×4.5px×128 = 3456/16384 = 21.1% ⇒ mip 平均 alpha = 0.211×0.35+0.789 = **0.873**（≥0.7）。
+   * ⚠ 只作用于 coniferTierTex / canopyMat（blCanopyMat 阔叶另一套且无 map ⇒ 零串味）。 */
+  ctx.globalCompositeOperation = 'destination-out';
+  for (let i = 0; i < tiers.length; i++) {
+    const y0 = Math.round(tiers[i] * S);
+    const h = i % 2 ? 4 : 5;
+    ctx.fillStyle = 'rgba(0,0,0,0.65)';
+    for (let x = 0; x < S; x += 4) {
+      const dy = Math.round(Math.sin((x / S) * Math.PI * 4 + i * 1.7) * 2.2);
+      ctx.fillRect(x, y0 + dy - (h >> 1), 4, h);
+    }
+  }
+  ctx.globalCompositeOperation = 'source-over';
+  // V151 · 枝层缝处浅镂空 ⇒ 剪影出现锯齿，破「等腰三角形」（V135 的顶点抖动只对 160~170px
+  //   大树有效，40~70px 中景树的抖动被 DP 容差吞掉）。零 tri / 零新增贴图（复用同一张画布）。
+  //   ⚠ 必须 alpha < alphaTest(0.5) 才会被丢弃：0.55~0.65 会是**静默 no-op**（V151 首版踩过 ——
+  //     指标全绿但画面零变化）。此处 destination-out 0.65 ⇒ 保留 alpha 0.35。
+  //   ⚠ 远景 mip 平均 = 0.211×0.35 + 0.789×1.0 = 0.873 ≥ 0.7 ⇒ 远处不会消失（即使 alpha=0 也有 0.789）。
+  ctx.globalCompositeOperation = 'destination-out';
+  for (let i = 0; i < tiers.length; i++) {
+    const y0 = Math.round(tiers[i] * S);
+    const h = i % 2 ? 4 : 5;
+    ctx.fillStyle = 'rgba(0,0,0,0.65)';
+    for (let x = 0; x < S; x += 4) {
+      const dy = Math.round(Math.sin((x / S) * Math.PI * 4 + i * 1.7) * 2.2);
+      ctx.fillRect(x, y0 + dy - (h >> 1), 4, h);
+    }
+  }
+  ctx.globalCompositeOperation = 'source-over';
   const tex = canvasTexture(canvas); // 已设 SRGBColorSpace
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
@@ -1143,7 +1176,8 @@ export class Scenery {
       color: 0x94a57a, // V130：×1/0.8788 线性补偿枝层贴图的均值（总反照率回到 HEAD 水平）
       roughness: 0.92,
       vertexColors: true,
-      map: coniferTierTex
+      map: coniferTierTex,
+      alphaTest: 0.5 // V151 · 枝层暗缝 alpha=0.35 ⇒ 缝处 discard；远景 mip 平均 0.873 ⇒ 不消失
     });
     const blCanopyMat = new THREE.MeshStandardMaterial({
       color: 0x96a05c,
