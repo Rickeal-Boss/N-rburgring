@@ -42723,8 +42723,8 @@
     "纹理由集成层程序化 Canvas 贴图提供（textureless 声明）"
    ],
    "notes": "",
-   "clearcoat": 0.8,
-   "clearcoatRoughness": 0.15,
+   "clearcoat": 0.35,
+   "clearcoatRoughness": 0.45,
    "textureless": {
     "declared": true,
     "evidence": [
