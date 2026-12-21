@@ -41644,7 +41644,7 @@
    ],
    "notes": "",
    "clearcoat": 1,
-   "clearcoatRoughness": 0.06,
+   "clearcoatRoughness": 0.18,
    "envMapIntensity": 1,
    "textureless": {
     "declared": true,
