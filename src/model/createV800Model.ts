@@ -8449,6 +8449,13 @@ export function createZunjieV800LuxuryMPVModel(options: ProceduralModelOptions =
     cluster.castShadow = options.castShadow ?? true;
     cluster.receiveShadow = options.receiveShadow ?? true;
     cluster.name = "rim-spokes-fl";
+    // V160 · 不渲染：真车是封闭大饼轮圈（不是细辐条，见 MEMORY「辐条几何已从 spec
+    //   componentTree 删除，开窗由贴图承担」），但 repetitionSystems 漏了这 4 条 ⇒ 12 个
+    //   0.26×0.32 薄片绕 r=0.32 排列，总宽 12×0.26=3.12m > 周长 2π×0.32=2.01m（重叠
+    //   1.55×）⇒ 连成实心圆盘；尖端 0.48m > 轮胎半径 0.437m ⇒ 前轮那圈白色扇形。
+    //   实测：隐藏它后 side 机位前轮区 64.4% 像素变化（mean 27.28 / max 228）。
+    //   visible=false（零 tri、零 DC），保留 parent.add 以维持函数签名与合批路径。
+    cluster.visible = false;
     parent.add(cluster);
   }
 
@@ -8490,6 +8497,13 @@ export function createZunjieV800LuxuryMPVModel(options: ProceduralModelOptions =
     cluster.castShadow = options.castShadow ?? true;
     cluster.receiveShadow = options.receiveShadow ?? true;
     cluster.name = "rim-spokes-fr";
+    // V160 · 不渲染：真车是封闭大饼轮圈（不是细辐条，见 MEMORY「辐条几何已从 spec
+    //   componentTree 删除，开窗由贴图承担」），但 repetitionSystems 漏了这 4 条 ⇒ 12 个
+    //   0.26×0.32 薄片绕 r=0.32 排列，总宽 12×0.26=3.12m > 周长 2π×0.32=2.01m（重叠
+    //   1.55×）⇒ 连成实心圆盘；尖端 0.48m > 轮胎半径 0.437m ⇒ 前轮那圈白色扇形。
+    //   实测：隐藏它后 side 机位前轮区 64.4% 像素变化（mean 27.28 / max 228）。
+    //   visible=false（零 tri、零 DC），保留 parent.add 以维持函数签名与合批路径。
+    cluster.visible = false;
     parent.add(cluster);
   }
 
@@ -8531,6 +8545,13 @@ export function createZunjieV800LuxuryMPVModel(options: ProceduralModelOptions =
     cluster.castShadow = options.castShadow ?? true;
     cluster.receiveShadow = options.receiveShadow ?? true;
     cluster.name = "rim-spokes-rl";
+    // V160 · 不渲染：真车是封闭大饼轮圈（不是细辐条，见 MEMORY「辐条几何已从 spec
+    //   componentTree 删除，开窗由贴图承担」），但 repetitionSystems 漏了这 4 条 ⇒ 12 个
+    //   0.26×0.32 薄片绕 r=0.32 排列，总宽 12×0.26=3.12m > 周长 2π×0.32=2.01m（重叠
+    //   1.55×）⇒ 连成实心圆盘；尖端 0.48m > 轮胎半径 0.437m ⇒ 前轮那圈白色扇形。
+    //   实测：隐藏它后 side 机位前轮区 64.4% 像素变化（mean 27.28 / max 228）。
+    //   visible=false（零 tri、零 DC），保留 parent.add 以维持函数签名与合批路径。
+    cluster.visible = false;
     parent.add(cluster);
   }
 
@@ -8572,6 +8593,13 @@ export function createZunjieV800LuxuryMPVModel(options: ProceduralModelOptions =
     cluster.castShadow = options.castShadow ?? true;
     cluster.receiveShadow = options.receiveShadow ?? true;
     cluster.name = "rim-spokes-rr";
+    // V160 · 不渲染：真车是封闭大饼轮圈（不是细辐条，见 MEMORY「辐条几何已从 spec
+    //   componentTree 删除，开窗由贴图承担」），但 repetitionSystems 漏了这 4 条 ⇒ 12 个
+    //   0.26×0.32 薄片绕 r=0.32 排列，总宽 12×0.26=3.12m > 周长 2π×0.32=2.01m（重叠
+    //   1.55×）⇒ 连成实心圆盘；尖端 0.48m > 轮胎半径 0.437m ⇒ 前轮那圈白色扇形。
+    //   实测：隐藏它后 side 机位前轮区 64.4% 像素变化（mean 27.28 / max 228）。
+    //   visible=false（零 tri、零 DC），保留 parent.add 以维持函数签名与合批路径。
+    cluster.visible = false;
     parent.add(cluster);
   }
 
