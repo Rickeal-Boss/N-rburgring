@@ -34,27 +34,77 @@ if (import.meta.env.DEV) {
   if (shot) {
     const name = shot[1];
     const shotDelay = parseInt(/[#&]shotdelay=(\d+)/.exec(window.location.hash)?.[1] ?? '1200', 10);
+    /* V148 · 稳态门（DEV only，生产零影响）。
+     * 事故背景：`loading.done` 只表示**车模下完**，之后还有 PMREM 烘焙 + shader 编译；
+     *   在 `?v=145` 线上取帧时拍到中间态 ⇒ 同一份天空代码读出「阴天」，本地稳态读出「多云白天」。
+     * 三条件全满足 + 再静默 500ms 才拍：
+     *   ① `#loading.done`；② `renderer.info.programs.length` 连续 30 帧不变（shader 编译完）；
+     *   ③ `scene.environment !== null`（PMREM 已烘焙）。
+     * `#shot=x&steady=0` 关闭稳态门（对照实验用）。
+     * ⚠ 兜底改成「超时 60s **放弃取帧** + console.warn」—— 旧的「20s 后硬拍」会产出
+     *   尺寸正常但内容全黑/半成品的图（V129 审计里 20831B 全 0 帧的成因），比不拍更糟。 */
+    const steadyOff = /[#&]steady=0/.test(window.location.hash);
     const begin = performance.now();
+    const STEADY_TIMEOUT_MS = 60000;
+    const STEADY_QUIET_MS = 500;
+    const STEADY_FRAMES = 30;
+    const dbg = game as unknown as { renderer?: { info?: { programs?: unknown[] } }; scene?: { environment?: unknown } };
+    let lastPrograms = -1;
+    let stable = 0;
+    let quietFrom = 0;
+
+    const giveUp = (why: string): void => {
+      console.warn(`[shot] steady gate timeout — 放弃取帧（避免产出黑图/半成品）：${why}`);
+    };
+
+    const capture = (): void => {
+      game.requestCapture((url) => {
+        void fetch(`http://127.0.0.1:5399/shot?name=${encodeURIComponent(name)}`, {
+          method: 'POST',
+          mode: 'no-cors',
+          body: url
+        }).catch(() => {
+          /* 存图服务未起时静默（页面本身仍可人看） */
+        });
+      });
+    };
+
     const waitReady = (): void => {
+      const elapsed = performance.now() - begin;
       const done = byId('loading').classList.contains('done');
-      if (!done && performance.now() - begin < 20000) {
-        // 用 setTimeout 轮询而非 rAF：IAB/后台标签 rAF 被 Chromium 冻结时仍能触发自拍
-        window.setTimeout(waitReady, 250);
+      if (!done) {
+        if (elapsed < STEADY_TIMEOUT_MS) {
+          window.setTimeout(waitReady, 250);
+          return;
+        }
+        giveUp(`loading.done 未置位（${Math.round(elapsed)}ms）`);
         return;
       }
-      window.setTimeout(() => {
-        game.requestCapture((url) => {
-          void fetch(`http://127.0.0.1:5399/shot?name=${encodeURIComponent(name)}`, {
-            method: 'POST',
-            mode: 'no-cors',
-            body: url
-          }).catch(() => {
-            /* 存图服务未起时静默（页面本身仍可人看） */
-          });
-        });
-        // QA `#shotdelay=<ms>`：默认 1200（加载屏放行后稳定即拍）；动态工况（飞坡/压路缘）
-        // 可调大，让车进入行驶态后再拍。注意倒计时 3s，车 GO 后按 autopilot 加速。
-      }, shotDelay);
+      if (steadyOff) {
+        // 对照实验：跳过稳态门，但仍保留「加载未完成就放弃」的兜底。
+        window.setTimeout(capture, shotDelay);
+        return;
+      }
+      const programs = dbg.renderer?.info?.programs?.length ?? -1;
+      const hasEnv = dbg.scene?.environment != null;
+      if (programs === lastPrograms) stable++;
+      else {
+        lastPrograms = programs;
+        stable = 0;
+        quietFrom = 0;
+      }
+      const ready = hasEnv && stable >= STEADY_FRAMES;
+      if (ready && quietFrom === 0) quietFrom = performance.now();
+      if (ready && performance.now() - quietFrom >= STEADY_QUIET_MS) {
+        // 稳态达成 ⇒ 再叠加 #shotdelay（动态工况用；默认 1200 会额外等，故这里用 0 起算）
+        window.setTimeout(capture, Math.max(0, shotDelay - 1200));
+        return;
+      }
+      if (elapsed < STEADY_TIMEOUT_MS) {
+        window.setTimeout(waitReady, 50);
+        return;
+      }
+      giveUp(`programs=${programs} stable=${stable} env=${hasEnv}`);
     };
     window.setTimeout(waitReady, 250);
   }
