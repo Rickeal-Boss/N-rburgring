@@ -235,6 +235,20 @@ const SKY_COLOR_GLSL = /* glsl */ `
       vec3 cloudNear = mix(uCloudLit, uSunColor * 1.12, (pow(sd, 2.0) * 0.85 + 0.15) * cloudBand);
       float thickness = smoothstep(0.5, 0.95, cover);
       vec3 cloud = mix(cloudNear, uCloudDark, clamp(smoothstep(0.34, 0.86, detail) + thickness * 0.38, 0.0, 1.0));
+      /* V139 · 云体立体感（零 tri / 零 DC / 零 PMREM 重算）：把 detail 当**高度场**做一次竖向斜照。
+       * 取证（.qa/nr/v139/report.md）：改前云块「顶−底」luma 差 −1.13 / −1.62 / −1.02 级
+       *   （|Δ|<3 ⇒ 云体几乎没有上下不对称，反而底部略亮 = 地平线逆光项主导）；
+       *   云块内部 std 1.51 / 1.21 级（读作平片）。
+       * slope = ∂detail/∂h：>0 = 该处云体向上增厚（顶侧）⇒ 提亮；<0 = 底侧 ⇒ 压暗。
+       * ⚠ 门控：PMREM 侧 uCloudV115=0 ⇒ 乘子恒 1.0（cloud *= 1.0 在 IEEE754 下精确）。 */
+      // ⚠ detail 是**变量**不是函数 —— 必须显式再跑两次 fbm（同频同相位，仅竖向偏移 eps=0.015 uv）
+      // 云块自身的**竖向斜率**（base 层）：云顶处 base 向上递减 ⇒ -dB>0 ⇒ 提亮；云底 ⇒ 压暗。
+      float dB = fbm((uv + vec2(0.0, 0.02)) * 1.3 + vec2(3.1, 0.7)) - fbm((uv - vec2(0.0, 0.02)) * 1.3 + vec2(3.1, 0.7));
+      float slopeB = clamp(-dB * 60.0, -1.0, 1.0);
+      // 细节层的竖向斜照（云体内部起伏：只贡献内部 std，不贡献上下不对称）
+      float dH = fbm((uv + vec2(0.0, 0.015)) * 3.4 + vec2(-1.7, 2.3)) - fbm((uv - vec2(0.0, 0.015)) * 3.4 + vec2(-1.7, 2.3));
+      float slope = clamp(dH * 18.0, -1.0, 1.0);
+      cloud *= 1.0 + (0.95 * slopeB + 0.15 * slope) * uCloudV115;
       col = mix(col, cloud, c);
     }
     return col;
