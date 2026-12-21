@@ -209,14 +209,14 @@ describe('V115 ③ 三处 V115 改动全部由 uCloudV115 门控（防「只门�
     ).toBe(true);
   });
 
-  it('门控 3/3 · 云缘上下沿：mix(0.42,0.36,·) 与 mix(0.84,0.88,·)', () => {
+  it('门控 3/3 · 云缘上下沿：mix(0.42,0.48,·) 与 mix(0.84,0.58,·)（V138 A：4.7σ→0.9σ）', () => {
     expect(
-      /mix\(\s*0\.42\s*,\s*0\.36\s*,\s*uCloudV115\s*\)/.test(GLSL),
-      'SKY_COLOR_GLSL 的云缘下沿必须门控为 `mix(0.42, 0.36, uCloudV115)`（0 档 legacy 0.42）'
+      /mix\(\s*0\.42\s*,\s*0\.48\s*,\s*uCloudV115\s*\)/.test(GLSL),
+      'SKY_COLOR_GLSL 的云缘下沿必须门控为 `mix(0.42, 0.48, uCloudV115)`（0 档 legacy 0.42；1 档 0.48 —— V138 收窄云缘，4.7σ→0.9σ）'
     ).toBe(true);
     expect(
-      /mix\(\s*0\.84\s*,\s*0\.88\s*,\s*uCloudV115\s*\)/.test(GLSL),
-      'SKY_COLOR_GLSL 的云缘上沿必须门控为 `mix(0.84, 0.88, uCloudV115)`（0 档 legacy 0.84；1 档 0.88 而非 0.94 —— 0.94 被真机判「天空偏空」）'
+      /mix\(\s*0\.84\s*,\s*0\.58\s*,\s*uCloudV115\s*\)/.test(GLSL),
+      'SKY_COLOR_GLSL 的云缘上沿必须门控为 `mix(0.84, 0.58, uCloudV115)`（0 档 legacy 0.84；1 档 0.58 —— V138 收窄云缘；0.94 曾被真机判「天空偏空」）'
     ).toBe(true);
   });
 });
