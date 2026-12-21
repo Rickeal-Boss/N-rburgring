@@ -614,7 +614,7 @@ function grassTexture(): THREE.CanvasTexture {
     const g = Math.floor(84 + rnd() * 44);
     const r = g - Math.floor(6 + rnd() * 16);
     const b = g - Math.floor(20 + rnd() * 18);
-    ctx.fillStyle = `rgba(${r},${g},${b},${(0.10 + rnd() * 0.32).toFixed(3)})`;
+    ctx.fillStyle = `rgba(${r},${g},${b},${(0.10 + rnd() * 0.45).toFixed(3)})`;
     const rad = 8 + rnd() * 46;
     ctx.beginPath();
     ctx.ellipse(rnd() * size, rnd() * size, rad, rad * (0.5 + rnd() * 0.7), rnd() * Math.PI, 0, Math.PI * 2);
@@ -710,7 +710,7 @@ function grassTexture(): THREE.CanvasTexture {
     }
     const g = Math.floor(60 + grainRnd() * 110);
     const r = 0.5 + grainRnd() * 1.8;
-    const a = 0.10 + grainRnd() * 0.16;
+    const a = 0.10 + grainRnd() * 0.28;
     // r 0.5~1.2 ⇒ 1px（6.25cm 单粒）；1.2~2.3 ⇒ 2px（12.5cm 双粒/小土块）
     putGrain(grainRnd() * size, grainRnd() * size, r < 1.2 ? 1 : 2, g - 4, g + 4, g - 10, a);
   }
