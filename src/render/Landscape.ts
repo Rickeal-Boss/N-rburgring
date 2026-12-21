@@ -759,6 +759,54 @@ function grassTexture(): THREE.CanvasTexture {
  */
 const DETAIL_TILE_SCALE = 16.0;
 
+/**
+ * V165 · 第二档（**中距**）细节周期 —— 4m 层在实际游戏机位（chase）里是无效层，本常量是修法。
+ *
+ * 病根（主理人真机 A/B，s350 chase 帧底部三分之一 y560..918）：
+ *   `p50 0.00 / p90 2.00 / p99 13.00`，**V164 前后逐位相同** —— 4m 层在 chase 视野里一个像素都没改。
+ * 算术（`vMapUv` = 世界 xz / 64；屏幕比例 = 691.6 px/rad 口径）：
+ *   · 近层 texel = 4m/512 = **7.81mm** ⇒ 屏幕 px/texel = 691.6 × 0.0078 / d
+ *     ⇒ **5m 1.08 / 10m 0.54 / 15m 0.36 / 25m 0.22**（<1 即 minify ⇒ 进 mip1~mip3，
+ *       颗粒被 mip 平均掉；chase 可见区 8~25m 全段都在 <1 一侧）。
+ *   · 中距层 texel = 12m/512 = **23.44mm**（比近层粗 3×）⇒ px/texel =
+ *     **5m 3.24 / 10m 1.62 / 15m 1.08 / 25m 0.65** —— 10~15m 落在「≈1 px/texel」
+ *     （mip0/mip1 交界，颗粒不再被平均）；15m 处要 ~1 px/texel 需 texel ≈ 21.7mm
+ *     ⇒ 周期 ≈ 691.6×0.0217×15 ≈ **11m**，取 12m（512² 整数友好：12m/512 = 23.44mm）。
+ *   · 换算：**64 / 5.3333 = 12.000m** 一循环。
+ * ⚠ 两层用**同一张贴图**（不新增纹理、不重烘）；`DETAIL_TILE_SCALE` 不动、近层强度取 1.0
+ *   ⇒ **近层因子与 V164 逐位相同**（V164 = `mix(1, d*2.0, 1.0)` = `d*2.0`），近场 0~6m
+ *   的颗粒量级一位不变，只是在其上再叠一层中距（见下方着色器注释）。
+ */
+const DETAIL_TILE_SCALE_MID = 5.3333;
+
+/** V165 · 近层（4m）合成强度：`mix(1, dNear, s)` 的 s = **1.0（满强度，= V164 口径）**。
+ *  ⚠ V165 首版取 0.6 是**错的**，主理人真机 A/B（固定机位 `#cam=4881,25,2.2,4881,45,0.2,55`）
+ *    按 64px 行带量出：6m 内全线下滑（3~4m 5.14→3.64 / 2~3m 4.21→2.64 / 1.5~2m 3.64→2.00，
+ *    各 −1.5 级 ≈ −30~40%）；而 10~25m 大涨（15~25m 3.86→7.43、10~15m 4.93→7.93）是**中层**
+ *    的贡献，与近层无关。根因就是「V164 近层是 1.0、V165 却给了 0.6 ⇒ 近场被削 40%」。
+ *    ⇒ 近层回到 1.0、中层留 0.6（两层强度按各自负责的距离带定，不是按叠加幅度定）。
+ *  ⚠ 语义：`mix` 是**线性插值到 1.0**，不是乘系数 ⇒ 均值严格 1.0（见着色器注释推导）；
+ *    两层**相乘**后整体均值仍是 1.0（与 s 取多少无关），**不改整体亮度**
+ *    —— 真机整帧 mean 48.847→48.982（+0.3%）已验证。
+ *    这也是不用 `dNear*dMid` 的原因：直接乘两个 0.800~1.208 会得到 0.640~1.459 的
+ *    合成域（−36%/+46%，无归一），读作噪点。
+ *  ⚠ 改它不需要重烘贴图（纯 uniform）。 */
+const DETAIL_STRENGTH_NEAR = 1.0;
+
+/** V165 · 中层（12m）反照率合成强度：0.6。
+ *  ⚠ 订正（V165-d 真机 A/B 实测）：15~25m 的 3.86→7.43 **不是**这个中层带来的，而是 12m
+ *    **法线**层（见 `DETAIL_NORMAL_SCALE_MID`）；本中层实测只贡献 **+0.07~+0.21（噪声级）**。
+ *    原因：0.6 强度的 ±12.5% 线性乘子在 1.08~1.62 px/texel 处被 mip/双线性平均掉，而法线走
+ *    每像素着色斜率、不经纹理平均。⇒ 保留本中层只为「不把观感押在单一通道上」（无害），
+ *    中距主载体是法线中层。
+ *  为什么近层 1.0、中层 0.6（**不对称**）：两层在 chase 视野里**几乎不重叠** —— 4m 层在 8m
+ *  外已被 mip 平均到 1.0 附近（8m 残幅 0.675 / 15m 0.360 / 25m 0.216），12m 层在 6m 内被
+ *  放大到 3.24 px/texel、只贡献缓变低频 ⇒ 各自在自己负责的距离带上是**唯一可见层**，
+ *  强度按「该带的可见幅度」定；近层是 V164 已定稿的满强度，中层按可读但不迷彩取 0.6。
+ *  合成域（近 × 中）= **0.704~1.359**（极端两端只出现在 8~15m 两层都半可辨处）；
+ *  若该带读作过重，唯一杠杆是本常量 0.6→0.5（域 0.700~1.316）。 */
+const DETAIL_STRENGTH_MID = 0.6;
+
 /** V164-b/c · 法线强度（Sobel 斜率 → 法线的放大系数，烘贴图时用）。
  *  V164-b（0.9）实测 mean 偏角只有 **1.34°**、max 11.47° ⇒ 太阳仰角 12° 时
  *  N·L = cos(78°±1.34°) = 0.208 → 0.216，**仅 ±4%**，再被 mip/双线性一滤就归零
@@ -773,6 +821,17 @@ const DETAIL_NORMAL_STRENGTH = 2.4;
  *  ⚠ 改它**不需要重烘贴图**，只需重编 program（本文件里 `normalScale` 是 uniform）。 */
 const DETAIL_NORMAL_SCALE = 0.9;
 
+/** V165 · **第二档（中距 12m）法线**的材质侧强度（uniform `uNormalMid`，与 `normalScale` 同语义）。
+ *  为什么必须有这一档（真机 A/B 实测，法线层只有一张时两难）：
+ *   · 法线挂 12m ⇒ 15~25m 3.86→**7.43**、10~15m 4.93→**8.14**，但 1.5~4m 反降 −1.0~−1.14；
+ *   · 法线挂 4m  ⇒ 近场回到 base（5.14/4.28/3.64），但 15~25m 只剩 **3.93**、10~15m **5.14**
+ *     ⇒ **10~35m 的增益几乎全部来自 12m 法线**；同一轮实测反照率中层只贡献 +0.07~+0.21（噪声级）。
+ *  ⇒ 结论：**双尺度法线**（近 4m = `mapN`，中 12m = `midN`，同一张贴图 +1 次采样、零新纹理）。
+ *  ⚠ 反照率中层的 ±12.5% 线性乘子在 1.08~1.62 px/texel 处会被 mip/双线性抹平（这正是上一版
+ *    「反照率功率 ≥ 法线功率」推导被推翻的原因）；法线走的是**每像素着色斜率**，不经纹理平均，
+ *    所以中距只有法线层能承载。 */
+const DETAIL_NORMAL_SCALE_MID = 0.9;
+
 /**
  * V164 · 地形「细节贴图层」—— 512² **灰度乘子**贴图（**不是颜色贴图**）。
  *
@@ -782,10 +841,13 @@ const DETAIL_NORMAL_SCALE = 0.9;
  * `std 3.38`、`grad p90 = 0.93`（同帧沥青 5~8），目检是一块深橄榄绿涂漆地板。
  * 这不是对比度问题，是**纹理空间频率不够**：1024²/64m 在 2m 视野里只覆盖 ~1500 texel。
  *
- * 解法：一张**独立周期**的高频乘子层叠在 `map` 之上（周期 = `DETAIL_TILE_SCALE`，
- * 16 ⇒ 4m 一循环、512²/4m = 7.8mm/texel，比底色贴图密 8×；零 tri、零 DC、零几何/uv 改动）。
+ * 解法：一张**独立周期**的高频乘子层叠在 `map` 之上（V164 周期 = `DETAIL_TILE_SCALE`
+ * 16 ⇒ 4m 一循环、512²/4m = 7.8mm/texel，比底色贴图密 8×；零 tri、零 DC、零几何/uv 改动。
+ * **V165**：同一张贴图再按 `DETAIL_TILE_SCALE_MID`（5.3333 ⇒ 12m 一循环、23.4mm/texel）
+ * 采第二次 —— 4m 层在 chase 可见区（8~25m）全段 minify 无效，12m 层才是中距载体；
+ * 两层各自 `mix` 到 1.0 后相乘，均值仍为 1.0，不改整体亮度）。
  *  · **存储是「半刻度」**：均值归一化到 **128**，而 `NoColorSpace` 下采样值 = 字节/255
- *    ⇒ 灰 128 读出来是 **0.502**，不是 1.0。所以着色器里必须 `dDetail * 2.0` 还原成
+ *    ⇒ 灰 128 读出来是 **0.502**，不是 1.0。所以着色器里必须 `dNear/dMid * 2.0` 还原成
  *    乘子中值 **1.0**（存储域 102~154 ⇒ ×2 后 **0.800~1.208**）—— **不改整体亮度**。
  *    ⚠ V164 首版漏了这个 ×2：整片地形被乘 0.5，真机 mean luma 37.9 → 28.3（−25%）。
  *  · 9 宫格绘制 ⇒ 4m 循环在 20m 处不会读出格子；
@@ -851,7 +913,7 @@ function grassDetailTexture(): { map: THREE.CanvasTexture; normal: THREE.CanvasT
   }
   /* ③ 均值归一化（防远场整体亮度漂移）：目标 R 通道均值 = **128（半刻度中值）**。
    * ⚠ 128 不是乘子 1.0 —— `NoColorSpace` 下采样值 = 字节/255 ⇒ 128/255 = 0.502，
-   *   由着色器里的 `dDetail * 2.0` 还原成乘子中值 1.0（见文件上方 grassDetailTexture 注释）。
+   *   由着色器里的 `dNear/dMid * 2.0` 还原成乘子中值 1.0（见文件上方 grassDetailTexture 注释）。
    * 抖动域本身已以 128 为中心（0.80~1.20 / 0.86~1.14），归一化因子实测 ≈1.000；
    * 但**保留这一步**是纪律：任何后续调层数/灰度域都不会把整片草地整体提亮/压暗。 */
   const img = ctx.getImageData(0, 0, size, size);
@@ -937,9 +999,12 @@ export class Landscape {
   private readonly geometry: THREE.BufferGeometry;
   private readonly material: THREE.MeshStandardMaterial;
   private readonly texture: THREE.CanvasTexture;
-  /** V164 · 4m 一循环的高频灰度乘子层（见 grassDetailTexture） */
+  /** V164 · 高频灰度乘子层（V165 起**一贴两采**：4m 近层 + 12m 中层，见 grassDetailTexture） */
   private readonly detail: THREE.CanvasTexture;
-  /** V164-b · 与乘子层**同源同周期**的切线空间法线（three 原生 normalMap 通道） */
+  /** V164-b · 与乘子层**同源**的切线空间法线（three 原生 normalMap 通道）；
+   *  V165 起**一贴两采**：`normalMap` 走 4m（`vNormalMapUv`）+ 手写 12m（`vMapUv*5.3333`）
+   *  在 `normal_fragment_maps` 之后叠加 —— 中距增益只能由 12m 法线承载（反照率中层被 mip
+   *  抹平，实测只 +0.07~+0.21），近场必须留 4m（否则 −1.0~−1.14 级），见构造器注释 */
   private readonly detailNormal: THREE.CanvasTexture;
 
   constructor(scene: THREE.Scene) {
@@ -967,38 +1032,82 @@ export class Landscape {
       metalness: 0.02
     });
     /* V164 · 细节乘子层注入（零 tri 零 DC，零几何/uv 改动）。
-     * 着色链 = material.color × map × **detail** × vertexColor：
+     * 着色链 = material.color × map × **detail(近 4m × 中 12m)** × vertexColor：
      *   · `vMapUv * DETAIL_TILE_SCALE`（= 16.0）：vMapUv 是 `map` 的 uv（= 世界 xz / 64）
      *     ⇒ ×16 = **4m 一循环**（改 `DETAIL_TILE_SCALE` 即可换周期，不必重烘贴图）；
-     *   · **`dDetail * 2.0` 不可省**：贴图存的是「半刻度」（均值 128 ⇒ 采样 0.502），
+     *   · **`dNear/dMid * 2.0` 不可省**：贴图存的是「半刻度」（均值 128 ⇒ 采样 0.502），
      *     ×2 才是乘子 1.0；漏掉它就是整片地形被乘 0.5 —— V164 首版真机
      *     mean luma 37.9 → 28.3（−25%）、grad p90 零提升的根因；
      *   · 注入点在 `#include <map_fragment>` **之后**、`<color_fragment>`（顶点色）之前 ⇒
-     *     与既有乘序一致（detail 只乘 albedo，不碰顶点色的低频色块逻辑）；
-     *   · `detailStrength` **1.0**（V164-c 由 0.85 放到满）⇒ 存储域 102~154
-     *     （×2 = **0.800~1.208**）全额生效；0.85 会把颗粒域收成 0.830~1.177（−15% 幅度）。 */
+     *     与既有乘序一致（detail 只乘 albedo，不碰顶点色的低频色块逻辑）。
+     *
+     * V165 · 为什么改成**两层 mix 相乘**（病根见 DETAIL_TILE_SCALE_MID 注释：4m 层在 chase
+     * 机位 8~25m 全段 <1 px/texel，进 mip1~mip3 后被平均成 1.0 附近 ⇒ 真机 A/B 逐位相同）：
+     *   · 近层 `uDetailNear`（4m，0~6m 主载体）+ 中层 `uDetailMid`（12m，8~25m）——
+     *     ⚠ 实测订正：中层反照率只贡献 +0.07~+0.21（被 mip 抹平），中距真正的载体是
+     *     `uNormalMid`（12m 法线，见下方 `normal_fragment_maps` 注入）；本层保留无害；
+     *     **同一张 512² 贴图采两次**，不新增纹理、不重烘、tri/DC 零变化；
+     *   · 每层 `mix( vec3(1.0), d, s )` 而不是 `dNear*dMid`：`mix` 是插值到 1.0，
+     *     `mean(mix) = 1 + s·(mean(d) − 1)`，`mean(d) = 1.0` ⇒ **每层均值严格 1.0，
+     *     且与 s 取多少无关** ⇒ 两层相乘后整体均值仍是 1.0 ⇒ **整体亮度不变**
+     *     （真机整帧 mean 48.847→48.982，+0.3%）；
+     *     若直接 `dNear*dMid` 得 0.640~1.459（−36%/+46%，无归一）—— 暗端压死、亮端过曝，
+     *     读作噪点，这正是必须走 `mix` 的原因；
+     *   · 强度**不对称**：`uDetailNear = DETAIL_STRENGTH_NEAR = 1.0`（满强度 = V164 口径，
+     *     0.6 会把 6m 内细节削 40%，真机 −1.5 级）、`uDetailMid = 0.6`。
+     *     合成乘子域：近 **0.800~1.208**（s=1 ⇒ 就是 d 本身）× 中 **0.880~1.125**
+     *     = **0.704~1.359**（均值 1.000）。两端极端只出现在 8~15m 两层都半可辨处；
+     *     单看近场 ≈ 满强度、单看中距 ≈ ±12.5%（线性；屏幕明度 ≈ ±10%）。 */
     const detail = this.detail;
     const detailUvScale = DETAIL_TILE_SCALE.toFixed(1); // GLSL 字面量（浮点，避免 vec2 * int）
+    // ⚠ toFixed(4)：`5.3333` 四位小数 ⇒ 64/5.3333 = 12.0001m（toFixed(1) 会成 5.3 ⇒ 12.08m）
+    const detailUvScaleMid = DETAIL_TILE_SCALE_MID.toFixed(4);
     this.material.onBeforeCompile = (shader) => {
       shader.uniforms.detailMap = { value: detail };
-      shader.uniforms.detailStrength = { value: 1.0 };
+      shader.uniforms.uDetailNear = { value: DETAIL_STRENGTH_NEAR };
+      shader.uniforms.uDetailMid = { value: DETAIL_STRENGTH_MID };
+      shader.uniforms.uNormalMid = { value: DETAIL_NORMAL_SCALE_MID };
       shader.fragmentShader = shader.fragmentShader
         .replace(
           '#include <common>',
-          '#include <common>\nuniform sampler2D detailMap;\nuniform float detailStrength;'
+          '#include <common>\nuniform sampler2D detailMap;\nuniform float uDetailNear;\nuniform float uDetailMid;\nuniform float uNormalMid;'
         )
         .replace(
           '#include <map_fragment>',
-          `#include <map_fragment>\n\tvec3 dDetail = texture2D( detailMap, vMapUv * ${detailUvScale} ).rgb;\n\tdiffuseColor.rgb *= mix( vec3( 1.0 ), dDetail * 2.0, detailStrength );`
+          `#include <map_fragment>\n\tvec3 dNear = texture2D( detailMap, vMapUv * ${detailUvScale} ).rgb * 2.0;\n\tvec3 dMid = texture2D( detailMap, vMapUv * ${detailUvScaleMid} ).rgb * 2.0;\n\tdiffuseColor.rgb *= mix( vec3( 1.0 ), dNear, uDetailNear ) * mix( vec3( 1.0 ), dMid, uDetailMid );`
+        )
+        /* V165 · 第二档（中距 12m）**法线**叠加 —— 注入点在 three 原生 `#include <normal_fragment_maps>` 之后。
+         * 作用域核对（three 0.186.1，`node_modules/three/src/renderers/shaders/ShaderChunk/` 原文）：
+         *  · `normal_fragment_begin.glsl.js`：`#if defined( USE_NORMALMAP_TANGENTSPACE ) || ...` 里
+         *    `mat3 tbn = getTangentFrame( - vViewPosition, normal, vNormalMapUv );`
+         *  · `normal_fragment_maps.glsl.js`：`#elif defined( USE_NORMALMAP_TANGENTSPACE )` 里
+         *    `vec3 mapN = texture2D( normalMap, vNormalMapUv ).xyz * 2.0 - 1.0;` /
+         *    `mapN.xy *= normalScale;` / `normal = normalize( tbn * mapN );`
+         *  ⇒ 预处理分支**不构成 GLSL 作用域**，两者都是 `main()` 内变量，注入点在其后可见；
+         *  · define 来源 `WebGLPrograms.js:229`
+         *    `normalMapTangentSpace: HAS_NORMALMAP && material.normalMapType === TangentSpaceNormalMap`
+         *    （本材质设了 `normalMap`、类型为默认 TangentSpace ⇒ 该分支必然编译进来）。
+         * 合成方式：`mapN.xy` 已乘过 `normalScale`；把中档切向分量按 `uNormalMid` 缩放后**相加**、
+         * z 固定 1.0 再归一化 = 两个八度在切线空间叠加（比 `normal + tbn*vec3(mid.xy,0)` 稳，
+         * 后者在大偏角时丢单位长度）。**零新纹理**：`normalMap` 同一张，仅多一次采样。 */
+        .replace(
+          '#include <normal_fragment_maps>',
+          `#include <normal_fragment_maps>\n\tvec3 midN = texture2D( normalMap, vMapUv * ${detailUvScaleMid} ).xyz * 2.0 - 1.0;\n\tmidN.xy *= uNormalMid;\n\tnormal = normalize( tbn * normalize( vec3( mapN.xy + midN.xy, 1.0 ) ) );`
         );
     };
-    // 缓存键带上周期值：改 DETAIL_TILE_SCALE 一定换 program（不吃到旧编译产物）。
-    this.material.customProgramCacheKey = () => `grass-detail-v2-${DETAIL_TILE_SCALE}`;
-    /* V164-b · 法线通道（three 原生 `normalMap`，**零 shader 改动**）—— 为什么必须走法线：
-     * 修好半刻度后 mean luma 已回正（37.9→38.0），但 grad p90 只 0.93→1.00（+7.5%）、目检无差别。
-     * 算术：基色线性反照率 ≈0.015，反照率 ±17% 只有 ±2.7 luma 级；法线**直接改光照**
-     * （半球光 + 12° 低角太阳对法线极敏感）⇒ 同一高度场，感知量级完全不同。
-     * · `repeat = DETAIL_TILE_SCALE` ⇒ 与反照率层**同周期**（4m 一循环 = 世界 xz/64 × 16）；
+    // 缓存键带上**两档周期 + 两档强度**：改任一个一定换 program（不吃到旧编译产物）。
+    this.material.customProgramCacheKey = () =>
+      `grass-detail-v4-${DETAIL_TILE_SCALE}-${DETAIL_TILE_SCALE_MID}-${DETAIL_STRENGTH_NEAR}-${DETAIL_STRENGTH_MID}-${DETAIL_NORMAL_SCALE_MID}`;
+    /* V164-b · 法线通道（three 原生 `normalMap` + V165 追加的 12m 二次采样，见上方 onBeforeCompile）
+     * —— 为什么必须走法线：修好半刻度后 mean luma 已回正（37.9→38.0），但 grad p90 只
+     * 0.93→1.00（+7.5%）、目检无差别。算术：基色线性反照率 ≈0.015，反照率 ±17% 只有 ±2.7
+     * luma 级；法线**直接改光照**（半球光 + 12° 低角太阳对法线极敏感）⇒ 同一高度场，
+     * 感知量级完全不同。
+     * · `repeat = DETAIL_TILE_SCALE`（= 16.0 ⇒ **4m 一循环** = V164 口径）⇒ `vNormalMapUv`
+     *   驱动**近档** `mapN`；中档 `midN` 用手写 `vMapUv * 5.3333`（12m），两者在
+     *   `normal_fragment_maps` 之后按切向分量相加 —— 一张贴图两个八度，近场/中距各管一段。
+     *   真机 A/B 已证明**两档必须同时存在**：单挂 12m ⇒ 中距 3.86→7.43 但近场 −1.0~−1.14；
+     *   单挂 4m ⇒ 近场回 base 但中距只剩 3.93/5.14（10~35m 的增益几乎全部来自 12m 法线）；
      * · repeat 走 three 自己的 uv 变换（`normalMapTransform` → `vNormalMapUv`），
      *   **不要**再手写 `vMapUv * N`（会和 `map` 的 repeat 打架）；
      * · `map` 的 repeat 保持 (1,1)：底色贴图 uv 已是世界/64，周期 64m；
