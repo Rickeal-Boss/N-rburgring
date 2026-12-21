@@ -29,12 +29,17 @@ if (import.meta.env.DEV) {
 /* V149 · 稳态探测（DEV 的 `#shot` 门与生产的 `data-steady` 信号**同源**，避免两处漂移）：
  *   ① `#loading.done`；② `renderer.info.programs.length` 连续 `STEADY_FRAMES` 次调用不变（shader 编译完）；
  *   ③ `scene.environment != null`（PMREM 已烘焙）。
+ * V150 · ④ `renderer.info.render.frame > 0`：③ 只证「PMREM 纹理对象已赋值」，而 equirect 天空烘焙
+ *   （`Environment.ts:546 bakeSkyEquirect`）与 PMREM（`:553`）都只是**提交 GPU 命令**、不 readPixels ⇒
+ *   对象就绪 ≠ 首帧已画。`frame > 0` 证明至少上屏过一帧（天空真的可见），成本一个数字比较。
+ *   顺序已实测：equirect(546) → PMREM(553)，同步同帧、无分帧 ⇒ `hasEnv` 严格蕴含 equirect 完成，
+ *   不需要单独的 skyBakeDone 标志。
  * 消费方按固定 50ms 间隔调用 ⇒ 内部「稳定窗口」按调用次数计，两处口径一致。 */
 const STEADY_FRAMES = 30;
 const STEADY_TIMEOUT_MS = 60000;
 const steadyProbe = ((): (() => { ok: boolean; why: string }) => {
   const host = game as unknown as {
-    renderer?: { info?: { programs?: unknown[] } };
+    renderer?: { info?: { programs?: unknown[]; render?: { frame?: number } } };
     scene?: { environment?: unknown };
   };
   let last = -1;
@@ -43,14 +48,15 @@ const steadyProbe = ((): (() => { ok: boolean; why: string }) => {
     const done = byId('loading').classList.contains('done');
     const programs = host.renderer?.info?.programs?.length ?? -1;
     const hasEnv = host.scene?.environment != null;
+    const frames = host.renderer?.info?.render?.frame ?? 0;
     if (programs === last) stable++;
     else {
       last = programs;
       stable = 0;
     }
     return {
-      ok: done && hasEnv && stable >= STEADY_FRAMES,
-      why: `done=${done} programs=${programs} stable=${stable} env=${hasEnv}`
+      ok: done && hasEnv && frames > 0 && stable >= STEADY_FRAMES,
+      why: `done=${done} programs=${programs} stable=${stable} env=${hasEnv} frames=${frames}`
     };
   };
 })();
