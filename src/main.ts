@@ -26,6 +26,52 @@ if (import.meta.env.DEV) {
   });
 }
 
+/* V149 · 稳态探测（DEV 的 `#shot` 门与生产的 `data-steady` 信号**同源**，避免两处漂移）：
+ *   ① `#loading.done`；② `renderer.info.programs.length` 连续 `STEADY_FRAMES` 次调用不变（shader 编译完）；
+ *   ③ `scene.environment != null`（PMREM 已烘焙）。
+ * 消费方按固定 50ms 间隔调用 ⇒ 内部「稳定窗口」按调用次数计，两处口径一致。 */
+const STEADY_FRAMES = 30;
+const STEADY_TIMEOUT_MS = 60000;
+const steadyProbe = ((): (() => { ok: boolean; why: string }) => {
+  const host = game as unknown as {
+    renderer?: { info?: { programs?: unknown[] } };
+    scene?: { environment?: unknown };
+  };
+  let last = -1;
+  let stable = 0;
+  return (): { ok: boolean; why: string } => {
+    const done = byId('loading').classList.contains('done');
+    const programs = host.renderer?.info?.programs?.length ?? -1;
+    const hasEnv = host.scene?.environment != null;
+    if (programs === last) stable++;
+    else {
+      last = programs;
+      stable = 0;
+    }
+    return {
+      ok: done && hasEnv && stable >= STEADY_FRAMES,
+      why: `done=${done} programs=${programs} stable=${stable} env=${hasEnv}`
+    };
+  };
+})();
+
+/* V149 · **生产**稳态信号（零 UI / 零渲染开销，只写一个 data 属性）：
+ * 外部截图工具（Edge 扩展 / cua_execute）读 `document.documentElement.dataset.steady === '1'`
+ * 即可判断「环境已就绪」，不必靠「等久一点」猜 —— 后者正是把加载中间态当稳态的根因。
+ * 满足后**自停**（不再排队）；60s 超时则不设属性（外部读到 undefined ⇒ 知道没就绪）。 */
+if (!import.meta.env.DEV) {
+  const t0 = performance.now();
+  const tick = (): void => {
+    if (steadyProbe().ok) {
+      document.documentElement.dataset.steady = '1';
+      return;
+    }
+    if (performance.now() - t0 > STEADY_TIMEOUT_MS) return;
+    window.setTimeout(tick, 50);
+  };
+  window.setTimeout(tick, 50);
+}
+
 /* ── QA 截图通道（仅 DEV，`#shot=<name>`）：环境里 headless 浏览器不可用时，
  * 由页面自己把 canvas 编码成 PNG POST 给 tools/shot_server.mjs 落盘。
  * 等加载屏放行（#loading.done）+ 1.2s 稳定后再拍，避免拍到 loading 遮罩/首帧编译抖。 */
@@ -45,12 +91,7 @@ if (import.meta.env.DEV) {
      *   尺寸正常但内容全黑/半成品的图（V129 审计里 20831B 全 0 帧的成因），比不拍更糟。 */
     const steadyOff = /[#&]steady=0/.test(window.location.hash);
     const begin = performance.now();
-    const STEADY_TIMEOUT_MS = 60000;
     const STEADY_QUIET_MS = 500;
-    const STEADY_FRAMES = 30;
-    const dbg = game as unknown as { renderer?: { info?: { programs?: unknown[] } }; scene?: { environment?: unknown } };
-    let lastPrograms = -1;
-    let stable = 0;
     let quietFrom = 0;
 
     const giveUp = (why: string): void => {
@@ -85,15 +126,9 @@ if (import.meta.env.DEV) {
         window.setTimeout(capture, shotDelay);
         return;
       }
-      const programs = dbg.renderer?.info?.programs?.length ?? -1;
-      const hasEnv = dbg.scene?.environment != null;
-      if (programs === lastPrograms) stable++;
-      else {
-        lastPrograms = programs;
-        stable = 0;
-        quietFrom = 0;
-      }
-      const ready = hasEnv && stable >= STEADY_FRAMES;
+      const probe = steadyProbe();
+      if (!probe.ok) quietFrom = 0;
+      const ready = probe.ok;
       if (ready && quietFrom === 0) quietFrom = performance.now();
       if (ready && performance.now() - quietFrom >= STEADY_QUIET_MS) {
         // 稳态达成 ⇒ 再叠加 #shotdelay（动态工况用；默认 1200 会额外等，故这里用 0 起算）
@@ -104,7 +139,7 @@ if (import.meta.env.DEV) {
         window.setTimeout(waitReady, 50);
         return;
       }
-      giveUp(`programs=${programs} stable=${stable} env=${hasEnv}`);
+      giveUp(probe.why);
     };
     window.setTimeout(waitReady, 250);
   }
