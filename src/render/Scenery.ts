@@ -625,45 +625,6 @@ function paintGeo(geo: THREE.BufferGeometry, r: number, g: number, b: number): T
  * ⚠ 全确定性（无 RNG 调用）⇒ 不动 `rnd` / `RND2` 序列；`tree-canopies.instanceMatrix` 校验和
  *   改前改后同为 **250510906** ⇒ 植被布局逐点不变（E 判据的硬证）。
  */
-/**
- * V152 · 阔叶冠「叶簇毛边」镂空贴图（128²，零 tri / 零 DC；只给 blCanopyMat 用）。
- *
- * 症状：`blCanopyMat` 原本无 map、无 alphaTest ⇒ 120 tri 的叶团剪影是**光滑球**，
- *   140px 直径下能数出 8~10 条直边（V134 判 12~14 边，「刚好擦过」判据线）。
- * 手法：与 V151 冷杉同族（贴图 alpha + alphaTest），但**不是水平枝层缝**（那会读成西瓜），
- *   而是 3 项整数频率正弦叠成的**团块场**（频率 3/3/2，尺度 = 4~8 团/图 ⇒ 140px 树上 15~35px 团），
- *   团块处 `destination-out 0.65` ⇒ alpha **0.35**（< alphaTest 0.5 ⇒ 被 discard）。
- * 面积（Node 复算，阈值 0.95）：**17.2%**（目标 15~25%）⇒ 远景 mip 平均 alpha
- *   `0.172×0.35 + 0.828 = **0.888** ≥ 0.7` ⇒ 不会被 mip 吃掉而消失。
- * ⚠ RGB 全白（只有 alpha 变）⇒ 贴图**线性均值 = 1.0** ⇒ `color` **无需补偿**（与 V130 冷杉那张灰阶贴图不同）。
- * ⚠ 不用 RNG（纯正弦，确定性），不消费任何 makeLcg 序列。
- */
-function createBroadleafLeafMask(): THREE.CanvasTexture {
-  const S = 128;
-  const [canvas, ctx] = makeCanvas(S, S);
-  ctx.fillStyle = '#ffffff';
-  ctx.fillRect(0, 0, S, S);
-  const TAU = Math.PI * 2;
-  ctx.fillStyle = 'rgba(0,0,0,0.65)';
-  ctx.globalCompositeOperation = 'destination-out';
-  for (let y = 0; y < S; y++) {
-    for (let x = 0; x < S; x++) {
-      const u = x / S;
-      const v = y / S;
-      const n =
-        Math.sin(u * TAU * 3 + Math.sin(v * TAU * 2) * 1.1) +
-        0.7 * Math.sin(v * TAU * 3 + Math.sin(u * TAU * 2) * 0.9) +
-        0.5 * Math.sin((u + v) * TAU * 2);
-      if (n > 0.95) ctx.fillRect(x, y, 1, 1);
-    }
-  }
-  ctx.globalCompositeOperation = 'source-over';
-  const tex = canvasTexture(canvas);
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  return tex;
-}
-
 function createConiferTierTexture(): THREE.CanvasTexture {
   const S = 128;
   const [canvas, ctx] = makeCanvas(S, S);
@@ -1202,14 +1163,10 @@ export class Scenery {
       map: coniferTierTex,
       alphaTest: 0.5 // V151 · 枝层暗缝 alpha=0.35 ⇒ 缝处 discard；远景 mip 平均 0.873 ⇒ 不消失
     });
-    const blLeafMask = createBroadleafLeafMask(); // V152 · 叶簇毛边（团块 17.2% ⇒ mip 平均 alpha 0.888）
-    this.textures.push(blLeafMask);
     const blCanopyMat = new THREE.MeshStandardMaterial({
       color: 0x96a05c,
       roughness: 0.92,
-      vertexColors: true,
-      map: blLeafMask, // RGB 全白 ⇒ 线性均值 1.0 ⇒ color 无需补偿（只靠 alpha 出毛边）
-      alphaTest: 0.5 // V152 · 团块 alpha=0.35 ⇒ 被 discard；transparent 保持 false（避免排序问题）
+      vertexColors: true
     });
     this.materials.push(trunkMat, canopyMat, blCanopyMat);
 
