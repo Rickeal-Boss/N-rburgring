@@ -42633,11 +42633,11 @@
    "name": "米白真皮",
    "type": "standard",
    "shaderModel": "MeshStandardMaterial",
-   "baseColor": "#E8E0D0",
-   "color": "#E8E0D0",
+   "baseColor": "#CFC7B6",
+   "color": "#CFC7B6",
    "albedo": {
-    "base": "#E8E0D0",
-    "secondary": "#E8E0D0",
+    "base": "#CFC7B6",
+    "secondary": "#CFC7B6",
     "note": "reference-derived"
    },
    "colorVariation": {
@@ -42647,7 +42647,7 @@
    "textureResolution": null,
    "textureProjection": null,
    "surfaceFrequencyBands": null,
-   "roughness": 0.5,
+   "roughness": 0.62,
    "metalness": 0,
    "normal": null,
    "bump": null,
