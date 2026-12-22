@@ -26,6 +26,7 @@ import {
   ROAD_TEX_ANISOTROPY,
   SHARP_STROKE_PX,
   armcoTexture,
+  karussellConcreteDetailTexture,
   karussellConcreteTexture,
   roadTexture,
   shoulderTexture
@@ -47,6 +48,36 @@ const KERB_WHITE = 0xd5cfc2;
 const RAIL_GREY = 0x62666a;
 /** 石材基色（龙门架） */
 const STONE_GREY = 0xb9b1a6;
+
+/* ── V167 · Karussell 混凝土坡面**细节层**参数（反照率乘子 + 法线）─────────────
+ * 病根：`concMat` 的 map 是 256² 铺 14m×8m ⇒ texel 5.5cm/3.1cm，3m 处 12.6 px/texel
+ * ⇒ 近场放大 4~13×，骨料只剩「大尺度淡斑」，真机混凝土掩膜上 `grad p50 = 0.21`（纯平）。
+ * 细节层 = 独立周期 512²（`karussellConcreteDetailTexture`），世界 **6m 见方**：
+ *   **512px / 6m = 11.7mm/texel** ⇒ `px/texel = 691.6 × 0.0117 / d`
+ *   ⇒ 3m **2.70** / 5m 1.62 / 10m 0.81 / 20m 0.40 —— 3~10m 带首次进入 **≈1~3 px/texel**
+ *   （= 纹理自己 1:1 呈现，不再被双线性放大）。为何不取 4m（草地近层值）：4m 时 20m 处
+ *   0.60 px/texel、mip 已压到均值，中距增益归零；6m 是「近场 2.7 + 中距 0.8」的折中，
+ *   且 14m 宽 ÷ 6m = **2.33 次重复**、8m 弧长 ÷ 6m = 1.33 次 —— 都不落在整数上，
+ *   6m 格子不会与 14m 带边/8m 板缝节拍对齐（对齐才会读出网格）。 */
+const CONC_DETAIL_TILE = 6.0;
+/** 反照率乘子 `mix` 强度（0 = 无，1 = 满）。细节层存储域 ≈ 0.79~1.23（×2 后），
+ *  `1 ± s×(1.231−1)` ⇒ s=0.9 时有效乘子域 **≈0.792~1.208**，均值中性（存储已归一化到 128）。
+ *  ⚠ **0.55 是首版值，真机实测偏轻**：`#cam=20645,0,1.35,20690,0,0.2,55` 混凝土掩膜上
+ *  `grad p50` 只从 0.21 抬到 1.00、`p90` 2.00→4.00，1:1 目检仍是「磨砂塑料」；
+ *  拉到满强度（`CONC_DETAIL_ALBEDO` 1.0 / `CONC_NORMAL_SCALE` 2.0）后 p50 **2.00** /
+ *  p90 **6.93**，且**响应严格线性**（强度翻倍 ⇒ p50 逐位翻倍）⇒ 说明管线正常、只是幅度不够，
+ *  不是 mip 吃掉。⇒ 定稿 0.9 / 1.6（真机 p50 **1.79** / p90 **6.00**，整帧 mean 只 +0.63）。
+ *  ⚠ 分离实验（把 `CONC_NORMAL_SCALE` 归零、只留反照率）实测 p50 **1.28** / p90 **5.00**
+ *  ⇒ **法线通道贡献 +0.51 / +1.00（约总增益的 28%）**，且它是唯一给出「着色（受光/背光）」
+ *  而非「色调噪声」的通道 ⇒ 两个通道都保留，不是可有可无。 */
+const CONC_DETAIL_ALBEDO = 0.9;
+/** `CONC_NORMAL_SCALE` = 法线**材质侧**强度（three 的 normalScale，与烘图侧的 S=2.4 是两个独立旋钮，改它不用重烘）。
+ *  1.6 ⇒ 烘图侧 mean 偏角 8.69° × 1.6 ≈ **13.9°** 有效；与 `CONC_DETAIL_ALBEDO` 同批调（见上）。 */
+const CONC_NORMAL_SCALE = 1.6;
+/** uv 各向异性：混凝土带 uv 是 `u ∈ [0,1] 跨 14m`、`v = s/8 跨 8m`（同一贴图两种物理尺度）
+ *  ⇒ 要拿到世界 6m 见方方格，u/v 必须各自按实际米数折算：14/6 与 8/6。 */
+const CONC_DETAIL_REPEAT_U = 14 / CONC_DETAIL_TILE;
+const CONC_DETAIL_REPEAT_V = 8 / CONC_DETAIL_TILE;
 
 /* ── V16 刹车痕迹（brake marks）参数 ────────────────────────────────────
  * 弯道入口入弯减速区（apex 前 45m）路面上的黑色双轮迹。全部并入 1 个
@@ -1554,6 +1585,38 @@ export class Track {
         polygonOffsetUnits: -1
       });
       this.materials.push(concMat);
+      /* V167 · 细节层挂载（零 tri / 零 DC / 不新增 mesh，只 +2 张 512² 纹理 ≈ +2.67MB 含 mip）。
+       * ⚠ `concMat` **有 map** ⇒ `USE_MAP` 已定义 ⇒ 片元里有 `vMapUv` 可用（与 V166 岩石
+       *   「无 map 只能用 vNormalMapUv」的情形不同，这里直接用 `vMapUv`）。
+       * ⚠ 反照率走 shader 注入（`vMapUv * vec2(14/6, 8/6)`），法线走 `concMat.normalMap` 自带
+       *   `repeat`（两者 uv 独立，互不覆盖）。 */
+      const concDetail = karussellConcreteDetailTexture(anisotropy);
+      this.textures.push(concDetail.map, concDetail.normal); // 台账：dispose 统一释放
+      concDetail.normal.repeat.set(CONC_DETAIL_REPEAT_U, CONC_DETAIL_REPEAT_V);
+      concDetail.normal.needsUpdate = true;
+      concMat.normalMap = concDetail.normal;
+      concMat.normalScale = new THREE.Vector2(CONC_NORMAL_SCALE, CONC_NORMAL_SCALE);
+      concMat.onBeforeCompile = (shader) => {
+        shader.uniforms.concDetailMap = { value: concDetail.map };
+        shader.uniforms.concDetailStrength = { value: CONC_DETAIL_ALBEDO };
+        shader.fragmentShader = shader.fragmentShader
+          .replace(
+            '#include <common>',
+            '#include <common>\nuniform sampler2D concDetailMap;\nuniform float concDetailStrength;'
+          )
+          // ⚠ `* 2.0` = 半刻度还原：NoColorSpace 下字节 128 采样 = 0.502，不是乘子 1.0。
+          //   漏了它整片混凝土被乘 0.5（V164 草地层的原教训）。
+          .replace(
+            '#include <map_fragment>',
+            `#include <map_fragment>
+  vec3 cDet = texture2D( concDetailMap, vMapUv * vec2( ${CONC_DETAIL_REPEAT_U.toFixed(4)}, ${CONC_DETAIL_REPEAT_V.toFixed(4)} ) ).rgb * 2.0;
+  diffuseColor.rgb *= mix( vec3( 1.0 ), cDet, concDetailStrength );`
+          );
+      };
+      // 显式 program 变体键（three 默认用 `onBeforeCompile.toString()`，这里把数值也编进去，
+      // 改任一常量即换 program，避免旧变体被复用而参数不生效）。
+      concMat.customProgramCacheKey = () =>
+        `karussell-conc-detail-v1-${CONC_DETAIL_TILE}-${CONC_DETAIL_ALBEDO}-${CONC_NORMAL_SCALE}`;
       const KARR_S0 = KARUSSELL_S - 75;
       const KARR_S1 = KARUSSELL_S + 75;
       const concGeo = buildRangeRibbon(

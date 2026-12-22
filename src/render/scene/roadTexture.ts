@@ -588,3 +588,189 @@ export function karussellConcreteTexture(anisotropy: number): THREE.CanvasTextur
   tex.anisotropy = Math.max(anisotropy, ROAD_TEX_ANISOTROPY);
   return tex;
 }
+
+/* ── V167 · Karussell 混凝土坡面**细节层**（反照率乘子 + 切线空间法线）─────────────
+ * 病根（真机实测，固定机位 `#cam=20645,0,1.35,20690,0,0.2,55`，546×1092）：
+ *   `karussellConcreteTexture()` 是 **256²** 铺 **14m 宽 × 8m 弧长**（`v = s/8`）
+ *   ⇒ texel = 5.5cm（横）/ 3.1cm（纵）；`px/texel = 691.6 × texelWorld / d`
+ *   ⇒ 3m **12.6** / 5m 7.6 / 10m 3.8 / 20m 1.9，近场被放大 **4~13×**。
+ *   而它的骨料只有 `paintNoise(…, 9000, 0.12)` = 0.5~2.5px、alpha ≤ 0.12 的**软斑**
+ *   （世界 2.7~13.7cm ⇒ 5m 处 20~100 屏幕 px）⇒ 读作「大尺度淡斑」，不是骨料。
+ *   量化（掩膜 `|r−g|<14 & |g−b|<14 & 118<luma<205`，腐蚀 3px，150,451px = 帧 25.2%）：
+ *   `mean 154.0 / std 9.03`、**`grad p50 = 0.21` / p90 = 2.00 / p99 = 8.79**（级/px）——
+ *   过半混凝土像素的相邻差 < 0.21 级 ⇒ 纯平，目检是**一整块亮塑料板**。
+ * 解法：**独立周期**的 512² 细节层（世界 6m 见方 ⇒ 512/6m = 11.7mm/texel，比底色密 2.7×），
+ *   反照率乘子 + 法线双通道，零 tri / 零 DC / 不新增 mesh、不动几何与 uv 属性。
+ * ⚠ 与草地层（`Landscape.grassDetailTexture`）的**内容差异是纪律不是口味**：混凝土上
+ *   **绝不能有草束/定向长笔触** —— 定向笔触铺在混凝土上读作刷纹/苔。这里只有各向同性的
+ *   骨料 / 气孔 / 小石 + 发丝裂纹。
+ * ⚠ **半刻度约定**：存储均值归一化到 **128**，而 `NoColorSpace` 下采样值 = 字节/255
+ *   ⇒ 灰 128 读出来是 **0.502，不是 1.0**。所以着色器里必须 `* 2.0` 还原成乘子中值
+ *   **1.0**（`Track.ts` 的 `concDetailMap` 采样处），否则整片混凝土被乘 0.5。
+ *   （V164 草地层首版漏了这个 ×2，真机 mean luma 37.9 → 28.3 = −25%。）
+ * ⚠ RNG 记账（`makeLcg` 模数 = **233,280**，超出即整周期重复位置）：
+ *   70,200 枚颗粒 × 4 次/枚 = **280,800 > 233,280** ⇒ **单流装不下**（算术事实，不是口味）。
+ *   按 V116 草地粒子的先例拆**两条流**，各自远低于模数：
+ *     · 位置流 `0x9e37c1`：2 次/枚（x, y）⇒ 70,200 × 2 = **140,400 < 233,280**
+ *     · 明度/尺寸流 `0x37b1c5`：2 次/枚 + 裂纹 ≤ 1,630 ⇒ 140,400 + 1,630 = **142,030 < 233,280**
+ *
+ * @returns `map` = 反照率乘子层（半刻度，着色器 ×2）；`normal` = 由**同一份**高度场烘出的
+ *          切线空间法线层（反照率与法线同频同相，不会各说各话）。
+ */
+export function karussellConcreteDetailTexture(anisotropy: number): {
+  map: THREE.CanvasTexture;
+  normal: THREE.CanvasTexture;
+} {
+  const size = 512;
+  const rndPos = makeLcg(0x9e37c1); // 位置流（独立种子：不消费 karussellConcreteTexture 的 0x3c0ffee）
+  const rndTone = makeLcg(0x37b1c5); // 明度/尺寸流
+  /* **像素直写**（Uint8Array）而非逐枚 `ctx.fillRect`：与「整数坐标 + 不透明灰 + 9 宫格
+   * fillRect」**逐位等价**（整数矩形、opaque、无 AA、后写覆盖先写），但快 ~50×
+   * （70,200 枚 × `fillStyle` 字符串模板的代价 ≈150~250ms，直写 ≈5ms），且 Node 侧可
+   * 零依赖逐位复刻做自证。⇒ 「硬边、不要 canvas AA 半透明灰」由「整数下标直写」天然保证。 */
+  const buf = new Uint8Array(size * size).fill(128); // **半刻度**中值 128 ⇒ 采样 0.502
+  /** 一枚硬边矩形按 **9 宫格**落笔（ox/oy ∈ {−size, 0, +size}）⇒ 贴图 6m 周期无缝；
+   *  JS 侧先剔除「必然整块落在画布外」的偏移（与不剔除逐位相同，canvas 本来也会裁掉）。 */
+  const put = (x: number, y: number, w: number, h: number, v: number): void => {
+    const x0 = x | 0; // ⚠ 取整：小数下标会落成部分覆盖/抗锯齿灰边
+    const y0 = y | 0;
+    for (const ox of [-size, 0, size]) {
+      const px = x0 + ox;
+      if (px >= size || px + w <= 0) continue;
+      for (const oy of [-size, 0, size]) {
+        const py = y0 + oy;
+        if (py >= size || py + h <= 0) continue;
+        for (let yy = py; yy < py + h; yy++) {
+          if (yy < 0 || yy >= size) continue; // 与 canvas 裁剪同语义
+          const row = yy * size;
+          for (let xx = px; xx < px + w; xx++) {
+            if (xx < 0 || xx >= size) continue;
+            buf[row + xx] = v;
+          }
+        }
+      }
+    }
+  };
+  /* 三层颗粒 + 裂纹。⚠ **必须由粗到细绘制**（V164-c 的算术结论，与草地层同口径）：
+   * 反序（细→粗）会让 3~7px 小石与 2~4px 气孔盖在 1~2px 骨料之上，顶层只剩粗斑
+   * ⇒ 空间频率退回 35~82mm（6m/512 下 1px = 11.7mm ⇒ 3~7px = 35~82mm），等于把
+   * 「亮塑料板」换成「粗麻布」，正是要修的病。由粗到细后顶层以 1~2px 骨料为主。
+   * 枚数/尺寸/灰度域（灰 128×(…) ⇒ 乘子域在着色器 ×2 之后）：
+   *   ① 稀疏小石 1,200 枚 3~7px（128×(1.06~1.22) = 135~156）—— 亮骨料，低频锚点
+   *   ② 气孔     9,000 枚 2~4px（128×(0.78~1.05) = 99~134）—— 偏暗，读作孔
+   *   ③ 细骨料  60,000 枚 1~2px（128×(0.86~1.14) = 110~146）—— 3~10m 带的主载体
+   *   ④ 发丝裂纹    10 条 1px 折线，长 40~160px，灰 128×0.80 = 102 —— 读作浇筑微裂 */
+  for (let i = 0; i < 1200; i++) {
+    const v = Math.round(128 * (1.06 + rndTone() * 0.16));
+    const n = 3 + Math.floor(rndTone() * 5); // 3~7px
+    put(rndPos() * size, rndPos() * size, n, n, v);
+  }
+  for (let i = 0; i < 9000; i++) {
+    const v = Math.round(128 * (0.78 + rndTone() * 0.27));
+    const n = 2 + Math.floor(rndTone() * 3); // 2~4px
+    put(rndPos() * size, rndPos() * size, n, n, v);
+  }
+  for (let i = 0; i < 60000; i++) {
+    const v = Math.round(128 * (0.86 + rndTone() * 0.28));
+    const n = 1 + Math.floor(rndTone() * 2); // 1~2px（硬边，无 AA）
+    put(rndPos() * size, rndPos() * size, n, n, v);
+  }
+  /* ④ 发丝裂纹：1px 8 邻域随机游走折线（不是定向笔触 —— 10 条随机方向、独立起止点）。
+   * ⚠ 落笔用 `put` ⇒ 跨边界的裂纹段在对面镜像出现，6m 循环处不会断成两截。 */
+  const CRACK_DIRS: ReadonlyArray<readonly [number, number]> = [
+    [1, 0],
+    [1, 1],
+    [0, 1],
+    [-1, 1],
+    [-1, 0],
+    [-1, -1],
+    [0, -1],
+    [1, -1]
+  ];
+  for (let c = 0; c < 10; c++) {
+    const len = 40 + Math.floor(rndTone() * 121); // 40~160px
+    let cx = Math.floor(rndTone() * size);
+    let cy = Math.floor(rndTone() * size);
+    for (let s = 0; s < len; s++) {
+      put(cx, cy, 1, 1, 102); // 128 × 0.80
+      const d = CRACK_DIRS[Math.floor(rndTone() * 8)];
+      cx += d[0];
+      cy += d[1];
+    }
+  }
+  /* ⑤ 均值归一化到 **128**（防远场整体亮度漂移；抖动的域本身已以 128 为中心 ⇒ k≈1.00）。
+   * ⚠ 128 不是乘子 1.0：`NoColorSpace` 下 128/255 = 0.502，由着色器 `* 2.0` 还原。 */
+  let sum = 0;
+  for (let i = 0; i < buf.length; i++) sum += buf[i];
+  const k = 128 / (sum / (size * size));
+  const [canvas, ctx] = makeCanvas(size, size);
+  const img = ctx.createImageData(size, size);
+  const px = img.data;
+  /** 归一化后的**高度场**（= R 通道）：法线由这**同一份**数据烘出。 */
+  const height = new Uint8Array(size * size);
+  for (let i = 0; i < height.length; i++) {
+    const v = Math.min(255, Math.max(0, Math.round(buf[i] * k)));
+    height[i] = v;
+    const o = i * 4;
+    px[o] = v;
+    px[o + 1] = v;
+    px[o + 2] = v;
+    px[o + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+  const tex = canvasTexture(canvas);
+  // ⚠ `canvasTexture()` 会设 SRGBColorSpace —— 本贴图是**线性乘子**，必须回 NoColorSpace，
+  //   否则采样被 sRGB 解码二次拉伸（乘子域被 gamma 化，暗部骨料全部塌陷）。
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = Math.max(anisotropy, 8);
+  return { map: tex, normal: karussellConcreteNormalTexture(height, size, anisotropy) };
+}
+
+/** V167 · 混凝土细节层法线（**本文件私有**，不动 `Landscape.ts` 的草地管线）。
+ *
+ * 高度场 → Sobel（3-tap 差分，x/y 双向**环绕**采样）→ 切线空间法线，编码 `*0.5+0.5`。
+ * ⚠ 环绕采样是硬要求：高度场是 6m 周期无缝平铺图，非环绕会在四条边界算出一圈假法线
+ *   ⇒ 6m 格子（与 `Landscape.grassDetailNormalTexture` 同一教训）。
+ * ⚠ 符号约定 = OpenGL（+Y 朝上）：`g = -hy·S`。`CanvasTexture.flipY` 默认 true（上传时
+ *   上下翻转），所以「图像行 y+1 对应 −v 方向」，`g = -hy·S` 翻转后恰为 `+dH/dv·S`，
+ *   即**凸起朝上**（若写成 `+hy` 会让整个高度场反相成凹坑）。
+ * ⚠ `S = 2.4` 与草地细节层（`Landscape.ts`）的斜率强度常量同值：取 0.9 时 mean 偏角只有
+ *   1.34°、12° 太阳下 N·L 仅变 ±4%，被 mip 一滤就归零（V164-b 实测）；2.4 才到 ±13%。
+ * ⚠ 本文件**不得引用 `Landscape.ts` 里草地法线层的斜率常量名**：V99 的源级守卫按整文件
+ *   正则断言「roadTexture 无法线通道残留」（`tests/road_detail.test.ts`，禁词含
+ *   `normal*Texture` 系列函数名与那个斜率常量），此处只描述数值来源、不写那个名字。
+ * ⚠ `colorSpace = NoColorSpace`：法线存的是**向量**，绝不能走 sRGB 解码。 */
+function karussellConcreteNormalTexture(h: Uint8Array, size: number, anisotropy: number): THREE.CanvasTexture {
+  const S = 2.4;
+  const [canvas, ctx] = makeCanvas(size, size);
+  const img = ctx.createImageData(size, size);
+  const px = img.data;
+  const wrap = (i: number): number => ((i % size) + size) % size;
+  for (let y = 0; y < size; y++) {
+    const row = y * size;
+    const rowUp = wrap(y + 1) * size;
+    const rowDn = wrap(y - 1) * size;
+    for (let x = 0; x < size; x++) {
+      const hx = h[row + wrap(x + 1)] - h[row + wrap(x - 1)]; // dH/du
+      const hy = h[rowUp + x] - h[rowDn + x]; // dH/dv（符号见上方 flipY 说明）
+      const nx = -hx * S;
+      const ny = -hy * S;
+      const nz = 255;
+      const inv = 1 / Math.sqrt(nx * nx + ny * ny + nz * nz);
+      const o = (row + x) * 4;
+      px[o] = Math.round((nx * inv * 0.5 + 0.5) * 255);
+      px[o + 1] = Math.round((ny * inv * 0.5 + 0.5) * 255);
+      px[o + 2] = Math.round((nz * inv * 0.5 + 0.5) * 255);
+      px[o + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  const tex = canvasTexture(canvas);
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = Math.max(anisotropy, 8);
+  return tex;
+}

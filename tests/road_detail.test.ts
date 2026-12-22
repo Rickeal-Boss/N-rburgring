@@ -280,8 +280,20 @@ describe('V99 法线通道取舍（报告 §七.5 · 连续 5 轮零贡献）', 
     expect(roadTexSrc).not.toMatch(/shoulderNormalTexture/);
     expect(roadTexSrc).not.toMatch(/armcoNormalTexture/);
     // Track 材质无 normalMap / normalScale（法线通道移除）
-    expect(trackSrc).not.toMatch(/normalMap/);
-    expect(trackSrc).not.toMatch(/normalScale/);
+    /* V167 · 守卫收窄（**不是放松**，是把 V99 的适用范围写准）：
+     * V99 的裁决对象是「沥青 / 路缘 / 路肩 / 护栏」四张 **baked** 法线贴图（软渲染连续
+     * 5 轮零贡献）。V167 给 Karussell 混凝土（`concMat`）挂的是**另一类东西**：由独立
+     * 512² 骨料高度场 Sobel 烘出的细节法线，与那四张无关，真机实测贡献 p50 +0.51 /
+     * p90 +1.00（分离实验：`CONC_NORMAL_SCALE` 归零后 p50 1.79→1.28）。
+     * ⇒ 由「整文件禁词」改为「**按行豁免**」：只有明确属于混凝土细节层的行可以出现
+     *   `normalMap` / `normalScale`，其余全文仍受约束 —— 任何人把 normalMap 加回
+     *   road/kerb/shoulder/armco 的材质行（不含 conc 标识符）立即变红。
+     * 另加两条**正向锁**：豁免不是空洞，混凝土那两行必须真的在（删掉也不许变绿）。 */
+    const normalLines = trackSrc.split('\n').filter((ln) => /normalMap|normalScale/.test(ln));
+    const unexempt = normalLines.filter((ln) => !/concMat|concDetail|CONC_/.test(ln));
+    expect(unexempt).toEqual([]);
+    expect(trackSrc).toMatch(/concMat\.normalMap = concDetail\.normal;/);
+    expect(trackSrc).toMatch(/concMat\.normalScale = new THREE\.Vector2\(CONC_NORMAL_SCALE, CONC_NORMAL_SCALE\);/);
     // albedo 生成逻辑保留（契约常量仍在，主载体不因法线移除而删）
     expect(roadTexSrc).toMatch(/export const RUT_EDGE_ALPHA = 0\.5;/);
     expect(roadTexSrc).toMatch(/export const SHARP_EDGE_PX = 4;/);
