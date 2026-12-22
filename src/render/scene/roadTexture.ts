@@ -774,3 +774,47 @@ function karussellConcreteNormalTexture(h: Uint8Array, size: number, anisotropy:
   tex.anisotropy = Math.max(anisotropy, 8);
   return tex;
 }
+
+/* ── V168 · 骨料细节图**进程内单例**（解冻 V99 的「路面法线通道移除」裁决）──────────
+ * 为什么现在可以给沥青挂法线 —— V99 与 V168 的对象**不是同一类东西**：
+ *   · V99 裁定移除的是「从 **albedo 画布**烘出的 baked 法线」（256²，跟着底色一起被
+ *     双线性放大 4~13×），软渲染连续 5 轮零贡献（mean 0.0065）⇒ 结论是「那类法线无用」。
+ *   · V168 复用的是 `karussellConcreteDetailTexture()` 的**独立周期** 512² 骨料高度场
+ *     Sobel 法线（世界 6m 见方 = 11.7mm/texel），V167 在亮混凝土面上把 `grad p50` 从
+ *     0.21 抬到 1.79，且强度翻倍 ⇒ p50 逐位翻倍（管线线性，不是被 mip 吃掉）。
+ *   沥青真机实测（chase 546×1092，焦点 524px，掩膜 `x300..760,y430..540`）：
+ *     `s=12000` `mean 41.4 / std 18.18`、**`grad p50 = 0.00` / p90 = 1.72**；
+ *     `s=18500` `mean 45.1 / std 19.69`、**`grad p50 = 0.00` / p90 = 1.28**；
+ *     4 个 chase 机位审计里沥青 tile 恒为最平（p90 1.00~1.28）。
+ *   分辨率不是瓶颈：`roadTexture()` 是 1024² 铺 14m×12m ⇒ texel **1.37cm**，
+ *     `px/texel = 524 × 0.0137 / d` ⇒ 3m 2.39 / 5m 1.44 / 10m 0.72（5m 处仍在 mip0）；
+ *     病根是**幅度**：`paintNoise(90000, alpha ≤ 0.2)` 在暗底 luma 45 上只值 ±2.7 级。
+ * 为什么复用混凝土那份、不新烘一份：
+ *   混凝土与沥青需要的都是「**各向同性细骨料**」，没有方向性内容，语义相同
+ *   （⚠ 这条与草地层的差异是纪律不是口味：绝不能有草束/定向长笔触，铺到沥青上读作刷纹）。
+ *   复用 ⇒ **零新纹理 / 零新烘焙 / 零 tri / 零 DC**，只 +1 次采样 + **2 个 program**
+ *   （主渲染线 + transmission 透射 pass 各一次，`srgb` / `srgb-linear` 色彩空间不同；
+ *   落地审查 `#perfhud` 实测 96→98，DC/tri/textures/geometries 四项逐位不变）。
+ * ⚠ `anisotropy` **只在首次调用生效**（同一 renderer 下 `getMaxAnisotropy()` 取值相同，
+ *   混凝土与路面都传同一个值，可接受）；要按材质用不同 anisotropy 必须改成显式缓存键。
+ * ⚠ 生命周期：与 `Landscape.getGroundDetailTextures()` 同口径 —— **进程内共享、不 dispose**
+ *   （销毁会让另一条渲染线的采样变白/丢 mip），随页面卸载整体回收。
+ *   ⇒ **不要**把本单例 push 进 `Track.textures` 台账；台账里 push 的是各材质自己的
+ *   `clone()`（`Texture.copy` 共享 `source` ⇒ 同一份 GL 纹理、clone 之间不重复上传）。
+ */
+let sharedAggregateDetail: { map: THREE.CanvasTexture; normal: THREE.CanvasTexture } | null = null;
+
+/**
+ * V168 · 骨料细节图**进程内单例**（512² 乘子 + 512² 切线空间法线，世界 6m 见方 = 11.7mm/texel）。
+ * 混凝土（`concMat`，V167）与沥青（`roadMat`，V168）共用**同一份**烘焙结果：
+ * 两处需要的都是「各向同性细骨料」，没有方向性内容，语义相同。
+ * 各材质用 `normal.clone()` 各自持 repeat（clone 共享 `TextureSource` ⇒ 不重复上传 GPU）。
+ * 只烘一次：70,200 枚颗粒的像素直写 ≈5ms（不是 fillRect 路径）。
+ */
+export function getAggregateDetailTextures(anisotropy: number): {
+  map: THREE.CanvasTexture;
+  normal: THREE.CanvasTexture;
+} {
+  if (sharedAggregateDetail === null) sharedAggregateDetail = karussellConcreteDetailTexture(anisotropy);
+  return sharedAggregateDetail;
+}

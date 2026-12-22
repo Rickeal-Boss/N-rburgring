@@ -26,7 +26,7 @@ import {
   ROAD_TEX_ANISOTROPY,
   SHARP_STROKE_PX,
   armcoTexture,
-  karussellConcreteDetailTexture,
+  getAggregateDetailTextures,
   karussellConcreteTexture,
   roadTexture,
   shoulderTexture
@@ -78,6 +78,31 @@ const CONC_NORMAL_SCALE = 1.6;
  *  ⇒ 要拿到世界 6m 见方方格，u/v 必须各自按实际米数折算：14/6 与 8/6。 */
 const CONC_DETAIL_REPEAT_U = 14 / CONC_DETAIL_TILE;
 const CONC_DETAIL_REPEAT_V = 8 / CONC_DETAIL_TILE;
+
+/* ── V168 · 沥青路面**细节法线**参数（解冻 V99 裁决：只挂法线，本轮不注入反照率乘子）──
+ * 病根（真机 chase 546×1092，焦点 524px，近场沥青掩膜 `x300..760,y430..540`）：
+ *   `s=12000` `mean 41.4 / std 18.18`、**`grad p50 = 0.00` / p90 = 1.72**；
+ *   `s=18500` `mean 45.1 / std 19.69`、**`grad p50 = 0.00` / p90 = 1.28**
+ *   ⇒ 4 个 chase 机位审计里沥青恒为最平 tile（p90 1.00~1.28），过半像素相邻差 0 级。
+ * 为什么不是分辨率问题：`roadTexture()` 1024² 铺 14m×12m ⇒ texel **1.37cm**，
+ *   `px/texel = 524 × 0.0137 / d` ⇒ 3m **2.39** / 5m **1.44** / 10m 0.72 / 20m 0.36
+ *   （5m 处仍落在 mip0）⇒ 底图在 3~5m 带本来就是 1:1 呈现，问题只在**幅度**：
+ *   `paintNoise(90000, alpha ≤ 0.2)` 在暗底 luma 45 上只值 ±2.7 级。
+ * 细节法线 = V167 那份独立周期 512² 骨料高度场 Sobel 法线（世界 6m 见方 = 11.7mm/texel），
+ *   对**法线通道**而言 texel 尺度与底图无关（法线只扰动着色斜率，不搬色调）：
+ *   `px/texel = 524 × 0.0117 / d` ⇒ 3m **2.04** / 5m 1.23 / 10m 0.61 / 20m 0.31。
+ * ⚠ 只挂法线、**不注入反照率乘子**：先测法线单独的量级（V167 混凝土上法线贡献
+ *   p50 +0.51 / p90 +1.00 ≈ 总增益 28%）；要加乘子须先做分离实验再定强度。
+ * ⚠ 与 V99 的边界：V99 移除的是「从 **albedo 画布**烘出的 baked 法线」（跟着底色被放大
+ *   4~13×、软渲染 5 轮零贡献）；本层是**独立周期**、不跟底色同步放大，是另一类东西。 */
+const ROAD_DETAIL_TILE = 6.0;
+/** V168 · 沥青细节法线：路面 uv 是 `u∈[0,1] 跨 14m`、`v = s/12`（`buildRibbon(ROAD_COLUMNS, 4, 12, …)`）
+ *  ⇒ 要拿世界 6m 见方 texel，u/v 各按实际米数折算：14/6 与 12/6。 */
+const ROAD_DETAIL_REPEAT_U = 14 / ROAD_DETAIL_TILE; // 2.3333
+const ROAD_DETAIL_REPEAT_V = 12 / ROAD_DETAIL_TILE; // 2.0
+/** 与 V167 混凝土同值起步（同一张法线、同一 texel 尺度）；实测后由主理人调。
+ *  1.6 ⇒ 烘图侧 mean 偏角 8.69° × 1.6 ≈ **13.9°** 有效（12° 太阳下 N·L 变动 ±22%）。 */
+const ROAD_DETAIL_NORMAL_SCALE = 1.6;
 
 /* ── V16 刹车痕迹（brake marks）参数 ────────────────────────────────────
  * 弯道入口入弯减速区（apex 前 45m）路面上的黑色双轮迹。全部并入 1 个
@@ -1506,19 +1531,51 @@ export class Track {
 
     /* ── 石板路面（半宽 7m，三带贴图 v=s/12）──────────────────────────── */
     const roadTex = roadTexture(anisotropy);
-    // V99 · 法线通道取舍（报告 §七.5，连续 5 轮零贡献）：法线贴图已移除（软渲染零贡献 + 零条带
-    //   伪影；真 GPU 留外审）。只保留 albedo（锐缘/锈斑/车辙亮脊单像素 max≥40 的主载体）。
+    // V99 · 法线通道取舍（报告 §七.5，连续 5 轮零贡献）：**baked 法线**（从 albedo 画布烘出、
+    //   跟底色一起被放大 4~13×）已移除，只保留 albedo（锐缘/锈斑/车辙亮脊单像素 max≥40 的主载体）。
+    //   ⚠ V168 解冻（用户已点头）：挂回的是**另一类**法线 —— 独立周期 512² 骨料高度场 Sobel
+    //   法线（见下方 `roadMat.normalMap` 与 `roadTexture.ts` 的 V168 注释），不是 V99 移除的那张。
     bakeRoadMarkings(roadTex); // V2：中线/边线/行车带磨损烘焙进既有 roadTexture 画布
     this.textures.push(roadTex);
-    this.materials.push(
-      new THREE.MeshStandardMaterial({
-        map: roadTex,
-        roughness: 0.9,
-        metalness: 0.04,
-        envMapIntensity: 0.15,
-        vertexColors: true // V25：顶点色（明度 patch）× 贴图 ⇒ 路面色调变化
-      })
-    );
+    const roadMat = new THREE.MeshStandardMaterial({
+      map: roadTex,
+      roughness: 0.9,
+      metalness: 0.04,
+      envMapIntensity: 0.15,
+      vertexColors: true // V25：顶点色（明度 patch）× 贴图 ⇒ 路面色调变化
+    });
+    this.materials.push(roadMat);
+    /* ── V168 · 沥青细节法线（解冻 V99：见 `roadTexture.ts` 的 V168 注释与顶部 `ROAD_DETAIL_*`）──
+     * 零 tri / 零 DC / **零新纹理**（`clone()` 共享 `TextureSource` ⇒ 同一份 GL 纹理、不重传）、
+     * 零新烘焙（复用 V167 已烘好的 512² 骨料法线），只 +1 次纹理采样 + **2 个 program**
+     *   （不是 1 个：路面同时存在于主渲染线与 transmission 透射 pass，两者的 outputColorSpace
+     *   不同 ⇒ `srgb` 与 `srgb-linear` 各编译一次。落地审查 `#perfhud` 实测 programs 96→98，
+     *   DC / tri / textures / geometries 四项逐位不变）。
+     * ⚠ **必须 `clone()`**：`repeat`/`offset` 是 Texture **实例**属性，直接共用会被混凝土那份
+     *   `repeat.set(14/6, 8/6)` 覆盖（同一张纹理只留最后一次写入的 transform）⇒ 沥青的 14m/12m
+     *   折算全丢，且反过来把混凝土的尺度改坏。
+     * ⚠ 入 `this.textures` 台账：clone 是共享单例的**视图**，不入账则每次 `Track` 重建留一个
+     *   Texture JS 对象 + 一条 WebGLProperties，并把共享 source 的 `usedTimes` 永久 +1。
+     *   入账后 `dispose()` 显式释放它（three 0.186.1 的 `WebGLTextures.deallocateTexture` 按
+     *   source 的 `textureCacheKey` 引用计数）。混凝土那份现在也是 clone（同一 `Track`、同一
+     *   source）⇒ 本实例 dispose 会把计数从 **2 打到 0** 并 `deleteTexture` —— 那只是「本实例
+     *   的两份视图都走了」，**单例的纹理对象本身不被销毁**（无所有者，与 `Landscape` 同口径），
+     *   下次重建从 canvas 重传 512²×2（≈1MB，一次性；比重烘 70,200 枚颗粒便宜两个数量级）。
+     * ⚠ 材质本行**尚未被渲染过**（road mesh 还没创建）⇒ `roadMat.normalMap` 在首帧前就位，
+     *   program 首次编译即带 `USE_NORMALMAP_TANGENTSPACE`，无需 `needsUpdate` 重编。
+     * ⚠ `roadMat` **有 map** ⇒ `USE_MAP` 已定义 ⇒ 片元里有 `vMapUv`；而 `roadMat.normalMap` 走
+     *   自己的 uv 变换（`vNormalMapUv` = `roadMat.normalMap` 的 matrix × `MAP_UV`，`texture.channel`
+     *   默认 0 = `uv`）⇒ 法线 repeat 与底图 `v = s/12` 互不覆盖，两套 uv 独立。 */
+    const roadDetail = getAggregateDetailTextures(anisotropy);
+    const roadNormal = roadDetail.normal.clone();
+    roadNormal.repeat.set(ROAD_DETAIL_REPEAT_U, ROAD_DETAIL_REPEAT_V);
+    roadNormal.needsUpdate = true;
+    this.textures.push(roadNormal); // 台账：dispose 释放本视图（单例本体无所有者、不被销毁）
+    roadMat.normalMap = roadNormal;
+    roadMat.normalScale = new THREE.Vector2(ROAD_DETAIL_NORMAL_SCALE, ROAD_DETAIL_NORMAL_SCALE);
+    // 显式 program 变体键（three 默认用 `onBeforeCompile.toString()`；这里把数值也编进去，
+    // 改任一常量即换 program，避免旧变体被复用而参数不生效）。
+    roadMat.customProgramCacheKey = () => `road-detail-normal-v1-${ROAD_DETAIL_TILE}-${ROAD_DETAIL_NORMAL_SCALE}`;
     // 路面 ribbon：5 列分段线性逼近排水拱抛物线（crown，最大误差 <1cm），
     // dynY 与 surface.ts 的 crownHeightAt 同源 ⇒ 车贴路面与渲染路面严格一致。
     // V94 · 列用共享 ROAD_COLUMNS（与 buildRoadSurfaceGeometry 单一真源，防渲染/物理脱钩）。
@@ -1589,9 +1646,23 @@ export class Track {
        * ⚠ `concMat` **有 map** ⇒ `USE_MAP` 已定义 ⇒ 片元里有 `vMapUv` 可用（与 V166 岩石
        *   「无 map 只能用 vNormalMapUv」的情形不同，这里直接用 `vMapUv`）。
        * ⚠ 反照率走 shader 注入（`vMapUv * vec2(14/6, 8/6)`），法线走 `concMat.normalMap` 自带
-       *   `repeat`（两者 uv 独立，互不覆盖）。 */
-      const concDetail = karussellConcreteDetailTexture(anisotropy);
-      this.textures.push(concDetail.map, concDetail.normal); // 台账：dispose 统一释放
+       *   `repeat`（两者 uv 独立，互不覆盖）。
+       * ── V168 · 改读**进程内单例** `getAggregateDetailTextures()`（沥青路面也用它 ⇒ 共用同一份
+       * 烘焙，**不再各烘一份**：70,200 枚颗粒直写 ≈5ms × 2 + 2 份 512² GPU 纹理）。
+       * ⚠ 但**必须 clone 成自己的一对视图**再入台账，不能直接持有/ push 单例本身：
+       *   单例是「**无所有者**」的进程内共享资源（与 `Landscape.getGroundDetailTextures()`
+       *   同口径），任何实例的 `dispose()` 都不得销毁它。若把单例本体 push 进 `this.textures`，
+       *   `Track.dispose()` 就会把它连同 GL 纹理一起释放（`roadNormal` clone 先释放 ⇒ 2→1，
+       *   单例再释放 ⇒ 1→0 ⇒ `deleteTexture`）⇒ 下次重建要整份重传，且模块变量指向已销毁对象。
+       *   `clone()` 共享 `TextureSource`（`Texture.copy`：`this.source = source.source`）
+       *   ⇒ **同一份 GL 纹理、不重复上传**，各自只持自己的 `repeat`/`offset`（clone 的 repeat
+       *   初值 = 单例的 (1,1)，故混凝土与沥青互不覆盖）。 */
+      const concDetailShared = getAggregateDetailTextures(anisotropy);
+      const concDetail = {
+        map: concDetailShared.map.clone(),
+        normal: concDetailShared.normal.clone()
+      };
+      this.textures.push(concDetail.map, concDetail.normal); // 台账：dispose 统一释放（clone，非单例）
       concDetail.normal.repeat.set(CONC_DETAIL_REPEAT_U, CONC_DETAIL_REPEAT_V);
       concDetail.normal.needsUpdate = true;
       concMat.normalMap = concDetail.normal;

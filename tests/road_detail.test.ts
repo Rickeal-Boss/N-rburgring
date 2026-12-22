@@ -287,13 +287,25 @@ describe('V99 法线通道取舍（报告 §七.5 · 连续 5 轮零贡献）', 
      * p90 +1.00（分离实验：`CONC_NORMAL_SCALE` 归零后 p50 1.79→1.28）。
      * ⇒ 由「整文件禁词」改为「**按行豁免**」：只有明确属于混凝土细节层的行可以出现
      *   `normalMap` / `normalScale`，其余全文仍受约束 —— 任何人把 normalMap 加回
-     *   road/kerb/shoulder/armco 的材质行（不含 conc 标识符）立即变红。
+     *   kerb/shoulder/armco 的材质行（不含 `concMat`/`concDetail` 标识符）立即变红。
+     *   （V168 起 `roadMat` 也进了白名单，见下一块注释 —— 那条人工闸门仍在。）
      * 另加两条**正向锁**：豁免不是空洞，混凝土那两行必须真的在（删掉也不许变绿）。 */
+    /* V168 · 白名单再扩一项：沥青路面（`roadMat`）获准挂**独立 512² 骨料细节法线**
+     * （`getAggregateDetailTextures()`，与混凝土同一份烘焙，零新纹理）。
+     * V99 的裁决对象是「从 albedo 画布烘出的 baked 法线」—— 那类仍然由本块上面的
+     * `roadNormalTexture` / `kerbNormalTexture` / `shoulderNormalTexture` / `armcoNormalTexture`
+     * 四条断言封死（那些导出至今不存在）。本块只封「谁可以持有 normalMap 槽」。
+     * ⚠ 新增第三个材质必须同时加进 ALLOWED 并加一条正向锁 —— 这是刻意的人工闸门。 */
+    const ALLOWED_NORMAL_OWNERS = ['concMat', 'roadMat'];
     const normalLines = trackSrc.split('\n').filter((ln) => /normalMap|normalScale/.test(ln));
-    const unexempt = normalLines.filter((ln) => !/concMat|concDetail|CONC_/.test(ln));
+    const unexempt = normalLines.filter(
+      (ln) => !ALLOWED_NORMAL_OWNERS.some((o) => ln.includes(o)) && !/concDetail|CONC_|roadDetail|ROAD_DETAIL/.test(ln)
+    );
     expect(unexempt).toEqual([]);
     expect(trackSrc).toMatch(/concMat\.normalMap = concDetail\.normal;/);
     expect(trackSrc).toMatch(/concMat\.normalScale = new THREE\.Vector2\(CONC_NORMAL_SCALE, CONC_NORMAL_SCALE\);/);
+    expect(trackSrc).toMatch(/roadMat\.normalMap = roadNormal;/);
+    expect(trackSrc).toMatch(/roadMat\.normalScale = new THREE\.Vector2\(ROAD_DETAIL_NORMAL_SCALE, ROAD_DETAIL_NORMAL_SCALE\);/);
     // albedo 生成逻辑保留（契约常量仍在，主载体不因法线移除而删）
     expect(roadTexSrc).toMatch(/export const RUT_EDGE_ALPHA = 0\.5;/);
     expect(roadTexSrc).toMatch(/export const SHARP_EDGE_PX = 4;/);
