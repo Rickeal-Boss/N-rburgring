@@ -25,7 +25,7 @@ import { modernWeight, guardrailLateral } from '../track/guardrail';
 import { mergeSafe } from '../util/geo';
 import { makeLcg } from '../util/math';
 import { canvasTexture, makeCanvas } from '../util/canvasTex';
-import { terrainPoint } from './Landscape';
+import { terrainPoint, getGroundDetailTextures } from './Landscape';
 import { mountainRise, SUED_MOUNTAIN, SHOULDER_OUTER } from '../track/surface';
 import { LodSplitter } from './Track';
 import { createAshlarTexture } from './scene/ashlarTexture';
@@ -152,6 +152,70 @@ const GRAVEL_LIFT = 0.02;
 const TREE_SINK = 0.12;
 const BOULDER_LIFT = 0.2;
 const BOULDER_JITTER = 0.8;
+
+/* ── V166-b · 岩石细节法线层的 uv 尺度（与地形共用同一份 512² 法线源，见 rockMat 处注释）────
+ * **V166-a（球面 uv + `repeat 0.3 / 0.6`）已被落地审查逐面回测证伪**，本注释不保留「repeat
+ *   大了每面就能采到颗粒」那条因果：弱响应面（Δ<0.8）面积两档都是 **45.2%**、逐面 Δ 差 ≤0.2
+ *   ⇒ 响应**与 repeat 无关**，病根是 uv 退化（极区 u 弧长 → 0 ⇒ 屏幕导数 TBN 退化，详见
+ *   `planarRockUv` 上方注释）。
+ * V166-b 改用 **planar 投影 uv**（`planarRockUv`，uv 直接以「贴图周期」为单位）⇒ 材质侧
+ *   `ROCK_DETAIL_REPEAT` 固定 1.0，尺度全部由 `ROCK_DETAIL_TILE_LOCAL` 承载。
+ *
+ * `ROCK_DETAIL_TILE_LOCAL = 6` ⇒ 一个贴图周期 = 6 个**几何局部单位**（半径 1 的岩石直径 = 2
+ * 单位）⇒ 2.6m 巨石（scale 1.3）上周期 = **7.8m 世界**、texel = 6×1.3/512 = **15.2mm**；
+ * 整块巨石覆盖贴图 33%（171 texel），且 u/v 两个方向都是**方 texel**（球面 uv 曾是 2:1）。
+ * 屏幕口径（focal 691.6 = 1280×720 / vFOV 55°，px/m = 691.6/d）：
+ *   · 2.6m 巨石：3m **3.51** / 5m 2.11 / 10m **1.05** / 25m 0.42 px/texel；
+ *   · 1.2m 最小簇块（scale 0.6）：texel 7.03mm ⇒ 3m 1.62 / 10m 0.49；
+ *   · gravel 0.52m / 0.12m：texel 3.05 / 0.70mm ⇒ 3m 0.70 / 0.16（本层淡出到均值，可接受：
+ *     640 枚碎石本身 0.12~0.52m，远景不可辨）；
+ *   · 300m（`LodSplitter` 远档）：0.04 px/texel，mip 早已平均成 (0,0,1) ⇒ 换档无 pop。
+ * 为什么取 6、而不是初拟的 1.5（这个数我复算后**否掉**）：这张贴图的最大特征只有 **4~9 texel**
+ *   （`grassDetailTexture` 三层颗粒：4~9px 草垫 8,000 枚 / 2~4px 6,000 枚 / 1~2px 26,000 枚，
+ *   见 `Landscape.ts:888-913`），不存在「一个周期 = 一个大斑」。`tileLocal 1.5` ⇒ 巨石 texel
+ *   3.81mm ⇒ 3m 处只有 **0.88 px/texel**、10m 0.26 ⇒ **连近景都在 minify**，而 1~2 texel 的
+ *   细颗粒（顶层占 29.3% 像素、正是 `grad` 的主载体）会被 mip 直接洗掉 ⇒ 等于把刚修好的
+ *   框架再喂一张糊图。取 6 ⇒ texel 15.2mm，正落在 V166-a 实测「有效面」的 13~27mm 带内
+ *   （那批面 local15 std 增量 +2.4~+7.2）。再粗（8 / 12）会把 4~9 texel 的草垫放大成 18cm
+ *   以上的巨斑，读作「石头上再长石头」。
+ * ⚠ `repeat` 保持 **1.0**（uv 已是周期单位）。**不需要**为「方位缝」取整：planar 投影没有
+ *   方位绕圈，且这张贴图本身**无缝**（9 宫格落笔 + Sobel 环绕采样，`Landscape.ts:865-887 /
+ *   958-959`）⇒ 审查点名的「非整数 repeat 在缝处 u 跳变」对本贴图不成立。
+ */
+const ROCK_DETAIL_TILE_LOCAL = 6;
+
+/** V166-b · 岩石法线贴图的 uv 重复次数 —— **恒 1.0**：`planarRockUv` 已把 `tileLocal` 烘进
+ *  uv 本身（uv 单位 = 贴图周期），这里显式写 1.0 是**契约**：clone 出来的 Texture 必须把
+ *  地形的 `repeat 16 / 5.3333` 覆盖回 1.0（`repeat` 是 Texture 实例属性，见 rockMat 处注释）。 */
+const ROCK_DETAIL_REPEAT = 1.0;
+
+/** V166-b · 岩石法线**材质侧**强度（`rockMat.normalScale`）。
+ *  烘图侧 `DETAIL_NORMAL_STRENGTH = 2.4` 已把均值偏角做到 8.57° / 最大 31.43°（V164-c 实测）；
+ *  本值 ×**0.9** ⇒ 均值 **7.71°** / 最大 **28.3°**（= 地形近层口径 `DETAIL_NORMAL_SCALE`）。
+ *  为什么不取审查建议的 0.7~0.8：那个值是「**不改 uv** 的止损值」，压的是 uv 退化造成的
+ *  斜向条纹对比；V166-b 修掉框架退化后，扰动在每面上都能真正改 N·L，0.9 即可。
+ *  回退杠杆：本常量 1 行，0.8 可再压一档，无需重烘贴图。 */
+const ROCK_NORMAL_SCALE = 0.9;
+
+/** V166-c · 岩石**反照率**细节层强度（朝向无关）—— 补法线层的 `N ≈ L` 一阶盲区。
+ *  为什么必须再加一层：`N·L` 对法线扰动的响应 ∝ `sin θ`（θ = 法线与光线夹角），正对太阳的
+ *  面上 θ → 0 ⇒ 一阶项 → 0，法线层再强也不出细节（V166-b 真机目检：正对太阳的最大面仍平滑）。
+ *  反照率乘子与朝向无关，是这一格的唯一解（与地形 V164 的 `mix(vec3(1.0), d*2.0, s)` 同物理、
+ *  同一张图）。
+ *  **排除法（本轮离线实测，用来锁死「为什么只剩朝向这一项」）**：另一个候选解释是「那一面
+ *  恰好落在贴图的低反差窗口」—— 已用离线复刻的同一份高度场（同种子 `0x5a3d71`、同 9 宫格落笔、
+ *  同均值归一化）否掉：**159 / 80 / 48 texel 窗口的 mean|grad| p5~p95 只差 ±2%**
+ *  （159 texel：p5 9.79 / p50 9.89 / p95 9.98，全局 9.89），**低于全局均值 75% 的窗口占比 0%**
+ *  ⇒ 这张贴图在岩石尺度上**空间平稳**（≈1 枚颗粒/10 texel，48 texel 窗口里也有 ~230 枚）
+ *  ⇒ 「内容低反差」不可能；剩下只有**朝向相关项**（`sin θ` 或视角项）。
+ *  ⚠ 审查的「响应 vs 亮度 r=0.04 ⇒ 不是 N≈L」**没有判别力**：那张逐面表是 V165 帧量的，
+ *    所有面都被 uv 退化混淆；它只能证明「旧表不能用」，不能证明「不是 N≈L」。本层不赌机制 ——
+ *    它是朝向无关的乘性扰动，无论成因是 `sin θ` 还是别的朝向项都补。
+ *  有效乘子域：贴图存**半刻度**（均值 128 ⇒ 采样 0.502），shader 里 `* 2.0` 还原 ⇒ 0.800~1.208；
+ *  本值 `mix(vec3(1.0), rDet, 0.55)` ⇒ 实际乘子 **0.890 ~ 1.114**，均值
+ *  `1 + 0.55 × (1.004 − 1)` = **1.002** ⇒ 亮度中性（不整体提亮/压暗岩石）。
+ *  回退杠杆：0（= 完全关闭，等价 V166-b）~ 0.7（乘子 0.86~1.15）。 */
+const ROCK_DETAIL_ALBEDO = 0.55;
 
 /** 起点建筑/废墟石材（ashlar 错缝砖贴图，色相/明度由 color 给） */
 function stoneMaterial(ashlar: THREE.Texture): THREE.MeshStandardMaterial {
@@ -727,6 +791,77 @@ function paintVerticalGradient(
   }
   geo.setAttribute('color', new THREE.BufferAttribute(arr, 3));
   return geo;
+}
+
+/**
+ * V166-b · 岩石 uv **按面主轴 planar 投影**重写（修 `PolyhedronGeometry` 极区 uv 退化）。
+ *
+ * 病根（落地审查真机逐面回测；两档对拍已**证伪** V166-a 的「texel 密度」假设）：
+ *   按「面内恒定 luma」把岩石切成 26 个面、用同一像素集回测 `repeat 0.3 / 0.6` 两档 ⇒
+ *   **弱响应面（Δ<0.8）面积两档都是 45.2%、逐面 Δ 差 ≤0.2**，屏幕左侧最大面（占掩膜 27.0%、
+ *   288×225px）两档都是 0.17/0.50 = 仍纯平。响应**逐面恒定 + 与 repeat 无关 + 跨 30 倍**
+ *   （Δ 从 −0.19 到 +4.85）这三个特征只对应一种机制：`PolyhedronGeometry` 的方位/仰角 uv
+ *   （`u = azimuth/2π + 0.5`、`v = 1 − (inclination/π + 0.5)`，`PolyhedronGeometry.js:197-199`）
+ *   在**极区 u 弧长 → 0**；而 three 的 `normal_fragment_maps` 用**屏幕空间 uv 导数**构切线框架
+ *   （`getTangentFrame( -vViewPosition, normal, vNormalMapUv )`，**不是**顶点 tangent —— 岩石
+ *   几何没有 `tangent` 属性）⇒ u 跨度极小的面上框架**退化**，法线扰动落进「不改 N·L」的
+ *   平面内 ⇒ 面内零响应；掠射面则被极端各向异性拉成斜向条纹。
+ *   `repeat` 只**等比缩放 uv 导数**、不改框架方向 ⇒ 与「repeat 无关」完全吻合。
+ *
+ * 修法：逐三角取面法线，选 |n| 最大轴为主轴、另两轴作 u/v（planar / box 投影）。
+ *   · `DodecahedronGeometry` / `IcosahedronGeometry` 都是**非索引**几何（每 3 顶点一个三角面），
+ *     同一五边形面的 3 个三角**共享同一平面** ⇒ 同主轴 ⇒ 该面内 uv 是坐标的**仿射函数**，
+ *     两个方向的导数都非零且量级相同 ⇒ 屏幕导数 TBN 在**每个面上都良态** ← 根因修复点；
+ *   · 顺带消掉三件事：无极点（不再有 u 弧长 → 0）、无 2:1 各向异性（u/v 同为物体单位 ⇒
+ *     方 texel）、无方位缝（u 不再绕圈）。
+ *   · 面与面之间 uv 不连续 —— **无副作用**：岩石是平法线硬边着色，相邻面本来就是断开的光照；
+ *     且这张贴图本身**无缝平铺**（`Landscape.grassDetailTexture` 用 9 宫格落笔 + Sobel 环绕
+ *     采样，见 `Landscape.ts:865-887 / 958-959`）⇒ 跨 tile 接缝也不会读出格子，面内更不会。
+ * ⚠ 必须在**顶点抖动（A1）之前**调用 —— 与「uv 要按最终坐标算」的直觉相反，实测（本机
+ *   Node，`DodecahedronGeometry(1,0)`）证明**预抖动是唯一安全的时机**：
+ *     · 预抖动：同一五边形的 3 个三角**法线 bit 级同平面**（两两 dot = 1.000000，36 个三角
+ *       里 0 个例外）⇒ 主轴必然相同（十二面体面法线分量比恒 0.851 : 0.526 = 1.618，离
+ *       主轴分界 27°，不存在并列）⇒ **逐三角定轴 ≡ 逐面定轴**，共享顶点拿到同一个 uv
+ *       ⇒ 面内 uv 严格连续；
+ *     · 抖动后：顶点径向 ±15% + 各轴 ±0.06 **破坏共面性**（实测面内法线夹角 中位 14.7°、
+ *       最大 40.6°，而相邻面只差 49.0° ⇒ 没有任何安全的聚类阈值可用），36 个三角里有
+ *       **3 个**主轴翻转 ⇒ 同一共享顶点被两种投影各算一次，uv 差最大 **≈0.19 tile
+ *       ≈ 98 texel** ⇒ 在可见面内部边上留下一条 98 texel 的纹样错位（比原病更难看）。
+ *     · 代价：uv 由预抖动坐标算出 ⇒ 纹理相对最终几何有 ≤±15% 的**局部拉伸**（顶点位移
+ *       ≤0.21 局部单位）；对一张无方向性的噪点法线图不可辨，且顶点级 uv 仍严格连续。
+ * ⚠ uv 的**尺度**由 `tileLocal` 承载、材质侧 `repeat` 保持 1.0（见 `ROCK_DETAIL_TILE_LOCAL`）。
+ *
+ * @param geo       非索引几何（每 3 顶点一个三角面）
+ * @param tileLocal 一个贴图周期 = 多少**几何局部单位**（半径 1 的岩石 ⇒ 直径 = 2 单位）
+ */
+function planarRockUv(geo: THREE.BufferGeometry, tileLocal: number): void {
+  const p = geo.getAttribute('position') as THREE.BufferAttribute;
+  const uv = new Float32Array(p.count * 2);
+  for (let t = 0; t < p.count; t += 3) {
+    // 面法线（未归一化即可 —— 只比三个分量的绝对值大小）
+    const ax = p.getX(t + 1) - p.getX(t);
+    const ay = p.getY(t + 1) - p.getY(t);
+    const az = p.getZ(t + 1) - p.getZ(t);
+    const bx = p.getX(t + 2) - p.getX(t);
+    const by = p.getY(t + 2) - p.getY(t);
+    const bz = p.getZ(t + 2) - p.getZ(t);
+    const nx = ay * bz - az * by;
+    const ny = az * bx - ax * bz;
+    const nz = ax * by - ay * bx;
+    // 主轴：|n| 最大的那个轴（并列时优先 X → Y → Z，确定性，无 RNG）
+    const axis =
+      Math.abs(nx) >= Math.abs(ny) && Math.abs(nx) >= Math.abs(nz) ? 0 : Math.abs(ny) >= Math.abs(nz) ? 1 : 2;
+    for (let v = 0; v < 3; v++) {
+      const i = t + v;
+      const x = p.getX(i);
+      const y = p.getY(i);
+      const z = p.getZ(i);
+      // axis 0（面朝 X）⇒ (z,y)；axis 1（面朝 Y）⇒ (x,z)；axis 2（面朝 Z）⇒ (x,y)
+      uv[i * 2] = (axis === 0 ? z : x) / tileLocal;
+      uv[i * 2 + 1] = (axis === 1 ? z : y) / tileLocal;
+    }
+  }
+  geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
 }
 
 /**
@@ -1329,6 +1464,12 @@ export class Scenery {
      * 主 rnd 序列，原 300 散石与树/牌/废墟布局逐点不变。 */
     const rockGeo = new THREE.DodecahedronGeometry(1, 0);
     this.geometries.push(rockGeo);
+    /* V166-b · 调用点 1/2：uv 重写为按面主轴 planar 投影。
+     * ⚠ 必须在这里（**A1 抖动之前**）调用 —— 抖动会破坏五边形共面性，实测见
+     *   `planarRockUv` 注释：预抖动时同一五边形的 3 个三角法线 dot = 1.000000（逐面定轴、
+     *   共享顶点 uv 严格一致）；抖动后 3/36 个三角主轴翻转 ⇒ 面内出现 ≈98 texel 纹样错位。
+     * 零 tri 零 DC：只替换 uv 属性，attribute 数量不变，早于首帧上传。 */
+    planarRockUv(rockGeo, ROCK_DETAIL_TILE_LOCAL);
     /* ── A1 破对称：唯一顶点径向抖动（**零 tri 零 DC**）────────────────────────
      * 病根（真机 `#cam=4881,10,2,4881,19.6,0.5,45` 巨石簇 #0 实测）：`Dodecahedron(1,0)`
      * 是 12 个**全等正五边形**的完美凸多面体 ⇒ 任何视角的轮廓都读作晶体/纸模。
@@ -1364,6 +1505,7 @@ export class Scenery {
     }
     rockPos.needsUpdate = true;
     rockGeo.computeBoundingSphere();
+    /* （V166-b 的 uv 重写在 A1 抖动**之前**已完成 —— 见 `const rockGeo` 处调用点 1/2。） */
     /* ── A2 逐面明度 + 底部压暗（vertexColors，**零 tri 零 DC**）──────────────
      * 病根：V116 的逐实例 `jitterRelL(k=0.10)` 只给 ±10% 亮度抖动，**同一块石头的各个面
      * 亮度几乎相同** ⇒ 12 个面读作「一整张纸」。
@@ -1399,6 +1541,93 @@ export class Scenery {
       vertexColors: true,
     });
     this.materials.push(rockMat);
+    /* ── V166 · 岩石细节法线层（破「单面全平」）──────────────────────────────
+     * 病根（主理人真机实测，机位 `#cam=4881.6,17.4,1.05,4881.5,20.7,0.75,45` = 3m 巨石近景）：
+     *   岩石色掩膜（`r>75 & r>g+8 & g>b+6 & l>70`，腐蚀 3px）123,322 px 上
+     *   `mean luma 100.6 / std 5.71`，但 **`grad p50 = 0.00 / p90 = 0.00`**，只有 p99 = 2.21
+     *   （那是棱线）⇒ 每个三角面**内部逐像素零梯度**，读作一整块塑料/纸板。
+     *   A2 的逐面 vertexColors（`kFace 0.80~1.14`）只给**面与面之间**的明度差，面内仍是纯平；
+     *   岩石几何只有 36 tri / 12 面（`DodecahedronGeometry(1,0)`），一个面在 3m 处就铺满
+     *   半个屏幕 ⇒ 面内必须自己长细节。
+     * 手法（与 V165 地形同一套、已由真机 A/B 证明）：细节走**法线**（每像素着色斜率），
+     *   不走反照率乘子（乘子会被 mip/双线性平均掉 —— 地形中层实测只 +0.07~+0.21）。
+     *   直接复用 `Landscape` 已烘好的那张 512² 切线空间法线（`getGroundDetailTextures()`）
+     *   ⇒ **零新烘焙、零新 GPU 纹理、零 tri、零 DC**，只多 1 次采样 + 1 个 program 变体。
+     * ⚠ **V166-a → V166-b 的修正（这一层不是「挂上去就完」）**：V166-a 直接沿用岩石几何自带的
+     *   `PolyhedronGeometry` 方位/仰角 uv，只调 `repeat`，结果 26 个面里弱响应面占 **45.2%**
+     *   且两档 repeat 下逐面响应几乎不变（审查逐面回测）⇒ 根因是 **uv 在极区退化、屏幕导数
+     *   TBN 退化**，不是 texel 密度。V166-b 因此先用 `planarRockUv()` 把 uv 重写成按面主轴
+     *   planar 投影，再挂贴图；尺度改由 `ROCK_DETAIL_TILE_LOCAL` 承载。
+     * · `tileLocal = ROCK_DETAIL_TILE_LOCAL (6)` ⇒ `repeat = ROCK_DETAIL_REPEAT (1.0)`、
+     *   `normalScale = ROCK_NORMAL_SCALE (0.9)`；复算与取值依据见三个常量处注释
+     *   （2.6m 巨石 texel 15.2mm ⇒ 3m 3.51 / 10m 1.05 px/texel，面内方 texel）。
+     * · **必须 `clone()`**：`repeat`/`offset`/`center`/`rotation` 是 Texture **实例**属性，
+     *   直接共用会被地形的 16 / 5.3333 覆盖（同一张纹理只留最后一次写入的 transform）。
+     *   `clone()` → `Texture.copy` 把 `source`/`mipmaps`/wrap/filter/colorSpace/anisotropy
+     *   全部按引用/等值复制（`Texture.js:478` `this.source = source.source`），
+     *   而 `WebGLTextures.getTextureCacheKey`（`WebGLTextures.js:528-549`）只 hash
+     *   wrap/filter/format/type/anisotropy/flipY/colorSpace **不含 repeat**
+     *   ⇒ 两份纹理命中**同一个 `_sources` 缓存项**（`initTexture`：`webglTextures[textureCacheKey]`
+     *   已存在 ⇒ `forceUpload=false`）⇒ **同一份 GL 纹理，不重复上传**，各自只持有自己的
+     *   `uvTransform`（`WebGLMaterials.js:15` 每帧按 `map.matrix` 刷新）。
+     * · 材质在本行**尚未被渲染过**（`rocks` IM 还没创建），`normalMap` 在首帧前就位
+     *   ⇒ program 首次编译即带 `USE_NORMALMAP_TANGENTSPACE`，无需 `needsUpdate` 重编。
+     * · ⚠ 本 clone **入 `this.textures` 台账**（审查点名的泄漏）：它是共享单例的**视图**，
+     *   不入账则每次 `Scenery` 重建都留一个 Texture JS 对象 + 一条 WebGLProperties，
+     *   并把共享 source 的 `usedTimes` 永久 +1。入账后 `dispose()` 显式释放它 ——
+     *   three 0.186.1 按 source 的 `textureCacheKey` 做**引用计数**
+     *   （`WebGLTextures.deallocateTexture`，`WebGLTextures.js:357-386`：`usedTimes--`，
+     *   归零才 `deleteTexture`）⇒ clone 释放只是 `2 → 1`，**不会删掉地形那份**。
+     * · ⚠ `gravel`（640 枚 0.12~0.52m 路肩碎石）与远档 `farRockGeo`（`IcosahedronGeometry(1,0)`，
+     *   `LodSplitter` 复用同一 `rockMat`）也吃到这层：前者 texel 0.70~3.05mm ⇒ 3m 处
+     *   0.16~0.70 px/texel（`anisotropy 8` + mip 链正常平均，**不闪**；效果是本层在碎石上
+     *   淡出到均值，可接受）；后者同样跑 `planarRockUv`（调用点 2/2）⇒ uv 语义与近档
+     *   **同构**，300m 换档不会出现法线尺度跳变；且 >300m 处岩石仅 1~6 px、mip 已平均到
+     *   (0,0,1) ⇒ 远档观感与改前一致。 */
+    const rockNormal = getGroundDetailTextures().normal.clone();
+    rockNormal.repeat.set(ROCK_DETAIL_REPEAT, ROCK_DETAIL_REPEAT);
+    rockNormal.needsUpdate = true;
+    this.textures.push(rockNormal); // V166-b · 入账 ⇒ dispose 时释放（引用计数 2→1）
+    rockMat.normalMap = rockNormal;
+    rockMat.normalScale = new THREE.Vector2(ROCK_NORMAL_SCALE, ROCK_NORMAL_SCALE);
+    /* ── V166-c · 反照率细节层（**朝向无关**，补法线层 `N ≈ L` 的盲区）────────────
+     * 病根（V166-b 真机逐 tile A/B 之后的目检）：planar uv 修掉了「面内逐像素零响应」
+     *   （基线 106/142 = 75% 的 tile 近零起伏 ⇒ 修复后 92 个抬到 ≥1.5、仅 4 个仍 <1.0），
+     *   但**正对太阳的最大面仍然平滑**。这是法线层的**一阶盲区**：`N·L` 对法线扰动的响应
+     *   ∝ `sin θ`（θ = 法线与光线夹角），θ → 0 时一阶项 → 0 ⇒ 换 uv / 换尺度 / 加 normalScale
+     *   全救不了。反照率乘子是**朝向无关**的乘性扰动，正好补这个盲区。
+     * **为什么用 `vNormalMapUv` 而不是 `vMapUv`（three 0.186.1 源码依据）**：
+     *   · `rockMat` **没有** `map` ⇒ 不置 `USE_MAP` ⇒ `uv_pars_fragment.glsl.js:7-9` 的
+     *     `varying vec2 vMapUv` **未声明** ⇒ 写 `vMapUv` 直接编译失败；
+     *   · `normalMap` 在 ⇒ `HAS_NORMALMAP = !! material.normalMap`（`WebGLPrograms.js:133`
+     *     赋值、`:224` 进 parameters）⇒ `#define USE_NORMALMAP`（`WebGLProgram.js:500`）
+     *     ⇒ `uv_pars_fragment.glsl.js:32-36` 的 `varying vec2 vNormalMapUv` **必然声明**；
+     *   · 且 `vNormalMapUv` 正是 planar uv 经本材质 `repeat 1.0` 变换后的坐标（= 贴图周期
+     *     单位）⇒ 与法线层**同尺度、同相位**（两层由同一份高度场烘出，见 `grassDetailTexture`）。
+     * **注入点**：`#include <map_fragment>`（`meshphysical.glsl.js:175`）在 `<color_fragment>`
+     *   （`:176`，顶点色 × 逐面明度）**之前**，而 `vec4 diffuseColor` 已在 `:168` 声明
+     *   ⇒ 直接乘即可，V163 的 vertexColors 顺序不变。该 chunk 本体整体包在 `#ifdef USE_MAP`
+     *   里（`map_fragment.glsl.js`）⇒ 对本材质是空操作，但 `#include` 字符串仍在源码里
+     *   ⇒ `String.replace` 命中。
+     * 零 tri 零 DC、**零新纹理**：直接复用共享单例的 `map`（不 clone —— 我们只用它的 texel
+     *   值，坐标由 `vNormalMapUv` 提供，所以它自己的 `repeat`（地形 16）根本不会被读到）。
+     * ⚠ **绝不能 `rockMat.map = detailMap`**：该贴图存**半刻度**（均值 128 ⇒ 采样 0.502），
+     *   当 `map` 直接乘会把整块岩石乘 0.5，亮度中性当场崩（V164 首版漏 ×2：地形 mean luma
+     *   37.9 → 28.3）。必须走 `d * 2.0` 还原（见 `ROCK_DETAIL_ALBEDO`）。 */
+    rockMat.onBeforeCompile = (shader) => {
+      shader.uniforms.rockDetailMap = { value: getGroundDetailTextures().map };
+      shader.uniforms.rockDetailStrength = { value: ROCK_DETAIL_ALBEDO };
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          '#include <common>\nuniform sampler2D rockDetailMap;\nuniform float rockDetailStrength;'
+        )
+        .replace(
+          '#include <map_fragment>',
+          // `* 2.0` = 半刻度（均值 128 → 0.502）还原成乘子中值 1.0（同地形口径）
+          '#include <map_fragment>\n\tvec3 rDet = texture2D( rockDetailMap, vNormalMapUv ).rgb * 2.0;\n\tdiffuseColor.rgb *= mix( vec3( 1.0 ), rDet, rockDetailStrength );'
+        );
+    };
     const RND2 = makeLcg(0x51f15e); // B2 新增散布专用 LCG
     const SCATTER_BASE = 300;
     const clusterSizes = [3, 4, 5, 4]; // 4 处，每簇 3~5 块
@@ -1519,6 +1748,10 @@ export class Scenery {
       'color',
       new THREE.BufferAttribute(new Float32Array(farRockPos.count * 3).fill(1), 3)
     );
+    /* V166-b · 调用点 2/2：远档 uv 同构（`IcosahedronGeometry(1,0)` 也是 `PolyhedronGeometry`
+     * ⇒ 原生 uv 同样是极区退化的方位/仰角式）。远档共用 `rockMat`，uv 语义必须与近档一致，
+     * 否则 300m 换档瞬间法线层尺度跳变。远档几何未做顶点抖动 ⇒ 直接按现坐标投影即可。 */
+    planarRockUv(farRockGeo, ROCK_DETAIL_TILE_LOCAL);
     const rockLod = new LodSplitter(rocks, farRockGeo, 300, 360);
     group.add(rockLod.lo);
 

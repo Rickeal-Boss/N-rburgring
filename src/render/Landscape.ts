@@ -994,6 +994,25 @@ function grassDetailNormalTexture(h: Uint8Array, size: number): THREE.CanvasText
   return tex;
 }
 
+/* ── V166 · 细节贴图**模块级共享单例** ────────────────────────────────────────
+ * 为什么必须提成单例：地形（`Landscape`，repeat 16 / 5.3333 两层）与**岩石**
+ * （`Scenery.rockMat`，V166-b 起 planar 投影 uv + repeat 1.0）现在共用同一份 512² 源 —— 若各自调一次
+ * `grassDetailTexture()`，就要烘两遍（3 层共 4 万枚颗粒 + 512² Sobel，V164 记账
+ * ≈41~83ms/次）并多占一份 512² GPU 纹理。单例 + `Texture.clone()`（各材质只带自己的
+ * transform matrix，`source` 共享）⇒ **烘焙 1 次、GPU 纹理 1 份**。
+ * ⚠ 生命周期：**进程内共享** ⇒ 任何 `Landscape` 实例的 `dispose()` 都**不得**销毁这两张
+ *   纹理（销毁会让另一条渲染线的采样变白/丢 mip）；随页面卸载整体回收。
+ * ⚠ 赛道切换重建安全：`Landscape` 重建只重设 `detailNormal.repeat`，贴图像素逐位不变
+ *   ⇒ 不重烘、不换纹理、无接缝差异。
+ */
+let sharedGroundDetail: { map: THREE.CanvasTexture; normal: THREE.CanvasTexture } | null = null;
+
+/** V166 · 模块级共享（地形 + 岩石共用同一份 512² 源；各材质用 `clone()` 各自 repeat）。 */
+export function getGroundDetailTextures(): { map: THREE.CanvasTexture; normal: THREE.CanvasTexture } {
+  if (sharedGroundDetail === null) sharedGroundDetail = grassDetailTexture();
+  return sharedGroundDetail;
+}
+
 export class Landscape {
   private readonly mesh: THREE.Mesh;
   private readonly geometry: THREE.BufferGeometry;
@@ -1022,7 +1041,8 @@ export class Landscape {
     this.geometry.computeBoundingSphere();
 
     this.texture = grassTexture();
-    const detailTex = grassDetailTexture();
+    // V166 · 改读模块级共享单例（岩石也用它；见 getGroundDetailTextures 上方注释）。
+    const detailTex = getGroundDetailTextures();
     this.detail = detailTex.map;
     this.detailNormal = detailTex.normal;
     this.material = new THREE.MeshStandardMaterial({
@@ -1133,7 +1153,13 @@ export class Landscape {
     this.geometry.dispose();
     this.material.dispose();
     this.texture.dispose();
-    this.detail.dispose();
-    this.detailNormal.dispose();
+    // V166 · `detail` / `detailNormal` 是**模块级共享单例**（地形 + 岩石共用同一份 512² 源），
+    //   **任何实例都不得销毁它**：three 0.186.1 的 `WebGLTextures.deallocateTexture`
+    //   （`WebGLTextures.js:357-386`）按 source 的 textureCacheKey 做引用计数
+    //   （`usedTimes--`，归零才 `deleteTexture`），所以实例 dispose
+    //   在「岩石那份 clone 还活着」时只会 `2 → 1`、不会删纹理 —— 但反过来，一旦某条路径的
+    //   计数先被打到底（例如 Scenery 先 dispose、clone 已释放），本次 dispose 就会删掉共享
+    //   GL 纹理、迫使下一次重建整份 512²×2 重传。**共享单例不设所有者 = 最安全且零浪费**，
+    //   512² × 2 随页面卸载整体回收（顺带省掉每次赛道切换 ≈41~83ms 的重烘，见上）。
   }
 }
