@@ -21,7 +21,7 @@
  */
 import * as THREE from 'three';
 import { getTrack, getCurrentMode, selectApexes } from '../track/nordschleife';
-import { modernWeight, guardrailLateral } from '../track/guardrail';
+import { modernWeight, guardrailLateral, guardrailShiftAt } from '../track/guardrail';
 import { mergeSafe } from '../util/geo';
 import { makeLcg } from '../util/math';
 import { canvasTexture, makeCanvas } from '../util/canvasTex';
@@ -2915,7 +2915,12 @@ export class Scenery {
     const sc = new THREE.Vector3(1, 1, 1);
     for (let i = 0; i < kmCount; i++) {
       const s = i * 1000 + 30;
-      const lateral = (i % 2 === 0 ? 1 : -1) * 13.2;
+      /* V169 · 里程牌横向 = 基准 13.2 **+ `guardrailShiftAt(s)`**（现代径流弯设施同步外移的单一真源）。
+       * 病根：本行原为裸字面量 `13.2`，而护栏在现代弯已外移到 14.5（`guardrailShiftAt` +3.3）、
+       * 砾石带外缘 13.5 ⇒ 里程牌落进砾石带里、且离护栏只剩 1.3m（其余设施都保持恒定间距）。
+       * 与轮胎墙（`TIRE_LATERAL + guardrailShiftAt(apex)`）/ 旗语员 / 制动牌同构，非现代弯 shift=0
+       * ⇒ 逐位不变（只有现代弯窗口内的牌外移）。零 tri / 零 DC（InstancedMesh 实例数不变）。 */
+      const lateral = (i % 2 === 0 ? 1 : -1) * (13.2 + guardrailShiftAt(s));
       terrainPoint(s, lateral, p);
       const f = track.at(s);
       // V117 · 朝向 +π：`BoxGeometry` 的牌面贴图只在 +Z 面正读。原代码 `q` 只绕 Y=heading

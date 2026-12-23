@@ -16,6 +16,7 @@
  * 立柱不投影（castShadow=false），远景不参与阴影 pass；路面只 receiveShadow。
  */
 import * as THREE from 'three';
+import { TRACK } from '../config/physics';
 import { getTrack, getCurrentMode, selectApexes, KARUSSELL_S } from '../track/nordschleife';
 import { guardrailLateral, gravelOuter, guardrailShiftAt, REFLECTOR_LAT_OFFSET } from '../track/guardrail';
 import { KERB_LIP, SHOULDER_OUTER, SHOULDER_Y_OUTER, crownHeightAt, shoulderSurfaceY, terrainHeight } from '../track/surface';
@@ -103,6 +104,21 @@ const ROAD_DETAIL_REPEAT_V = 12 / ROAD_DETAIL_TILE; // 2.0
 /** 与 V167 混凝土同值起步（同一张法线、同一 texel 尺度）；实测后由主理人调。
  *  1.6 ⇒ 烘图侧 mean 偏角 8.69° × 1.6 ≈ **13.9°** 有效（12° 太阳下 N·L 变动 ±22%）。 */
 const ROAD_DETAIL_NORMAL_SCALE = 1.6;
+/* ── V169 · 沥青**反照率细节乘子**强度（V168 只挂了法线，本轮补反照率）─────────────
+ * 为什么不是照抄混凝土的 `CONC_DETAIL_ALBEDO = 0.9`：
+ *   ① 混凝土面 luma ≈ 154（亮），沥青面 luma ≈ 41~45（暗）—— 同一个乘性 ±x% 在暗底上换算成
+ *      **绝对级差只有亮面的 1/4**（41 × 0.05 = 2 级 vs 154 × 0.05 = 7.7 级）⇒ 同强度读不出。
+ *   ② 沥青的 albedo 已经叠了两层：`roadTexture()` 的裂缝/补丁烘焙 + `bakeRoadMarkings()` 的
+ *      标线/轮迹 + `roadMat.vertexColors` 的 patch（0.88~1.0）。再叠一层强乘子会把
+ *      「亮补丁/暗补丁」的对比读成「脏」，也会把赛车线贴花（`RACE_ALBEDO_MATCH` 按路面
+ *      均值匹配）重新读成「胶带」—— 故本轮从 **0.5** 起步，由 A/B 数值表定夺。
+ * ⚠ 均值中性：`mix(1, tex, k)` 的均值恒 1.0（贴图存储已归一化到字节 128 ⇒ ×2 = 1.0），
+ *   所以**强度只该动 std/grad、不该动 mean**；A/B 表必须同时报 mean 才看得出乘性回归。
+ * ⚠ **实测结论（2.0 定档）**：0.5 档在真机固定机位上是**无感**的（Δg50 +0.04，被底色
+ *   1024²/14m 的自身噪声吞掉）；判死实验 3.0 档给出 Δg50 **+1.06**（near）/ +0.45（mid），
+ *   mean 仍中性（+0.09 / +0.31）⇒ 管线正确，0.5 是**幅度不足**（不是 mip 吃掉：p50 增量
+ *   在近/中两带同量级）。2.0 = 3.0 观测值的 2/3，取「可见但不抢底色」的折中。 */
+const ROAD_DETAIL_ALBEDO = 2.0;
 
 /* ── V16 刹车痕迹（brake marks）参数 ────────────────────────────────────
  * 弯道入口入弯减速区（apex 前 45m）路面上的黑色双轮迹。全部并入 1 个
@@ -794,8 +810,11 @@ function bakeRoadMarkings(tex: THREE.CanvasTexture): void {
   if (!ctx) return;
   const W = canvas.width;
   const H = canvas.height;
-  const xToPx = (x: number): number => ((x + 7) / 14) * W; // 局部 x（米）→ 画布 px（u 方向）
-  const pxM = W / 14;
+  /* V169 · 路宽字面量 `14` → `TRACK.roadWidth`（与 `scene/roadTexture.ts:42` 的 `pxPerM` 单源）。
+   *  `TRACK.roadWidth = 14` ⇒ 两式逐位相等，烘焙产物字节不变（本轮已用 build 产物 hash 复核）。
+   *  `xToPx` 的 `+7` 是**半路宽**（u=0.5 落在中线），一并走同一常量，防将来改路宽时只改一半。 */
+  const xToPx = (x: number): number => ((x + TRACK.roadWidth / 2) / TRACK.roadWidth) * W; // 局部 x（米）→ 画布 px（u 方向）
+  const pxM = W / TRACK.roadWidth;
   const pxV = H / 12;
 
   // 中央虚线：白色 4m 实段（0..4m），其余 8m 留空
@@ -830,17 +849,31 @@ function bakeRoadMarkings(tex: THREE.CanvasTexture): void {
     }
   }
 
+  /* ── V169 · 轮迹带 alpha 沿 v **慢变**（把「涂装条」读成「车辙」）────────────────────
+   * 病根：轮迹带是**恒定 alpha** 的纵向渐变条（0.13 / 内侧 0.15），整幅 12m 不变 ⇒ 目检读作
+   *   「贴在沥青上的两条喷漆带」（与 V114 赛车线胶带的同一个病，只是这一处更淡）。
+   * 修法：低频正弦调制，周期 = **整幅 12m**（一个周期跨满 v ⇒ v=0 与 v=1 调制值相等，无缝），
+   *   主带 0.13 ± 0.07 ⇒ **0.06~0.20**（均值仍 0.13）、内侧带 0.15 ± 0.05 ⇒ 0.10~0.20
+   *   （均值仍 0.15，上限守住 0.20）⇒ 沿行车方向「有淡有浓」，读作轮胎压过/没压过的交替。
+   * ⚠ 分带绘制（步长 8px）：相邻带 alpha 差 ≈ 0.14×2π×8/880 ≈ 0.008 ⇒ 肉眼无缝（<0.2 级）。
+   * ⚠ 不做「每 12m 一道横向接缝」：tile 完全同形重现，200km/h 下是硬节拍，比现状更假。 */
+  const RUT_MOD_PX = 8; // 调制步长 px（880/8 = 110 带）
+  const rutMod = (y: number): number => Math.sin((2 * Math.PI * (y + RUT_MOD_PX / 2)) / H);
+
   // 中央行车带轮迹磨损：两道低 alpha 暗纹（中心到边缘渐变，不形成硬黑条）
   // V47 加浓：0.09→0.13（研究"赛车线黑胶带"；读得出橡胶沉积，仍渐变不硬黑条）
   for (const side of [-1, 1]) {
     const wx = xToPx(side * 1.2);
     const ww = 0.34 * pxM;
-    const grad = ctx.createLinearGradient(wx - ww / 2, 0, wx + ww / 2, 0);
-    grad.addColorStop(0, 'rgba(0,0,0,0)');
-    grad.addColorStop(0.5, 'rgba(22,20,17,0.13)');
-    grad.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.fillStyle = grad;
-    ctx.fillRect(wx - ww / 2, 0, ww, H);
+    for (let y = 0; y < H; y += RUT_MOD_PX) {
+      const a = 0.13 + 0.07 * rutMod(y); // V169 · 0.06~0.20（均值 0.13 不变）
+      const grad = ctx.createLinearGradient(wx - ww / 2, 0, wx + ww / 2, 0);
+      grad.addColorStop(0, 'rgba(0,0,0,0)');
+      grad.addColorStop(0.5, `rgba(22,20,17,${a.toFixed(3)})`);
+      grad.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(wx - ww / 2, y, ww, Math.min(RUT_MOD_PX, H - y));
+    }
   }
 
   // V3 弯道内侧胎痕加深：轮迹带朝**中心线**一侧额外压暗（不对称渐变，代表纽北重磨损
@@ -853,12 +886,15 @@ function bakeRoadMarkings(tex: THREE.CanvasTexture): void {
     const g1 = innerX - side * ww * 0.12; // 渐变终点（内侧，略越过边缘）
     const gx0 = Math.min(g0, g1);
     const gx1 = Math.max(g0, g1);
-    const innerGrad = ctx.createLinearGradient(gx0, 0, gx1, 0);
-    innerGrad.addColorStop(0, 'rgba(0,0,0,0)');
-    innerGrad.addColorStop(0.82, 'rgba(16,14,12,0.15)');
-    innerGrad.addColorStop(1, 'rgba(16,14,12,0)');
-    ctx.fillStyle = innerGrad;
-    ctx.fillRect(gx0, 0, gx1 - gx0, H);
+    for (let y = 0; y < H; y += RUT_MOD_PX) {
+      const a = 0.15 + 0.05 * rutMod(y); // V169 · 0.10~0.20（均值 0.15 不变）
+      const innerGrad = ctx.createLinearGradient(gx0, 0, gx1, 0);
+      innerGrad.addColorStop(0, 'rgba(0,0,0,0)');
+      innerGrad.addColorStop(0.82, `rgba(16,14,12,${a.toFixed(3)})`);
+      innerGrad.addColorStop(1, 'rgba(16,14,12,0)');
+      ctx.fillStyle = innerGrad;
+      ctx.fillRect(gx0, y, gx1 - gx0, Math.min(RUT_MOD_PX, H - y));
+    }
   }
 
   tex.needsUpdate = true;
@@ -1573,9 +1609,42 @@ export class Track {
     this.textures.push(roadNormal); // 台账：dispose 释放本视图（单例本体无所有者、不被销毁）
     roadMat.normalMap = roadNormal;
     roadMat.normalScale = new THREE.Vector2(ROAD_DETAIL_NORMAL_SCALE, ROAD_DETAIL_NORMAL_SCALE);
+    /* ── V169 · 沥青**反照率细节乘子**（同一份 512² 骨料图，零新烘焙 / 零 tri / 零 DC）────
+     * 与混凝土（`concMat`）同一个注入范式：`map_fragment` 之后乘一层细节，`vMapUv` 上再叠
+     * `vec2(14/6, 12/6)` 把「u∈[0,1] 跨 14m、v=s/12」折算成世界 6m 见方的方格。
+     * ⚠ **必须 `clone()`**：`repeat` 是 Texture **实例**属性，直接拿单例的 map 设 repeat 会覆盖
+     *   混凝土那份（同一张纹理只留最后一次写入的 transform）；clone 共享 `TextureSource`
+     *   ⇒ 同一份 GL 纹理、不重传（`this.textures` 入账口径同 `roadNormal`）。
+     * ⚠ `* 2.0` = **半刻度还原**：`NoColorSpace` 下字节 128 采样 = 0.502 而非 1.0
+     *   （V164 草地层漏了这个 ×2，真机 mean 掉 25%）。贴图均值已归一化到 128 ⇒ 乘子均值 1.0。
+     * ⚠ 采样用 `vMapUv`（`roadMat` **有 map** ⇒ `USE_MAP` 已定义）；法线走自己的
+     *   `vNormalMapUv`，两套 uv 独立、互不覆盖（见上方 V168 注释）。 */
+    const roadAlbedo = roadDetail.map.clone();
+    roadAlbedo.repeat.set(ROAD_DETAIL_REPEAT_U, ROAD_DETAIL_REPEAT_V);
+    roadAlbedo.needsUpdate = true;
+    this.textures.push(roadAlbedo); // 台账：dispose 释放本视图（单例本体无所有者、不被销毁）
+    roadMat.onBeforeCompile = (shader) => {
+      shader.uniforms.roadDetailMap = { value: roadAlbedo };
+      shader.uniforms.roadDetailStrength = { value: ROAD_DETAIL_ALBEDO };
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          '#include <common>\nuniform sampler2D roadDetailMap;\nuniform float roadDetailStrength;'
+        )
+        .replace(
+          '#include <map_fragment>',
+          `#include <map_fragment>
+  vec3 rDet = texture2D( roadDetailMap, vMapUv * vec2( ${ROAD_DETAIL_REPEAT_U.toFixed(4)}, ${ROAD_DETAIL_REPEAT_V.toFixed(4)} ) ).rgb * 2.0;
+  /* 钳位 [0.60, 1.55]：贴图里的暗孔隙（字节→0）在 strength>1 时会被乘成负值 ⇒ 黑点。
+   * 同时把「单像素极值」封顶，避免近景出现纯黑斑点（视觉上比细节更刺眼）。 */
+  diffuseColor.rgb *= clamp( mix( vec3( 1.0 ), rDet, roadDetailStrength ), vec3( 0.60 ), vec3( 1.55 ) );`
+        );
+    };
     // 显式 program 变体键（three 默认用 `onBeforeCompile.toString()`；这里把数值也编进去，
     // 改任一常量即换 program，避免旧变体被复用而参数不生效）。
-    roadMat.customProgramCacheKey = () => `road-detail-normal-v1-${ROAD_DETAIL_TILE}-${ROAD_DETAIL_NORMAL_SCALE}`;
+    // V169 · 键里必须含 `ROAD_DETAIL_ALBEDO`：漏了它 ⇒ 调强度不换 program，实测「怎么调都没变化」。
+    roadMat.customProgramCacheKey = () =>
+      `road-detail-v2-${ROAD_DETAIL_TILE}-${ROAD_DETAIL_NORMAL_SCALE}-${ROAD_DETAIL_ALBEDO}`;
     // 路面 ribbon：5 列分段线性逼近排水拱抛物线（crown，最大误差 <1cm），
     // dynY 与 surface.ts 的 crownHeightAt 同源 ⇒ 车贴路面与渲染路面严格一致。
     // V94 · 列用共享 ROAD_COLUMNS（与 buildRoadSurfaceGeometry 单一真源，防渲染/物理脱钩）。

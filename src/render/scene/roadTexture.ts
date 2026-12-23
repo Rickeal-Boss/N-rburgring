@@ -50,17 +50,38 @@ export function roadTexture(anisotropy: number): THREE.CanvasTexture {
   //   只增条数 ⇒ 每 12m tile 多 2 条裂缝，读作更旧化的沥青。+0 tri/+0 DC（贴图烘焙）。
   ctx.lineCap = 'round';
   const crackCount = 5;
+  /* ── V169 · 让裂缝**有方向**：其中 1 条锁横向（u 轴 ±15°），其余 4 条保持随机游走 ──────
+   * 病根：5 条裂缝的方向全是 `crackRng()*2π` 的随机游走 ⇒ 每 12m tile 里都是「各向同性乱线」，
+   *   读作「划痕/杂点」，没有「横向收缩裂缝 / 纵向裂缝」这两种真实沥青的**结构性**缺陷。
+   * 修法：第 0 条锁到 u 轴（画布 +x）±15°，并把随机游走幅度从 0.9 收到 0.28（9 段累计偏转
+   *   期望 ≈ ±11°）⇒ 整条读作横贯路面的横向收缩裂缝；其余 4 条**逐位不变**。
+   * ⚠ `crackRng` 的**调用次数与顺序一字不动**（起点 x/y、初始 dir 各一次，段内同前）——
+   *   只把第 0 条的 dir 覆盖成锁值、把游走幅度乘一个系数 ⇒ 第 1~4 条裂缝与 V85 逐位一致。
+   * ⚠ 横向裂缝的起点被重新映射到水平预算内（最坏 9 段 × 37px ≈ 333px < 340px 余量），
+   *   否则它会跑出画布被裁断，在 14m 带宽的两缘留下硬断口。 */
+  const CRACK_TRANSVERSE_IDX = 0;
+  const CRACK_TRANSVERSE_DEG = 15;
+  const CRACK_TRANSVERSE_MARGIN = 340; // px：横向裂缝的水平预算（含 7px 余量）
   for (let c = 0; c < crackCount; c++) {
     let x = 70 + crackRng() * (size - 140);
     let y = 70 + crackRng() * (height - 140);
     let dir = crackRng() * Math.PI * 2;
+    let wander = 0.9; // 随机游走拐弯幅度（rad/段）
+    if (c === CRACK_TRANSVERSE_IDX) {
+      // u 轴 ±15°：符号由该条裂缝已抽到的初始角奇偶决定（确定性，不新增 rng 调用）
+      dir = (dir < Math.PI ? 1 : -1) * ((CRACK_TRANSVERSE_DEG * Math.PI) / 180);
+      wander = 0.28; // 累计偏转期望 ≈ ±11° ⇒ 整条仍在「横向为主」的读法里
+      // 起点重映射到水平/垂直预算内（`x`/`y` 已由上面两次 rng 决定 ⇒ 只是线性重标定）
+      x = CRACK_TRANSVERSE_MARGIN + ((x - 70) / (size - 140)) * (size - 2 * CRACK_TRANSVERSE_MARGIN);
+      y = 200 + ((y - 70) / (height - 140)) * (height - 440);
+    }
     ctx.strokeStyle = `rgba(20,18,15,${(0.42 + crackRng() * 0.22).toFixed(3)})`;
     ctx.lineWidth = 1.1 + crackRng() * 1.3;
     ctx.beginPath();
     ctx.moveTo(x, y);
     const segs = 5 + Math.floor(crackRng() * 5);
     for (let sIdx = 0; sIdx < segs; sIdx++) {
-      dir += (crackRng() - 0.5) * 0.9; // 随机游走拐弯
+      dir += (crackRng() - 0.5) * wander; // 随机游走拐弯
       const len = 13 + crackRng() * 24;
       x += Math.cos(dir) * len;
       y += Math.sin(dir) * len;
@@ -154,6 +175,62 @@ export function roadTexture(anisotropy: number): THREE.CanvasTexture {
       const g = Math.floor(72 + pr() * 44);
       ctx.fillStyle = `rgba(${g},${g - 2},${g - 4},${(0.06 + pr() * 0.11).toFixed(3)})`;
       ctx.fillRect(px0 + pr() * pw, py0 + pr() * ph, 2, 2);
+    }
+  }
+
+  /* ── V169 · 纵向修补条（2 条 · 0.4~0.6m 宽 × 4~8m 长 · 边缘略不规则）────────────────
+   * 为什么需要：现有 5 块补丁（V85/V111）全是「团块」——1.3~2.5m × 1.5~3.4m 的近方形 + ±3.4°
+   *   微旋转 ⇒ 每 12m tile 里只有**等轴**斑块，路面读作「洒了一地补丁」。真实沥青的修补有一半
+   *   是沿行车方向的**长条**（开槽回填 / 管线沟回填 / 纵向车辙翻修），它给路面一个**方向**，
+   *   与 D2 的横向裂缝（第 0 条，锁 u 轴 ±15°）一横一纵构成结构感。
+   * ⚠ 独立种子流 `0x4d9a2f`：**绝不消费 `patchRng` / `patchShapeRng` / `crackRng`** —— 那三条
+   *   被 `tests/road_detail.test.ts` 源级锁死（种子 + 条数），且 V85/V110/V111 的 5 块补丁
+   *   pw/ph/alpha/布局要逐位保留。
+   * ⚠ 只做**纵向**长条，不做「每 12m 一道横向接缝」：12m tile 会完全同形重现，200km/h 下是
+   *   硬节拍，比现状更假。
+   * 尺度：0.4~0.6m × 73.1px/m ≈ 29~44px 宽；4~8m × 73.3px/m ≈ 293~586px 长。
+   * +0 tri / +0 DC（贴图烘焙，不新增 mesh/材质）。 */
+  const stripRng = makeLcg(0x4d9a2f); // 独立新种子（不扰任何既有序列）
+  const stripCount = 2;
+  for (let k = 0; k < stripCount; k++) {
+    const sw = (0.4 + stripRng() * 0.2) * pxPerM; // 0.4~0.6m 宽
+    const sh = (4.0 + stripRng() * 4.0) * pxPerM; // 4~8m 长
+    const sx0 = 60 + stripRng() * (size - 120 - sw);
+    const sy0 = 60 + stripRng() * (height - 120 - sh);
+    // 与团块补丁同域（V132 口径：比周边**略深**，真机读作新填沥青而非水洼）
+    const shade = Math.floor(38 + stripRng() * 14);
+    const alpha = (0.32 + stripRng() * 0.16).toFixed(3);
+    const jit = 1.6 + stripRng() * 1.4; // 边缘不规则幅度 px（≈2~4cm，读作开槽回填的手工边）
+    const steps = Math.max(6, Math.round(sh / 26)); // 每 ~26px 取一个边缘点
+    // 左缘（自上而下）+ 右缘（自下而上）拼成闭合多边形 ⇒ 两条纵边各自独立抖动
+    ctx.beginPath();
+    for (let i = 0; i <= steps; i++) {
+      const yy = sy0 + (sh * i) / steps;
+      const jx = (stripRng() - 0.5) * 2 * jit;
+      if (i === 0) ctx.moveTo(sx0 + jx, yy);
+      else ctx.lineTo(sx0 + jx, yy);
+    }
+    for (let i = steps; i >= 0; i--) {
+      const yy = sy0 + (sh * i) / steps;
+      const jx = (stripRng() - 0.5) * 2 * jit;
+      ctx.lineTo(sx0 + sw + jx, yy);
+    }
+    ctx.closePath();
+    ctx.fillStyle = `rgba(${shade},${shade - 2},${shade - 4},${alpha})`;
+    ctx.fill();
+    // 双层封边（外圈淡 2.4px / 内圈实 1.4px，与团块补丁同口径 ⇒ 读作密封胶而非瓷砖缝）
+    ctx.strokeStyle = 'rgba(16,15,14,0.18)';
+    ctx.lineWidth = 2.4;
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(16,15,14,0.5)';
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+    // 条内细噪点（与团块补丁同质感：新填沥青的骨料）
+    const sr = makeLcg(0x71b + k * 131);
+    for (let i = 0; i < 70; i++) {
+      const g = Math.floor(72 + sr() * 44);
+      ctx.fillStyle = `rgba(${g},${g - 2},${g - 4},${(0.06 + sr() * 0.11).toFixed(3)})`;
+      ctx.fillRect(sx0 + sr() * sw, sy0 + sr() * sh, 2, 2);
     }
   }
 
