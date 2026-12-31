@@ -432,11 +432,13 @@ describe('V93 环境可见细节（贴图 · 用户指令「环境可见细节�
 
   it('岩石距离 LOD 源级守卫（V93 续做 · 主理人裁决「砍看不见」落地，防重构静默删除）', () => {
     const scenerySrc = readFileSync(resolve(ROOT, 'src/render/Scenery.ts'), 'utf8');
-    // 双 InstancedMesh 距离 LOD：LodSplitter 包装 rocks + 远距低模 Icosahedron(1,0) 20 tri
-    // （vs 近距 Dodecahedron(1,0) 36 tri），滞回 300/360m 双阈（防 flicker，护栏立柱同款）。
-    expect(scenerySrc).toMatch(/new LodSplitter\(rocks, farRockGeo, 300, 360\)/);
+    // R10 分块 + 逐块 LOD：LodSplitter 仍以 300/360 双阈包装岩石块（hi=Dodecahedron 36 tri，
+    // lo=远距低模 Icosahedron(1,0) 20 tri），只是对象从整圈 IM 变为每块 sub IM。
+    expect(scenerySrc).toMatch(/const rockChunks = chunkInstancedByArc\(rocks, 1300\)/);
+    expect(scenerySrc).toMatch(/new LodSplitter\(sub, farRockGeo, 300, 360\)/);
     expect(scenerySrc).toMatch(/const farRockGeo = new THREE\.IcosahedronGeometry\(1, 0\)/);
     expect(scenerySrc).toMatch(/group\.add\(rockLod\.lo\)/);
+    expect(scenerySrc).not.toMatch(/group\.add\(rocks\);/);
     // 计数守恒：LodSplitter._apply 把全部 n 实例分写 hi/lo ⇒ hi.count+lo.count=n 恒成立
     // （源码级守卫：LodSplitter 的 _total 与 _apply 存在，位置序列由既有 LCG 决定不重排）。
     const trackSrc2 = readFileSync(resolve(ROOT, 'src/render/Track.ts'), 'utf8');
@@ -490,7 +492,7 @@ describe('V94 · 数值即契约守卫（防削弱 · 审查 §七.3 · S1 修�
     // 路缘磨损斑半径/alpha 引用 KERB_WEAR_RADIUS_BASE / KERB_WEAR_ALPHA_BASE
     expect(trackSrc).toMatch(/const wr = KERB_WEAR_RADIUS_BASE \+/);
     expect(trackSrc).toMatch(/KERB_WEAR_ALPHA_BASE \+ wear\(\)/);
-    // S6 影子：rockLod.lo 必须被 add（存在），且不得被 visible=false 隐藏（LOD 计数守卫下仍绿）
+    // S6 影子：每块 rockLod.lo 必须被 add（存在），且不得被 visible=false 隐藏（LOD 计数守卫下仍绿）
     const scenerySrc = readFileSync(resolve(ROOT, 'src/render/Scenery.ts'), 'utf8');
     expect(scenerySrc).toMatch(/group\.add\(rockLod\.lo\)/);
     expect(scenerySrc).not.toMatch(/rockLod\.lo\.visible\s*=\s*false/);

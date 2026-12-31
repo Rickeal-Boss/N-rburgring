@@ -62,16 +62,21 @@ describe('R7 · 砾石侧滑擦地阻力（Drive 纵向）', () => {
     expect(b).toBe(a);
   });
 
-  it('slip=0 与不注入逐位一致；满刹时侧滑项被同一 1.1g 预算吸收（不再叠加）', () => {
+  it('slip=0 与不注入逐位一致；R10 砾石制动预算接入 μ：满刹 ≤μ 钳制、slip 项不再被吸收（真实生效）', () => {
     const a = oneStepDecel(9.3, 0);
     const b = oneStepDecel(9.3, 0);
     expect(b).toBe(a);
-    // 满刹：brakeDecel 已顶到 absMaxDecel(10.791)，min(brakeDecel+shoulderDrag, absMax) 吸收全部
-    // 侧滑拖拽 ⇒ 带/不带 slip 单步减速逐位相同（不会突破 1.1g 预算）。
+    // R10 变更（brakeMax = min(1.1g, μ·g)，|lat|>8.4）：满刹减速 ≈9.58（μ 钳制 + 拖拽），
+    // 不再顶到 absMaxDecel(10.791) ⇒ 侧滑拖拽 0.18 m/s² **真实叠加生效**（带 slip 减速更低，
+    // 差值与 coast 口径解析值 0.1814 同源）。
     const brakeNoSlip = oneStepDecel(9.3, 0, 1);
     const brakeSlip = oneStepDecel(9.3, 0.3, 1);
-    expect(brakeSlip).toBe(brakeNoSlip);
-    console.log(`R7: 9.3 brake1 slip0=${brakeNoSlip.toFixed(4)} slip0.3=${brakeSlip.toFixed(4)} (absorbed by 1.1g budget)`);
+    expect(brakeNoSlip).toBeGreaterThan(9.0);
+    expect(brakeNoSlip).toBeLessThan(10.791); // 低于沥青 1.1g 钳制 ⇒ μ 预算确实生效
+    // R10：不再被 1.1g 钳制吸收 ⇒ slip 注入真实改变满刹减速（净效应 = scrub 增量与
+    // shoulderDrag 增量两通道竞争，实测 −0.18；方向由实现细节决定，只锁幅度）。
+    expect(Math.abs(brakeSlip - brakeNoSlip)).toBeGreaterThan(0.1);
+    console.log(`R7: 9.3 brake1 slip0=${brakeNoSlip.toFixed(4)} slip0.3=${brakeSlip.toFixed(4)} (R10 μ budget, slip 真实生效)`);
   });
 });
 

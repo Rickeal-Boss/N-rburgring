@@ -481,6 +481,30 @@ function smoothStep01(edge0: number, edge1: number, x: number): number {
 }
 
 /**
+ * R10 · 高横坡**严格斜面**横向极限（导出纯函数，物理与守卫测试单源）。
+ *
+ * 旧式 `μg·cosθ + help·g·sinθ` 是小角线性近似：把重力坡面分量直接加进可用横向力，
+ * 但漏了向心加速度本身的离心效应会**削减法向载荷**（N = m(g·cosθ − a_h·sinθ)）。
+ * 严格解（斜面动力学，沿坡面 + 法向联立）：
+ *   · 内倾帮助（help=+1，Karussell 20.46°）：a_h = g(sinθ + μcosθ)/(cosθ + μsinθ)；
+ *   · off-camber 反倾（help=−1）：a_h = g(μcosθ − sinθ)/(cosθ − μsinθ)（μ<tanθ ⇒ 0，
+ *     μ>cotθ 无限制 ⇒ 用 max(ct−μst, 1e-6) 防除零，结果经调用处与旧式混合保持非负）。
+ * 两个退化极限自洽（这是采用本式而非其它「精确式」的判据）：
+ *   · μ=0 ⇒ a_h = g·tanθ（无摩擦锥摆极限）；
+ *   · μ→∞ ⇒ a_h = g/tanθ（离心抬离上限：g·cosθ − a_h·sinθ ≥ 0）。
+ * θ=20.46°、μ≈0.83（Karussell 内板 0.92×gripAt 0.9）：旧 11.04 → 严格 9.00 m/s²
+ * （内板极限 68.8→62.2 km/h）。⚠ cornerData「目标 75km/h」需 μ≈1.6（GT3 热熔胎工作
+ * 温度口径），当前 μ 标定（0.92×0.9）下不可达 —— 如实记录，不硬凑数字（docs §13.2）。
+ */
+export function bankedGripCap(mu: number, bankAbs: number, help: number): number {
+  const st = Math.sin(bankAbs);
+  const ct = Math.cos(bankAbs);
+  return help >= 0
+    ? (GRAVITY * (st + mu * ct)) / (ct + mu * st)
+    : Math.max(0, (GRAVITY * (mu * ct - st)) / Math.max(ct - mu * st, 1e-6));
+}
+
+/**
  * A · 轮胎温度附着乘数（纯函数，0..1）。
  * 窗口 [optimal−window, optimal+window] 内 = 1；低于下沿 smoothstep 降到 muColdFactor；
  * 高于上沿 smoothstep（125→185°C）降到 muHotFactor。全程 C1 连续，无阶跃。
@@ -971,7 +995,13 @@ export class Drive {
     // （掉入陡坡 AC 式拟真）。直道/起点 bank≈0 ⇒ help 项为 0，对 0-100/转弯半径回归无影响。
     const bankAbs = Math.abs(bank);
     const help = bankAbs > 1e-6 && (f.curvature ?? 0) !== 0 ? -Math.sign(f.curvature ?? 0) * Math.sign(bank) : 0;
-    const gripLat = mu * GRAVITY * Math.cos(bankAbs) + help * GRAVITY * Math.sin(bankAbs);
+    // R10 · 高横坡严格斜面极限（`bankedGripCap`，见其注释）：混合因子 t=smoothStep01
+    //   (0.12,0.25,θ) —— 普通弯 |bank|≤5.5°(<0.12 rad) ⇒ t=0 **逐位不变**；Karussell
+    //   0.357 rad ⇒ t=1 全严格式。help=0（直道 bank≠0 罕见）走 help≥0 分支保守值。
+    const gripLatLin = mu * GRAVITY * Math.cos(bankAbs) + help * GRAVITY * Math.sin(bankAbs);
+    const bankedT = smoothStep01(0.12, 0.25, bankAbs);
+    const gripLat =
+      bankedT > 0 ? gripLatLin * (1 - bankedT) + bankedGripCap(mu, bankAbs, help || 1) * bankedT : gripLatLin;
     // 路肩破坏动态 V2 —— 报告：路肩普遍高而凸，压上破坏动态强（比 V1 更真实）。
     // 分带（|lateral|）：
     //   路缘凸起（curb lip） 7.5~8.8 —— 高而凸，压上「顶一下」，向内推很强（×1.6）；
@@ -1082,7 +1112,13 @@ export class Drive {
     //   并把 scrub 计入同一摩擦预算（制动可用 = √(brakeMax²−lat²) − scrub）⇒
     //   √(lat² + (brake+scrub)²) ≤ brakeMax = 1.1g 恒成立；直线（lat=scrub=0）逐位不变。
     const latUse = Math.min(gripLat, Math.abs(st.yawRate * v));
-    const longAvail = Math.sqrt(Math.max(0, D.brakeDecelMs2 * D.brakeDecelMs2 - latUse * latUse));
+    // R10 · 砾石制动预算接入 μ（旧：满刹恒按沥青 1.1g=10.79 与 μ 无关 ⇒ lat=9.5 砾石上
+    //   制动上限是 μ·g≈6.8 的 1.59 倍，物理失真）。路面（|lat|≤8.4）**逐位不变**；
+    //   路肩/砾石带（>8.4）brakeMax = min(1.1g, μ·g)（μ 已含 shoulderFactor 砾石衰减）。
+    //   手刹经 :1123 min(handbrakeDecel, longAvail) 自动同步；driveAvail 不动（横向抓地
+    //   本就走砾石 μ）。R7「满刹吸收」断言口径随之更新（slip 项不再被 1.1g 预算吸收）。
+    const brakeMax = latAbs > 8.4 ? Math.min(D.brakeDecelMs2, mu * GRAVITY) : D.brakeDecelMs2;
+    const longAvail = Math.sqrt(Math.max(0, brakeMax * brakeMax - latUse * latUse));
     const driveAvail = Math.sqrt(Math.max(0, gripLat * gripLat - latUse * latUse));
     // V3 起步扭矩爬坡：0→12km/h 驱动极限从 90% 线性爬满（重车起步沉稳不窜，
     // 而非瞬时满扭矩「窜出去」）；≥12km/h 全扭矩（不影响 0-100 主体，见回归）。

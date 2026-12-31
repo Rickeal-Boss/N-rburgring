@@ -2169,7 +2169,11 @@ export class Track {
       for (let i = 0; i < baseMats.length; i++) postBases.setMatrixAt(i, baseMats[i]);
       postBases.instanceMatrix.needsUpdate = true;
       postBases.computeBoundingSphere();
-      this.group.add(postBases);
+      /* R10 · 底座按弧长分块（立柱 R7 同款）：单 IM 包围球覆盖全环 ⇒ 视锥恒命中，
+       *   428 柱 × 12 tri = 5,136 tri 每帧恒提交。分块后每块独立 bbox 剔除 ⇒ 每帧仅
+       *   相机前后 1–2 块（~300–700 tri）。矩阵逐位不变（纯分桶复制）；底座 0.24m 在
+       *   >300m 屏占比 <1px 不可辨 ⇒ 不加 LOD（与原裁决一致）。 */
+      for (const sub of chunkInstancedByArc(postBases, 1300)) this.group.add(sub);
     }
 
     // V12 护栏反光片（纽北标志性白色反光条）：贴上梁内侧（y=0.78、x=±11.10、法线朝路心），

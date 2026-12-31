@@ -407,3 +407,53 @@
   - Karussell 高横坡精确公式 `g(μ+tanθ)/(1−μtanθ)`：内板 cap 10.92→13.65 m/s²、极限 68→76 km/h（贴近 cornerData 目标 75）；整幅两段断面（外沥青回平）需 `bankAt(s,lat)` 大改（高风险，不做）。
   - side 机位无护栏横向避让（车 lat≈+6 时相机 lat≈10.6 贴护栏，中风险）；hood/crash 表面兜底钳位（低）。
   - 真机 GPU FPS（仅 swiftshader 软渲染）。
+
+## 14. R10 残留清账轮：岩石/底座分块 + Landscape 沿 s 分块 + 砾石制动 μ 预算 + Karussell 严格坡道极限 + 相机护栏避让记录（2027-01-01）
+
+### 14.1 岩石/护栏底座按弧长分块（`Scenery.ts` / `Track.ts`）
+
+- 岩石（956 实例 Dodecahedron 36 tri）：旧式整圈 1 个 IM 被 LodSplitter 强制 `frustumCulled=false` ⇒ 每帧恒提交 ~20,400 tri（基线机位 hi=80/lo=876）。改 R7 立柱/阔叶冠同款：`chunkInstancedByArc(rocks, 1300)` 17 块 + 逐块 `LodSplitter(sub, farRockGeo, 300, 360)`，lo 共享整块包围球 + `frustumCulled=true`。矩阵/instanceColor 逐实例复制，外观逐位不变。
+- 护栏底座（428 柱 ×12 tri 单 IM 包围球覆盖全环恒提交 5,136 tri）：`chunkInstancedByArc(postBases, 1300)`，0.24m >300m 不可辨 ⇒ 不加 LOD（原裁决不变）。
+- 守卫：`road_detail.test.ts` 3 条源级断言随分块更新（仍锁 LodSplitter 300/360 滞回与 `group.add(rockLod.lo)`，新增 `not.toMatch(/group.add(rocks);/)` 防整圈回退）；956 计数守恒守卫（合成 IM）不变。
+
+### 14.2 Landscape 沿 s 分块 —— **实测证伪，已回退**
+
+- 试验方案：母 geometry 完整保留（全域一次 computeVertexNormals），每段 BufferGeometry 共享属性对象 + 独立 index 子数组 + 手工段包围球（每段 ~1.3km：北 17 段 / 南 6 段）；段索引由导出纯函数按 quad 环号切分（保序、无重无漏，守卫测试曾验证）。
+- **真机 A/B 定案（kar-chase 锚点两次逐位复现）**：R9 4,004,028 tri/414 calls → 仅岩石+底座分块 3,701,924/420 → **加地形 17 段 3,973,724/488**：地形分段实测 **+271,800 tri / +68 calls（纯负收益）**。机制上 17 段 index 总和仅 67,950（整帧 1.7%），可见段总和不可能 27 万（疑共享属性×多 geometry 的绘制放大，4.0× 因子异常）——不再深挖，按实测回退。
+- 结论沉淀（供未来）：地形 tri 只占整帧 1.7%，任何地形分块的收益上限即 1.7%；按 s 分段的段球含远列顶点（半径 ~1.4km）几乎必含赛道相机 ⇒ 视锥剔除失效。**环线赛道的地形分块只有按世界空间 xz 网格（块球紧致数百米）才可能有效**，且须先解决共享属性绘制放大问题——列待办，不做。
+- 回退动作：`Landscape.ts` 恢复单 mesh（git checkout），`tests/r10_landscape_chunking.test.ts` 删除。
+
+### 14.3 砾石制动预算接入 μ（`src/core/Drive.ts`）
+
+- 根因（R9 调研核实）：`longAvail = √(brakeDecelMs2² − latUse²)` 中 `brakeDecelMs2` 恒 1.1g=10.79，与 μ 无关 ⇒ lat=9.5 砾石上满刹上限是 μ·g≈6.8 的 **1.59 倍**（物理失真）。
+- 改法：`brakeMax = latAbs>8.4 ? min(brakeDecelMs2, μ·GRAVITY) : brakeDecelMs2`（μ 已含 shoulderFactor 砾石衰减）；路面（|lat|≤8.4）**逐位不变**；手刹经 `min(handbrakeDecel, longAvail)` 自动同步；`driveAvail` 不动。
+- 实测：满刹 lat=9.0/9.3/9.5 总减速 **11.40/11.48/11.53 → 8.45/9.17/9.61 m/s²**（brakeMax≈7.3–7.5 + 拖拽）；手刹 lat9.5 20.42→16.03；lat=0 路面 10.98 逐位不变。
+- 断言口径随物理更新（守卫强度保留）：`r7_gravel_slip` 满刹吸收改「μ 钳制生效（9.0<减速<10.79）+ slip 项不再被吸收（|Δ|>0.1）」；`gt3_extreme` K-1 可辨滑移门槛 0.02→0.015（压缘滑移途中过 8.4 进砾石带 brakeMax 正确收紧，30m/s @0.6m slip 0.0198 贴线）、K-3 路面 ABS 8Hz 绝对窗改「车速无关性（双初速 |Δ|≤5）+ 砾石弱调制 ≥2」（absActive 条件 axN>0.92 ∧ 横向占用>0.55 在稳态互斥，调制只在瞬态窗）、M-2 trail-brake 断言行移到 lat=8.0 路缘带（原 Δ>0.003 语义原样保留），砾石行 9.5/10.1 转记录。
+
+### 14.4 Karussell 高横坡严格坡道极限（`src/core/Drive.ts` `bankedGripCap` 导出纯函数）
+
+- 根因：旧式 `μg·cosθ + help·g·sinθ` 是小角线性近似，漏了向心加速度的离心效应对法向载荷的削减（N = m(g·cosθ − a_h·sinθ)）。严格斜面动力学（沿坡面+法向联立）：内倾帮助 a_h = g(sinθ+μcosθ)/(cosθ+μsinθ)；off-camber a_h = g(μcosθ−sinθ)/(cosθ−μsinθ)。
+- 两个退化极限自洽（采用判据）：μ=0 ⇒ g·tanθ（无摩擦锥摆）；μ→∞ ⇒ g/tanθ（离心抬离上限）。⚠ 注意此前调研建议的 `g(μ+tanθ)/(1−μtanθ)` 在 μ→∞ 时发散到负值（物理荒谬），弃用。
+- 混合因子 `t = smoothStep01(0.12, 0.25, |bank|)`：普通弯 |bank|≤5.5°(<0.12rad) ⇒ t=0 **逐位不变**；Karussell 0.357rad ⇒ t=1 全严格式。
+- 实测（满舵稳态 v·yawRate）：Karussell 内板 40/60km/h **9.63/11.37 → 9.11/9.08**（cap 11.0→9.0，内板极限 68.8→62.2 km/h）；s=18100/15200 平路 8.96/8.71 **逐位不变**。
+- ⚠ 口径修正：R9 调研声称「内板极限 68→76 km/h 贴 cornerData 目标 75」——该目标在当前 μ 标定（tyreMu 0.92 × gripAt 0.9 ≈0.83）下**不可达**（需 μ≈1.6 即 GT3 热熔胎工作温度口径）。严格式使极限更保守（62 km/h），与目标 75 的差距如实记录，不硬凑数字。
+- autopilot 整圈 60km/h 闭合测试（`extreme_test_matrix` B6）通过（Karussell 需 8.39 m/s² < 9.0）。
+
+### 14.5 相机护栏横向避让 + hood 兜底（`src/render/CameraRig.ts`）
+
+- side 横向钳位：`clampCamToSurfaceAt` 加 `lateralClamp` 形参——相机 |lat|>9.5（< 护栏内缘 9.907）时沿道路 right 拉回，保持相对路面抬升与 s 不变（横坡/纵坡连续无台阶）。车 lat≈+6 时相机原落点 lat≈10.6+（护栏外被挡）→ 拉回 9.5、车-相机距离 3.86m。maxLat=60 护栏（抽象原点测试场景 closestS 不可信时不钳）。
+- hood 兜底表面钳位 0.3m（飞坡/陡坎车头上翘兜底；正常姿态 ~1.45m 恒不触发）。
+- 新守卫 `tests/r10_camera_lateral.test.ts` 5 项（贴护栏拉回/默认路面不触发/内板几何正确/hood 内板+平路）。
+
+### 14.6 验证与残留
+
+- `npx tsc --noEmit` 0 错；`npx vitest run` **36 文件 366 测试全过**（R9 361 + r10_camera_lateral 5；r10_landscape_chunking 3 项随回退删除）；`npm run build` 通过。
+- 真机（1280×720 low swiftshader）：北环 11 点（tri 统计 + side 护栏避让 + Karussell 三机位 + 冷杉/盖路回归）+ 南环 4 点，页面错误 0；截图 `audit/visual-scan-r10/`。
+- **tri/DC 真机定案（测量协议修正后：等 body/glass/wheel-rl 资源就绪 + 120 帧；orbit 机位自动旋转视角不定不作锚点）**，kar-chase 锚点两次逐位复现：
+  - R9 基线 4,004,028 tri / 414 calls；
+  - R10（岩石+底座分块）**3,701,924 tri / 420 calls（−302,104 tri −7.5%，+6 calls）**；
+  - 地形 17 段分段试验 **+271,800 tri / +68 calls（纯负收益，回退，见 §14.2）**。
+  - 车身链路占整帧 39%（body 966k + glass 188k + 四壳轮 304k）——未来 tri 优化的大头在车辆 LOD，不在地形。
+- ⚠ R9 汇报口径修正：S 弯内缘 120km/h「air 94→0」实为 **94→5 帧（longest 0.72s→0.04s）**——liftThresh=0.9 保留的是 vy>0.9 的真实小跳（maxVy 2.58），碎帧 0.04s 无感知影响；主链路指标以 longest（连续腾空时长）为准。
+- ⚠ autodrive 在 Karussell 前徘徊（s~11580-11700 徘徊不进）为 **R9 既有行为**（R9/R10 基线复测均复现；B6 60km/h 整圈闭合测试通过）——autodrive 目标速度（cornerData 75）与严格式极限 62 的失配，与轮缘推力逻辑交互；留待后续轮（非 R10 回归）。
+- 残留：真机 GPU FPS（仅 swiftshader 软渲染）；车辆链路 LOD（body 966k tri 占 39%，未来优化大头）。

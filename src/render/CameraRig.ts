@@ -667,16 +667,35 @@ export class CameraRig {
   }
 
   /** R7 · 以当前相机位 (s,lat) 的表面钳 y（orbit/free 与 side 共用，同 clampFlyToSurface 口径）。
-   *  R9：加 clearance 形参（默认 CAM_MIN_CLEARANCE；chase/crash 用 0.6 防横坡遮挡）。 */
-  private clampCamToSurfaceAt(clearance: number = CAM_MIN_CLEARANCE, maxLat: number = Infinity): void {
+   *  R9：加 clearance 形参（默认 CAM_MIN_CLEARANCE；chase/crash 用 0.6 防横坡遮挡）。
+   *  R10：lateralClamp 形参 —— 相机 |lat| 超限时沿道路 right 拉回（保持相对路面抬升与
+   *  s 不变），side 机位用（车贴护栏时固定 +4.6m 偏移会把相机推到护栏 |lat|≈10.6+，
+   *  视野被护栏/边坡挡住）。⚠ cf 是 at() 共享对象，clampCameraToSurface 内部再 at() 会
+   *  覆写引用 ⇒ center/right 全部先拷标量再用（铁律）。 */
+  private clampCamToSurfaceAt(clearance: number = CAM_MIN_CLEARANCE, maxLat: number = Infinity, lateralClamp: number = Infinity): void {
     const p = this.camera.position;
     const cs = getTrack().closestS(p.x, p.z);
     const cf = getTrack().at(cs);
-    const clat =
-      ((p.x - cf.center.x) * cf.right.x + (p.z - cf.center.z) * cf.right.z) /
-      (cf.right.x * cf.right.x + cf.right.z * cf.right.z || 1);
+    const cx = cf.center.x;
+    const cy = cf.center.y;
+    const cz = cf.center.z;
+    const rx = cf.right.x;
+    const ry = cf.right.y;
+    const rz = cf.right.z;
+    const rr = rx * rx + rz * rz || 1;
+    const clat = ((p.x - cx) * rx + (p.z - cz) * rz) / rr;
     // R9：maxLat 护栏（相机离赛道中心线过远 ⇒ closestS 不可信，不钳；测试/非赛道路点安全）
     if (Math.abs(clat) > maxLat) return;
+    // R10：横向钳位（side 护栏避让）：沿 right 把相机拉回 lateralClamp，y 保持
+    // 「相对路面抬升」并落到新 lat 的路面高（横坡/纵坡连续，无台阶跳变）。
+    if (Math.abs(clat) > lateralClamp) {
+      const newLat = Math.sign(clat) * lateralClamp;
+      const yLift = p.y - (cy + ry * clat);
+      p.x = cx + rx * newLat;
+      p.z = cz + rz * newLat;
+      p.y = clampCameraToSurface(cy + ry * newLat + yLift, cs, newLat, clearance);
+      return;
+    }
     p.y = clampCameraToSurface(p.y, cs, clat, clearance);
   }
 
@@ -841,8 +860,16 @@ export class CameraRig {
     // R7 · side 机位同样以相机自身 (s,lat) 表面钳 y：side 偏移 4.6m 随车身 20.5° 侧倾
     // 旋转（Karussell 内板）或车贴护栏时相机可越到路面/护栏外低地以下，旧式只有相对
     // 锚点的 +0.4m 钳位 ⇒ 相机贴地/入地、构图被整体顶起跳变。默认机位不触发、构图零变化。
+    // R10 · side 加横向护栏避让（lateralClamp 9.5 < 护栏内缘 9.907）：车 lat≈+6 时固定
+    //   +4.6m 偏移把相机推到 lat≈10.6+（护栏外），视野被护栏/边坡挡住；拉回 9.5 保持
+    //   相机-车距离 3.2~5.2m、相对路面抬升与 s 不变。默认路面 |lat_cam|≈4.6 ⇒ 不触发。
     if (this.mode === 'side') {
-      this.clampCamToSurfaceAt();
+      this.clampCamToSurfaceAt(CAM_MIN_CLEARANCE, 60, 9.5);
+    }
+    // R10 · hood 兜底表面钳位（余量 0.3m）：hood 随车身姿态（bodyQuat），坡顶飞坡/陡坎
+    //   时车头上翘可让机盖相机短暂低于地形；正常姿态机盖高 ~1.45m ≫ 0.3 ⇒ 恒不触发。
+    if (this.mode === 'hood') {
+      this.clampCamToSurfaceAt(0.3, 60);
     }
     /* R9 · chase/crash 以相机自身 (s,lat) 表面钳 y（余量 0.6m）：Karussell 内板 20.5° 横坡上
      *   chase 机位落点（车后 8.2m + 外偏 1.6m）处路面比车高 Δlat·sin20.5° ≈ 0.8–1.4m，而相机

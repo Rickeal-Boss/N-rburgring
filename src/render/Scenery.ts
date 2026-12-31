@@ -1766,7 +1766,14 @@ export class Scenery {
     rocks.instanceMatrix.needsUpdate = true;
     if (rocks.instanceColor) rocks.instanceColor.needsUpdate = true;
     rocks.computeBoundingSphere();
-    group.add(rocks);
+    /* R10 · 岩石按弧长分块（R7 护栏立柱/阔叶冠同款）：旧式整圈 1 个 IM 被 LodSplitter
+     *   强制 frustumCulled=false ⇒ hi(36 tri)+lo(20 tri) 每帧恒提交 ~20,400 tri（基线
+     *   机位 hi=80/lo=876，相机身后/雾外照画）。切块（~1.3km/块，17 块）后每块各自
+     *   LOD + 包围球剔除 ⇒ 每帧只提交相机前后 1–2 块（hi ~200-800 tri + lo ~1k）。
+     *   矩阵/instanceColor 逐实例原样复制 ⇒ 外观逐位不变；位置序列由既有确定性 LCG
+     *   决定，分桶只读实例中心 closestS，不改布局。 */
+    const rockChunks = chunkInstancedByArc(rocks, 1300);
+    for (const sub of rockChunks) group.add(sub);
 
     /* V93 · 岩石距离 LOD（主理人裁决 · 「砍看不见」落地）：远距低模 Icosahedron(1,0)
      * 20 tri（vs 近距 Dodecahedron(1,0) 36 tri），双 InstancedMesh 距离 LOD，滞回
@@ -1793,8 +1800,14 @@ export class Scenery {
      * ⇒ 原生 uv 同样是极区退化的方位/仰角式）。远档共用 `rockMat`，uv 语义必须与近档一致，
      * 否则 300m 换档瞬间法线层尺度跳变。远档几何未做顶点抖动 ⇒ 直接按现坐标投影即可。 */
     planarRockUv(farRockGeo, ROCK_DETAIL_TILE_LOCAL);
-    const rockLod = new LodSplitter(rocks, farRockGeo, 300, 360);
-    group.add(rockLod.lo);
+    // R10 · 逐块 LOD（R7 阔叶冠/护栏立柱同款）：lo 包围球取分块整块球（lo 实例 ⊂ 整块
+    //   ⇒ 保守正确），打开 frustumCulled ⇒ 背后/雾外块的 lo 也不再提交。
+    for (const sub of rockChunks) {
+      const rockLod = new LodSplitter(sub, farRockGeo, 300, 360);
+      if (sub.boundingSphere) rockLod.lo.boundingSphere = sub.boundingSphere.clone();
+      rockLod.lo.frustumCulled = true;
+      group.add(rockLod.lo);
+    }
 
     /* ── 灌木（|x|∈[13,28]，~500，1 DC）+ V2 花丛 ──────────────────────
      * R5（真实砾石带干净无植被）：现代弯窗口内推出到护栏后草地带
