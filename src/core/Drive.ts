@@ -1463,7 +1463,14 @@ export class Drive {
     // ⚠ 用 vibDist（连续弧长）非 st.s（closestS 量化 ~4m 档，正弦走阶梯不振荡，实锤）。
     this.vibDist += Math.abs(st.speed) * dt;
     const vib = roadVibFor(this.vibDist, Math.abs(st.lateral), Math.abs(st.speed) * MS_TO_KMH);
-    st.roll = clamp(this.rollBody + this.impactRollOsc + vib.roll, -D.rollLimitRad, D.rollLimitRad);
+    // R3 · 视觉 roll 上限跟随路面横坡：Karussell 等效 20.5°（≈0.358 rad）坡上若仍按 0.16 rad
+    // 钳，车身相对路面歪 ≥11°（单侧轮悬空/吃进路面，读作「车不随碗面倾斜」）。
+    // 仅在**帧级 bank > 0.12 rad（≈6.9°）**时放宽——普通弯 bank ≤5.5°（0.096）+ crown 不触发
+    // （上限仍 0.16，压路肩/路缘侧倾契约 B3 不变）；放宽上限 |surfTilt|+0.06 余量、封顶 0.45
+    // （Karussell 内板正常 ≈0.358+悬挂 0.05）。
+    const rollLimit =
+      Math.abs(bank) > 0.12 ? Math.min(0.45, Math.abs(surfTilt) + 0.06) : D.rollLimitRad;
+    st.roll = clamp(this.rollBody + this.impactRollOsc + vib.roll, -rollLimit, rollLimit);
     st.pitch = clamp(this.pitchBody + this.impactPitchOsc + vib.pitch, -D.pitchLimitRad, D.pitchLimitRad);
     this.onBodyPose?.(st.roll, st.pitch);
   }

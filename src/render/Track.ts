@@ -17,7 +17,7 @@
  */
 import * as THREE from 'three';
 import { TRACK } from '../config/physics';
-import { getTrack, getCurrentMode, selectApexes, KARUSSELL_S } from '../track/nordschleife';
+import { getTrack, getCurrentMode, selectApexes, KARUSSELL_S, KARUSSELL_SLAB_EDGE, ROAD } from '../track/nordschleife';
 import { guardrailLateral, gravelOuter, guardrailShiftAt, REFLECTOR_LAT_OFFSET } from '../track/guardrail';
 import { KERB_LIP, SHOULDER_OUTER, SHOULDER_Y_OUTER, crownHeightAt, shoulderSurfaceY, terrainHeight } from '../track/surface';
 import { mergeSafe } from '../util/geo';
@@ -75,9 +75,12 @@ const CONC_DETAIL_ALBEDO = 0.9;
 /** `CONC_NORMAL_SCALE` = 法线**材质侧**强度（three 的 normalScale，与烘图侧的 S=2.4 是两个独立旋钮，改它不用重烘）。
  *  1.6 ⇒ 烘图侧 mean 偏角 8.69° × 1.6 ≈ **13.9°** 有效；与 `CONC_DETAIL_ALBEDO` 同批调（见上）。 */
 const CONC_NORMAL_SCALE = 1.6;
-/** uv 各向异性：混凝土带 uv 是 `u ∈ [0,1] 跨 14m`、`v = s/8 跨 8m`（同一贴图两种物理尺度）
- *  ⇒ 要拿到世界 6m 见方方格，u/v 必须各自按实际米数折算：14/6 与 8/6。 */
-const CONC_DETAIL_REPEAT_U = 14 / CONC_DETAIL_TILE;
+/** uv 各向异性：混凝土带 uv 是 `u ∈ [0,1] 参考跨 14m`（R3 起内板带只跨 x∈[-7, KARUSSELL_SLAB_EDGE]，
+ *  u ∈ [0, 内板宽/14]，见 KARR_SLAB_U1）、`v = s/8 跨 8m` ⇒ 要拿到世界 6m 见方方格，
+ *  u/v 必须各自按**实际米数**折算：内板宽/6 与 8/6。 */
+const KARR_SLAB_WIDTH = ROAD.halfWidth + KARUSSELL_SLAB_EDGE; // -7..-1.8 → 5.2 m（左内侧内板带）
+const KARR_SLAB_U1 = KARR_SLAB_WIDTH / (2 * ROAD.halfWidth); // 5.2/14 ≈ 0.3714（按 14m 参考宽度映射）
+const CONC_DETAIL_REPEAT_U = KARR_SLAB_WIDTH / CONC_DETAIL_TILE;
 const CONC_DETAIL_REPEAT_V = 8 / CONC_DETAIL_TILE;
 
 /* ── V168 · 沥青路面**细节法线**参数（解冻 V99 裁决：只挂法线，本轮不注入反照率乘子）──
@@ -1692,11 +1695,14 @@ export class Track {
     road.receiveShadow = true;
     this.group.add(road);
 
-    /* ── Karussell 混凝土坡面带（V43，AC 式拟真）────────────────────────
-     * 真实纽北 Karussell 是 30° 内坡**浅灰混凝土**（板缝横向每 3-4m），区别于沥青。
-     * 在 Karussell 满坡段（s∈[20600,20750]，core 20645-20705 满 30° + 两端 50m blend）
-     * 叠一条独立混凝土带（buildRangeRibbon，+0.015m 抬升 + polygonOffset 防 z-fight），
-     * 读作「碗底是混凝土、其余沥青」。+1 DC / +1 小纹理 / ~150 tri，P0 可忽略。
+    /* ── Karussell 混凝土内板带（V43，AC 式拟真；R3 收窄为内板）────────────────
+     * 真实纽北 Karussell 是**左内侧混凝土板**（gut 30°，浅灰、板缝横向每 3-4m）+ **外侧沥青**
+     * （flacher und asphaltiert，nring.info: remains flat）—— 两段断面，不是整条混凝土。
+     * 在 Karussell 满坡段（s∈[KARUSSELL_S-75, +75]）只给内板带 x∈[-7, KARUSSELL_SLAB_EDGE]
+     * （5.2 m）叠一条独立混凝土带（buildRangeRibbon，+0.015m 抬升 + polygonOffset 防 z-fight），
+     * 读作「内板混凝土、外沥青」；u 按 14 m 参考宽映射（u∈[0, KARR_SLAB_U1]）保板缝密度。
+     * 与 surface.gripAt 的「仅内板降 μ」同源（KARUSSELL_SLAB_EDGE 唯一真源）。
+     * +1 DC / +1 小纹理 / ~150 tri，P0 可忽略。
      * ⚠ 用 KARUSSELL_S 权威值（真实几何曲率峰 11957；旧合成 20675 作废）。 */
     {
       const concTex = karussellConcreteTexture(anisotropy);
@@ -1759,12 +1765,14 @@ export class Track {
         `karussell-conc-detail-v1-${CONC_DETAIL_TILE}-${CONC_DETAIL_ALBEDO}-${CONC_NORMAL_SCALE}`;
       const KARR_S0 = KARUSSELL_S - 75;
       const KARR_S1 = KARUSSELL_S + 75;
+      // R3：只铺**内板**（左内侧 x ∈ [-7, KARUSSELL_SLAB_EDGE] = 5.2 m），不再是整条 14 m。
+      // 真实：内混凝土板（gut 30°）+ 外沥青（flacher）。u 按 14 m 参考宽度映射 ⇒ 板缝/骨料密度不变。
       const concGeo = buildRangeRibbon(
         KARR_S0,
         KARR_S1,
         [
-          { x: -7, y: 0.015, u: 0 },
-          { x: 7, y: 0.015, u: 1 }
+          { x: -ROAD.halfWidth, y: 0.015, u: 0 },
+          { x: KARUSSELL_SLAB_EDGE, y: 0.015, u: KARR_SLAB_U1 }
         ],
         4,
         8

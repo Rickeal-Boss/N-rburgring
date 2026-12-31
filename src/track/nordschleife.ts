@@ -44,9 +44,21 @@ export const TRACK_LENGTH = 20831.6;
 /**
  * Karussell（Caracciola-Karussell，真实为**左弯** 210° 发卡）几何弧长 s（m）——
  * R1 重建后按真实中心线曲率峰定位：s≈11 957（官方 km 表 12.040 为弯心标记，差 83m）。
- * 混凝土内坡注入点（与 surface.gripAt 共享唯一真源）。
+ * 混凝土内坡注入点（与 surface.gripAt / render.Track 混凝土带共享唯一真源）。
  */
 export const KARUSSELL_S = 11957;
+
+/**
+ * Karussell 内混凝土板外缘横向边界（m，带符号：左内侧为负）—— R3 唯一真源。
+ *
+ * 真实断面（de.wikipedia Nordschleife：`Die Betonplatten im inneren Teil sind gut 30°
+ * überhöht, der äußere Teil ist flacher und asphaltiert.`；nring.info：`the outside of the
+ * turn remains flat and paved with standard asphalt`）：**只有左内侧约半幅是混凝土板**
+ * （倾角 >30°），外侧是更平的沥青。旧实现把整条 14 m 铺满混凝土（视觉 + μ 全宽降 10%）
+ * 与原描述不符。R3 起：混凝土带与 gripAt 的 μ 降都只作用于 `lateral ≤ 本边界`
+ * （-7 → -1.8，宽 5.2 m ≈ 真实路宽 9 m 里的 4.5 m 内板），边界 0.4 m 内柔化到沥青。
+ */
+export const KARUSSELL_SLAB_EDGE = -1.8;
 
 /**
  * Off-camber（反倾斜）注入表 —— 纽北标志特征：高速弯**外侧低**（离心方向倾斜），
@@ -658,9 +670,14 @@ export class Nordschleife {
     }
 
     // Karussell（Caracciola-Karussell）：真实为**左弯** 210° 发卡，位于真实几何 s≈11957
-    // （R1 按曲率峰定位，半径≈34m）。多源（tarmac-timewarp / motorgearmatrix / Wikipedia）
-    // 证实其为「left-hand banked corner」，倾角约 17°–18.5°；V44/V72 的 15° 注入 + base bank ≈3°
-    // 使峰值 ≈18°，与真实一致，勿回 30°（中文"30°"系误传）。
+    // （R1 按曲率峰定位，半径≈34m）。断面是「内混凝土板 + 外沥青」两段式：
+    //   · 内板（左内侧，lateral ≤ KARUSSELL_SLAB_EDGE）：de.wikipedia 原文 `gut 30° überhöht`
+    //     （>30°，板式混凝土，粗糙），R3 已把混凝土带/μ 降限定到该带（见 KARUSSELL_SLAB_EDGE）；
+    //   · 外沥青：`der äußere Teil ist flacher und asphaltiert`（更平），nring.info 称 `remains flat`。
+    // 本数据层横倾是**帧级单一平面**（at().bank 一个值旋转 right/up），无法表达两段断面；
+    // 取宽度加权等效值 20.5°（15° 注入 + 5.5° base）作为整面代表值（≈ 0.37×30° + 0.63×? 的
+    // 工程折中），物理 g·sin(bank) 支撑取该等效。⚠ 整面调 30° 与「外沥青更平」矛盾；
+    // 内板真 30° 断面需把 bank 从单一值升级为横断面函数（地形/路肩/护栏同源），列入 R4。
     // AC 式 Karussell 机制：车"掉入"陡坡、g·sin(bank) 提供侧向支撑、
     // surfaceHeight 经 right.y·lateral 天然读出"碗"面。
     // 核心 s∈[s-30, s+30] 满坡，两端 50m smoothstep 起落。结构性注入（平滑后叠加，不被防海豚跳抹平）。
@@ -668,8 +685,7 @@ export class Nordschleife {
       center: KARUSSELL_S,
       halfCore: 30,
       halfBlend: 50,
-      // 15° 注入（base bank ~3° ⇒ 峰值 ≈18°，研究权威值 16.5–18.5° 区间）。
-      bank: (15 * Math.PI) / 180,
+      bank: (15 * Math.PI) / 180, // 帧级等效：+ base 5.5° ⇒ 中心实测 ≈20.5°（两段断面加权代表值，见上）
       dir: -1 // LEFT 弯 → -1（左低，与 rawBank 对左弯的符号一致）
     };
     const karussellBank = (s: number): number => {

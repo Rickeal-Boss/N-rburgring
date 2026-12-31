@@ -79,7 +79,12 @@ describe('V61 road crown', () => {
       expect(g).toBeGreaterThan(0.9);
       expect(g).toBeLessThan(1.1);
     }
-    expect(gripAt(KARUSSELL_S, 0)).toBeLessThan(1.0); // 混凝土 μ 降（<沥青 1.02 基线）
+    // R3：Karussell μ 降只在**内板带**（lateral ≤ KARUSSELL_SLAB_EDGE=-1.8）；外沥青不降
+    // （同 s 的 patch 因子相同 ⇒ 比值精确 = karr 乘数 0.9）
+    const slab = gripAt(KARUSSELL_S, -4.5);
+    const asph = gripAt(KARUSSELL_S, 4.0);
+    expect(asph).toBeGreaterThan(0.95); // 外沥青：无 10% 降（仅 patch ±3%）
+    expect(slab / asph).toBeCloseTo(0.9, 9); // 内板混凝土：μ 降 10%（<沥青 1.02 基线）
   });
 
   it('Drive 积分探针：居中 |roll| 小、偏置 |roll|>0.005 且幅值大于居中', () => {

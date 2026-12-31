@@ -21,7 +21,7 @@
  *                   （8.85→11.6 与渲染逐位同源）→ 11.6→13.0 sstep 落到地形高程。
  *   —— 压路缘有真实「顶一下」、跑出路面车随地形下沉，不再悬浮；深路肩不再「陷进土里」。
  */
-import { getTrack, getCurrentMode, ROAD, KARUSSELL_S } from './nordschleife';
+import { getTrack, getCurrentMode, ROAD, KARUSSELL_S, KARUSSELL_SLAB_EDGE } from './nordschleife';
 import { COLUMNS } from './columns';
 
 /** 基准剖面（|x| → 相对路面中心的高差，m） */
@@ -497,15 +497,21 @@ export function surfaceHeight(s: number, lateral: number): number {
  * 赛道局部抓地乘数（AC 式材质 μ 分区 + 赛车线 + 修补面差异）。
  * 返回乘数（基 1.0 = 干燥沥青），Drive 的 μ = tyreMu·shoulderFactor·gripAt(s,lat)。
  *
- * · Karussell 混凝土内坡（真实几何 s=KARUSSELL_S≈11957，旧合成 20675 作废）：μ 降 10%（混凝土干 0.5-0.7 < 沥青 0.6-0.8，数据深查），
- *   渐变 60→80m 防跳变；
+ * · Karussell 混凝土内板（真实几何 s=KARUSSELL_S≈11957）：**仅内板带** `lateral ≤ KARUSSELL_SLAB_EDGE`
+ *   降 μ 10%（混凝土干 0.5-0.7 < 沥青 0.6-0.8）；外沥青（lateral > 边界）不降。R3 前整条 14 m 都降，
+ *   与真实「内混凝土板 / 外沥青」两段断面不符。s 渐变 60→80m、横向边界 0.4m 柔化（与渲染混凝土带同源）；
  * · 赛车线橡胶积碳带（|lat|<2.6）：μ +2%（光头胎压积碳线抓地略升，AC 式 racing line）；
  * · 修补面/新旧沥青差异：沿 s 低频空间噪声 ±3%（老旧翻新段 μ 有差异）。
  * 路肩/草地降抓地由 Drive 的 shoulderFactor 处理，此处只管路面局部 μ。
  */
 export function gripAt(s: number, lateral: number): number {
   const dK = Math.abs(s - KARUSSELL_S);
-  const karr = dK <= 80 ? 1 - 0.1 * (1 - sstep(60, 80, dK)) : 1;
+  // 内板带权重（0=沥青，1=混凝土）：s 向 60→80m 落、横向 KARUSSELL_SLAB_EDGE→+0.4m 落
+  const slabW =
+    dK <= 80
+      ? (1 - sstep(60, 80, dK)) * (1 - sstep(KARUSSELL_SLAB_EDGE, KARUSSELL_SLAB_EDGE + 0.4, lateral))
+      : 0;
+  const karr = 1 - 0.1 * slabW;
   const racingLine = Math.abs(lateral) < 2.6 ? 1.02 : 1;
   const patch = 1 + 0.03 * Math.sin(s * 0.013 + 2.2) * Math.sin(s * 0.0061 + 0.7);
   return karr * racingLine * patch;

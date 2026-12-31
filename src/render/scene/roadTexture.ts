@@ -579,7 +579,8 @@ export function armcoTexture(anisotropy: number): THREE.CanvasTexture {
  * 真实纽北 Karussell 是 **30° 内坡浅灰混凝土**（区别于沥青），板缝横向（垂直行车方向）
  * 每 3-4m 一道。本贴图读作浅灰混凝土骨料 + 横向板缝/judder 横槽。
  *
- * 尺度：256×256。横 = 路宽 14m；纵 = 8m/tile（带网格 v=s/8），bake 2 条横向板缝
+ * 尺度：256×256。横 = **14m 参考路宽**（R3 起混凝土带只铺内板 x∈[-7, KARUSSELL_SLAB_EDGE]，
+ * u∈[0, 5.2/14] ⇒ 板缝/骨料密度按米不变）；纵 = 8m/tile（带网格 v=s/8），bake 2 条横向板缝
  * （v=0 与 v=0.5 ⇒ 4m 一道，RepeatWrapping 无缝）。零新增 mesh/DC（随混凝土带 +1 小纹理）。
  */
 export function karussellConcreteTexture(anisotropy: number): THREE.CanvasTexture {

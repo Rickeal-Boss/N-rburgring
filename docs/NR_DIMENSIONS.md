@@ -48,7 +48,7 @@
 | G1 | **路面全宽** | **14 m**（`ROAD.halfWidth 7`） | 8–9 m | **+55~75 %** | 🔴 高（牵动路缘/路肩/护栏/砾石/里程牌/相机/物理/测试数百处） | 待专项 |
 | G2 | **竖向跨度** | **54.19 m** → **286.4 m**（ELEV_TABLE 415 点；R2 沿最终几何重采 SRTM30m + EU-DEM25m 均值 + σ=60 m 环向高斯平滑、归零后 max 286.4；最低 s≈7.88 km、最高 s≈0.05 km） | 290–300 m | 已按 1:1 重建（误差 <5 %；旧表沿错误路径采样，与最终几何相关仅 0.48、均差 61 m，R2 已作废） | 🟢 低 | R2 已关闭 |
 | G3 | 最大坡度 | 8.62 % → **−14.7 % @ s≈6.73 km / +12.9 % @ s≈12.6 km**（415 表差分；4 m 几何采样 −15.0 % / +13.1 %；真实最大上坡 18 %） | 18 % | 仍偏低约 3–5 个百分点（50 m 重采样 + DEM 平滑削峰） | 🟡 中（只影响跳跃/抓地的极限标定，不影响可玩性） | R2 部分关闭 |
-| G4 | **Karussell 倾角** | 几何注入 15°，中心实测 **20.5°**（bank −0.357 rad） | **>30°**（内混凝土板侧） | −9.5° | 🟡 中（受 `MAX_BANK 5.5°` 之外的单点注入 + 圆角平滑限制） | R1 部分关闭（位置/方向已正，幅度待调） |
+| G4 | **Karussell 断面** | 帧级等效 20.5° 单平面（注入 15° + base 5.5°）；R3 起混凝土带与 μ 降只覆盖**内板 5.2 m**（x∈[−7,−1.8]），外侧保持沥青 | **内板 30°（`gut 30°` 混凝土板）+ 外沥青更平（沥青）** | 内板 −9.5°（单平面模型限制）；「内板/外沥青」两段结构 R3 已对，幅值仍为等效 | 🟡 中（内板真 30° 需把 bank 从帧级单值升级为横断面函数并同步地形/路肩/护栏 = R4） | R3 部分关闭（结构已正，幅值留 R4） |
 | G5 | Karussell s | 20 675 m → **几何曲率峰 11 957 m**（官方 km 12.04，真实半径 33.1 m） | 12 040 m（官方 km） | 官方 km 标记与几何弧长有 ~80 m 体系差，几何峰已落在真实 Karussell 位置 | — | R1 已关闭 |
 | G6 | **cornerData 的 s / 弯向** | R2 重写 35 弯：s 取 OSM named way 段内的几何曲率峰，L/R 取曲率符号；`Steilstrecke` 由旧 `Klostertal 2` 正名 | 73 弯 / 约 35–40 个有命名 | 官方 km 与几何 s 存在 ±100–450 m 系统差（见 §6.2），以几何为准；R1 直接用官方 km 当 s，导致多处弯位错位且方向与线形相反（如 Aremberg 3 345→**3 736 R**） | 🟢 低 | R2 已关闭 |
 | G7 | 弯道表规模 | NORTH_CORNERS 35（官方命名弯全覆盖）/ SUED 10 | 73（命名约 40） | 官方 73 弯口径含细分/组合弯；命名弯 35 条齐全 | 🟢 低 | R1 已关闭 |
@@ -120,3 +120,28 @@
 | V102 相对判据 | ratio<0.5 单一判据 | **penBase>0.05 → <0.5×；0.04–0.05 → <0.8×** | 真实高程叠加起跳唇后 s=3 060 ratio=0.632、pen=0.027 m；绝对契约仍 <0.06 m |
 
 **回归**：`npx tsc --noEmit` 无错；`npx vitest run` **27 文件 324 测试全过**；`npm run build` 通过（5.29 s）。
+
+
+## 7. R3 断面与姿态修正记录（2026-12-31）
+
+**事实核对（多源）**
+- de.wikipedia（Nordschleife）：`Die Betonplatten im inneren Teil sind gut 30° überhöht, der äußere Teil ist flacher und asphaltiert.` → 内混凝土板 ~30°，外沥青更平。
+- nring.info（Caracciola-Karussell）：`the outside of the turn remains flat and paved with standard asphalt`；内板 `steep gradient`、`series of individual concrete slabs`。
+- 二手汇总（Instagram/Porsche 注释）：`banking is commonly described as being around 30–33 degrees, depending on how the angle is measured`。
+- 结论：旧代码注释「30° 系中文误传、真实 17–18.5°」不准确 —— 30° 说的是**内混凝土板**，外沥青更平；帧级单一 `bank` 取 20.5° 是两段断面的工程等效（不是内板真值）。**不把整面调到 30°**（那会让外沥青也 30°，与原文相反）。
+
+**实施**
+1. `src/track/nordschleife.ts`：新增 `KARUSSELL_SLAB_EDGE = -1.8`（唯一真源：内板 x∈[−7, −1.8]，宽 5.2 m）；更正 KARR 注释（引文 + 等效说明）；`KARR.bank` 数值不动（15°）。
+2. `src/render/Track.ts`：Karussell 混凝土带列从 `x∈[−7, +7]` 收窄为 `x∈[−7, KARUSSELL_SLAB_EDGE]`，u 按 14 m 参考宽映射（`u_max = 5.2/14 ≈ 0.3714`）保持板缝/骨料密度；detail repeat U = 5.2/6。
+3. `src/track/surface.ts`：`gripAt` 的「Karussell 混凝土 μ −10%」只在**内板带**（`lateral ≤ KARUSSELL_SLAB_EDGE`，0.4 m 柔化）生效；外沥青不降（之前整条 14 m 都降）。实测比值：`gripAt(KARUSSELL_S, −4.5) / gripAt(KARUSSELL_S, +4.0) = 0.9`。
+4. `src/core/Drive.ts`：视觉 roll 上限跟随路面横坡 —— 仅当 `|bank| > 0.12 rad`（>6.9°，只有 Karussell 20.5° 触发）时 `rollLimit = min(0.45, |surfTilt| + 0.06)`；普通弯（≤5.5°）与压路肩场景上限仍 `0.16`（B3 契约不变）。车在 Karussell 上视觉侧倾由 9.2°（被 0.16 钳）→ ≈20.5°（实测状态 `roll = 0.324 rad` @ 6 帧，收敛 ≈0.36）。
+5. `tests/road_crown.test.ts`：`gripAt(KARUSSELL_S, 0) < 1` 改为「内板 −4.5 / 外沥青 +4.0 比值 = 0.9」（旧断言对应整宽降 μ，R3 后中心已是沥青）。
+
+**验证**
+- `npx tsc --noEmit` 0 错；`npx vitest run` **324/324**；`npm run build` 通过。
+- 真实浏览器（960×540、low、swiftshader）：`window.__game.drive.state.roll` 在 Karussell = 0.324（侧视 0.327），Döttinger 直道 = 0；截图 `audit/visual-scan-r3/`：chase 见车在深色沥青上、左侧内板白混凝土带与红白路缘；orbit 见车体明显随坡侧倾 + 白色内板只在内侧。控制台错误 0。
+
+**遗留（R4）**
+1. 横断面函数 `bankAt(s, lateral)`：内板 30°（`lateral ∈ [−7, −1.8]`）、外沥青 0–5°，需同步：surfaceHeight 断面、`buildRibbon`/肩/路缘/护栏/terrainHeight 的 bank 项、Drive 的局部 bank（help 项按车所在 lateral 取）。
+2. 护栏缓冲区 `MODERN_CENTERS` 对齐真实缓冲区（R2 起挂起）。
+3. 最大上坡 12.9% → 18%（DEM 25–30 m 在 Caracciola→Hohe Acht 段只有 13.8%，需更高分辨率 DEM 或官方剖面数据）。
