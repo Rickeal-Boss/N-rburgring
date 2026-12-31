@@ -937,7 +937,7 @@ export class Drive {
     // help = −sign(curv)·sign(bank)：内倾（sign 相反）⇒ help=+1 恒帮助（普通弯 |bank|≤5.5°，
     // +≤0.94 m/s²）；**V40 off-camber（反倾斜）注入段 sign 相同 ⇒ help=−1 恒减抓地**
     // （读作「反斜易滑/转向过度」——纽北 Hocheichen/Eschbach/Pflanzgarten/Brünnchen 标志）。
-    // V39 Karussell 混凝土内坡 30°（s≈20675，内倾）⇒ help=+1，g·sin(30°)=4.9 m/s² 侧向支撑
+    // V39 Karussell 混凝土内坡（真实几何 s=KARUSSELL_S≈11957；注入 15°+基础横坡≈20°，内倾）⇒ help=+1
     // （掉入陡坡 AC 式拟真）。直道/起点 bank≈0 ⇒ help 项为 0，对 0-100/转弯半径回归无影响。
     const bankAbs = Math.abs(bank);
     const help = bankAbs > 1e-6 && (f.curvature ?? 0) !== 0 ? -Math.sign(f.curvature ?? 0) * Math.sign(bank) : 0;
@@ -1107,7 +1107,7 @@ export class Drive {
     // f.grade = 中心差分 dy/ds = sin(坡度角)；重力沿坡分量 g·sin α = g·grade。
     // 方向恒沿 ±s（重力只随坡向、不随车头）；乘 sign(v) 使掉头/倒车符号正确，
     // v=0 静止不滑（简化，无坡道溜车模型）。纽北 |grade|max≈0.072 ⇒ ≤0.71 m/s²，
-    // 直道标定段（s=17200）|grade|≈0.0083 ⇒ ≈0.08 m/s²，落在 0-100/制动回归容差内。
+    // 真实直道标定段 s=18350 |grade|≈0.003（旧合成 17200 作废）⇒ 重力项 ≤0.1 m/s²，落在回归容差内。
     a -= GRAVITY * f.grade * Math.sign(v);
 
     let vNext = v + a * dt;

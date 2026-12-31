@@ -2,10 +2,12 @@
  * 纽博格林北环（Nordschleife）逐弯物理数据 · 纯数据层（零 three / 零 Drive 依赖）
  *
  * 面向「玩家获得接近真实的驾驶体验 + 刹车点提示」，向 Assetto Corsa 式路线物理靠拢。
- * 数据来源：赛道实况调研（探针）报告 + 权威公开参考（Nordschleife 官方路段表）。
- *   · 42 个官方命名弯的**覆盖**：Antoniusbuche → Döttinger Höhe（见 NORTH_CORNERS）。
- *   · s 位置按报告公里数标记映射为弧长（km×1000 ≈ 米，标注 authority='estimate'）；
- *     唯一权威值：Karussell = ADAC 激光 15 300 m（authority='official'）。
+ * 数据来源：赛道实况调研（探针）报告 + 权威公开参考（Nordschleife 官方路段表）
+ *   + R1 真实 OSM 几何（relation 38566，20.83km）曲率峰重标定。
+ *   · 35 个命名弯（Sabine-Schmitz → Hohenrain，见 NORTH_CORNERS）。
+ *   · R2：s 与 L/R 按真实 OSM 几何逐段重落位 —— 每个弯取 relation 38566 中**同名 way 段**内
+ *     主弯的曲率峰（s）与该峰符号（>0 左弯）；官方 km 标记与本几何各段长度有 ±100–450 m 差
+ *     （OSM 追踪 vs 官方里程），以几何为准，名称沿用官方。Karussell 取 KARUSSELL_S=11957。
  *   · Döttinger Höhe 为 2 135 m 直道（方向 'S'，targetSpeedKmh=电子限速，无刹）。
  *   · brakeDistanceM 由「入弯前刹车距离」推导：从该弯典型入弯速度（approachKmh）以
  *     1.1g ABS 减速度刹到 targetSpeedKmh 的纯制动距离（见 brakeM），null=无需刹。
@@ -15,7 +17,7 @@
  *   不改其文件；Drive.ts 通过 nextCornerAt 消费刹车点提示。
  */
 
-import { TRACK_LENGTH } from './nordschleife';
+import { TRACK_LENGTH, KARUSSELL_S } from './nordschleife';
 
 /** 数据权威度 */
 export type CornerAuthority = 'official' | 'estimate' | 'unconfirmed';
@@ -63,65 +65,69 @@ function brakeM(approachKmh: number, targetKmh: number): number | null {
 }
 
 /**
- * 42 官方命名弯覆盖（Antoniusbuche → Döttinger Höhe），行驶方向沿 +s。
- * s 按报告公里数映射（km×1000 ≈ 米）；Karussell 用 ADAC 权威 15300m。
+ * 35 个官方命名弯覆盖（Antoniusbuche → Döttinger Höhe），行驶方向沿 +s。
+ * s 按官方公里数映射（km×1000 ≈ 米）并由真实 OSM 几何曲率峰校准；Karussell 用 KARUSSELL_S。
  * 每个弯的 approachKmh/targetKmh 取权威公开参考的弯道特性，经 brakeM 派生出
  * 入弯刹车距离（保守、物理一致）。无法精确定位的弯 s 仍按 km 标记近似。
  */
 export const NORTH_CORNERS: readonly CornerInfo[] = [
-  // ── 起终线 → Hatzenbach ──────────────────────────────────────────────
-  { name: 'Antoniusbuche', s: 500, direction: 'R', type: 'fast', brakeDistanceM: brakeM(180, 165), targetSpeedKmh: 165, curb: 'raised', gradeBank: 'flat', authority: 'estimate' },
-  { name: 'Tiergarten', s: 1000, direction: 'R', type: 'medium', brakeDistanceM: brakeM(165, 125), targetSpeedKmh: 125, curb: 'raised', gradeBank: 'flat', authority: 'estimate' },
-  { name: 'Hohenrain', s: 1500, direction: 'L', type: 'medium', brakeDistanceM: brakeM(150, 115), targetSpeedKmh: 115, curb: 'raised', gradeBank: 'flat', authority: 'estimate' },
-  // ── Hatzenbach 高速盲弯组 ─────────────────────────────────────────────
-  { name: 'Hatzenbach 1', s: 2100, direction: 'R', type: 'fast-blind', brakeDistanceM: brakeM(150, 140), targetSpeedKmh: 140, curb: 'raised', gradeBank: 'downhill', authority: 'estimate' },
-  { name: 'Hatzenbach 2', s: 2400, direction: 'L', type: 'fast-blind', brakeDistanceM: brakeM(145, 125), targetSpeedKmh: 125, curb: 'raised', gradeBank: 'downhill', authority: 'estimate' },
-  { name: 'Hocheichen', s: 3000, direction: 'R', type: 'medium', brakeDistanceM: brakeM(140, 120), targetSpeedKmh: 120, curb: 'raised', gradeBank: 'flat', authority: 'estimate' },
-  { name: 'Quiddelbacher Höhe', s: 3700, direction: 'L', type: 'crest', brakeDistanceM: brakeM(145, 125), targetSpeedKmh: 125, curb: 'raised', gradeBank: 'crest', authority: 'estimate' },
-  // ── Flugplatz 高速段 ──────────────────────────────────────────────────
-  { name: 'Flugplatz 1', s: 4400, direction: 'R', type: 'fast', brakeDistanceM: brakeM(165, 150), targetSpeedKmh: 150, curb: 'raised', gradeBank: 'flat', authority: 'estimate' },
-  { name: 'Flugplatz 2', s: 4900, direction: 'L', type: 'fast', brakeDistanceM: brakeM(160, 140), targetSpeedKmh: 140, curb: 'raised', gradeBank: 'flat', authority: 'estimate' },
-  { name: 'Schwedenkreuz', s: 5500, direction: 'L', type: 'fast', brakeDistanceM: brakeM(150, 128), targetSpeedKmh: 128, curb: 'raised', gradeBank: 'flat', authority: 'estimate' },
-  // ── Aremberg → Fuchsröhre 盲谷段 ─────────────────────────────────────
-  { name: 'Aremberg', s: 6400, direction: 'R', type: 'medium', brakeDistanceM: brakeM(135, 105), targetSpeedKmh: 105, curb: 'raised', gradeBank: 'flat', authority: 'estimate' },
-  { name: 'Fuchsröhre 1', s: 7200, direction: 'R', type: 'blind-dip', brakeDistanceM: brakeM(150, 135), targetSpeedKmh: 135, curb: 'raised', gradeBank: 'dip', authority: 'estimate' },
-  { name: 'Fuchsröhre 2', s: 7600, direction: 'L', type: 'blind-dip', brakeDistanceM: brakeM(145, 125), targetSpeedKmh: 125, curb: 'raised', gradeBank: 'dip', authority: 'estimate' },
-  { name: 'Fuchsröhre 3', s: 8000, direction: 'R', type: 'blind-dip', brakeDistanceM: brakeM(140, 120), targetSpeedKmh: 120, curb: 'raised', gradeBank: 'dip', authority: 'estimate' },
-  // ── Adenauer Forst → Wehrseifen 慢速林间段 ────────────────────────────
-  { name: 'Adenauer Forst', s: 8600, direction: 'L', type: 'medium', brakeDistanceM: brakeM(135, 110), targetSpeedKmh: 110, curb: 'raised', gradeBank: 'flat', authority: 'estimate' },
-  { name: 'Metzgesfeld', s: 9400, direction: 'L', type: 'medium', brakeDistanceM: brakeM(125, 100), targetSpeedKmh: 100, curb: 'raised', gradeBank: 'downhill', authority: 'estimate' },
-  { name: 'Kallenhard', s: 10000, direction: 'R', type: 'medium-hairpin', brakeDistanceM: brakeM(115, 85), targetSpeedKmh: 85, curb: 'raised', gradeBank: 'downhill', authority: 'estimate' },
-  { name: 'Wehrseifen', s: 10600, direction: 'R', type: 'hairpin', brakeDistanceM: brakeM(110, 75), targetSpeedKmh: 75, curb: 'raised', gradeBank: 'valley', authority: 'estimate' },
-  { name: 'Ex-Mühle', s: 11200, direction: 'L', type: 'medium', brakeDistanceM: brakeM(120, 95), targetSpeedKmh: 95, curb: 'raised', gradeBank: 'flat', authority: 'estimate' },
-  // ── Bergwerk → Kesselchen 谷底段 ──────────────────────────────────────
-  { name: 'Bergwerk', s: 11800, direction: 'R', type: 'medium', brakeDistanceM: brakeM(120, 100), targetSpeedKmh: 100, curb: 'raised', gradeBank: 'flat', authority: 'estimate' },
-  { name: 'Kesselchen', s: 12500, direction: 'L', type: 'medium', brakeDistanceM: brakeM(130, 110), targetSpeedKmh: 110, curb: 'raised', gradeBank: 'flat', authority: 'estimate' },
-  { name: 'Klostertal 1', s: 13200, direction: 'R', type: 'medium', brakeDistanceM: brakeM(130, 110), targetSpeedKmh: 110, curb: 'raised', gradeBank: 'flat', authority: 'estimate' },
-  { name: 'Klostertal 2', s: 13600, direction: 'L', type: 'medium', brakeDistanceM: brakeM(125, 105), targetSpeedKmh: 105, curb: 'raised', gradeBank: 'flat', authority: 'estimate' },
-  // ── Karussell（权威值）→ Hohe Acht ────────────────────────────────────
+  // ── 起终线（T13，s=0 在 Sabine 前）→ Hatzenbach ─────────────────────────
+  // R2 说明：s 与 L/R 全部按真实 OSM 几何（relation 38566 的 53 个命名 way 区间）重新落位：
+  // 每个弯取「同名 way 段内主弯的曲率峰」，方向取该峰符号（>0 左弯）。官方 km 标记与本几何
+  // 存在 ±100–450 m 的分段长度差（OSM 追踪 vs 官方里程），故以几何为准、名称沿用官方。
+  { name: 'Sabine-Schmitz-Kurve', s: 90, direction: 'L', type: 'medium', brakeDistanceM: brakeM(140, 85), targetSpeedKmh: 85, curb: 'raised', gradeBank: 'downhill', authority: 'official', note: '起终线后第一弯（2021 命名，T13 左弯；R≈22m）' },
+  { name: 'Hatzenbach 1', s: 684, direction: 'L', type: 'fast', brakeDistanceM: brakeM(180, 140), targetSpeedKmh: 140, curb: 'raised', gradeBank: 'downhill', authority: 'official', note: 'Hatzenbach 段首左弯（R≈103m）' },
+  { name: 'Hatzenbach 2', s: 880, direction: 'R', type: 'medium', brakeDistanceM: brakeM(145, 115), targetSpeedKmh: 115, curb: 'raised', gradeBank: 'downhill', authority: 'official', note: 'Hatzenbach-Geschlägel 双右（872/892）' },
+  { name: 'Hocheichen', s: 1348, direction: 'R', type: 'medium', brakeDistanceM: brakeM(140, 100), targetSpeedKmh: 100, curb: 'raised', gradeBank: 'crest', authority: 'official', note: '右小弯上盲顶（R≈44m）' },
+  // ── Flugplatz → Schwedenkreuz 高速段 ──────────────────────────────────
+  { name: 'Quiddelbacher Höhe', s: 2120, direction: 'R', type: 'crest', brakeDistanceM: brakeM(160, 140), targetSpeedKmh: 140, curb: 'raised', gradeBank: 'crest', authority: 'estimate', note: 'B257 桥台地顶（直线起伏）' },
+  { name: 'Flugplatz 1', s: 2184, direction: 'R', type: 'fast', brakeDistanceM: brakeM(175, 150), targetSpeedKmh: 150, curb: 'raised', gradeBank: 'flat', authority: 'official', note: '高速右弯（R≈70m，桥/起飞点）' },
+  { name: 'Schwedenkreuz', s: 2990, direction: 'L', type: 'fast', brakeDistanceM: brakeM(200, 175), targetSpeedKmh: 175, curb: 'raised', gradeBank: 'crest', authority: 'official', note: '高速左弯越顶（R≈585m，几乎全油门）' },
+  { name: 'Aremberg', s: 3736, direction: 'R', type: 'medium-hairpin', brakeDistanceM: brakeM(150, 75), targetSpeedKmh: 75, curb: 'raised', gradeBank: 'downhill', authority: 'official', note: '下坡右急弯（R≈52m）' },
+  // ── Fuchsröhre → Adenauer Forst 盲谷段 ───────────────────────────────
+  { name: 'Fuchsröhre 1', s: 4272, direction: 'L', type: 'fast', brakeDistanceM: brakeM(190, 150), targetSpeedKmh: 150, curb: 'raised', gradeBank: 'dip', authority: 'official', note: '高速左弯入谷（R≈85m，谷底 −10%）' },
+  { name: 'Fuchsröhre 2', s: 4444, direction: 'R', type: 'fast', brakeDistanceM: brakeM(160, 130), targetSpeedKmh: 130, curb: 'raised', gradeBank: 'dip', authority: 'estimate' },
+  { name: 'Fuchsröhre 3', s: 4656, direction: 'L', type: 'blind-dip', brakeDistanceM: brakeM(150, 115), targetSpeedKmh: 115, curb: 'raised', gradeBank: 'dip', authority: 'estimate', note: '谷底后左弯（R≈101m）' },
+  { name: 'Adenauer Forst', s: 5108, direction: 'L', type: 'medium', brakeDistanceM: brakeM(140, 75), targetSpeedKmh: 75, curb: 'raised', gradeBank: 'flat', authority: 'official', note: '慢速左弯（R≈30m）+ 紧跟右弯 5156–5188' },
+  { name: 'Metzgesfeld', s: 5720, direction: 'L', type: 'medium', brakeDistanceM: brakeM(130, 100), targetSpeedKmh: 100, curb: 'raised', gradeBank: 'downhill', authority: 'official', note: '左弯（R≈156m）' },
+  { name: 'Kallenhard', s: 6396, direction: 'R', type: 'medium-hairpin', brakeDistanceM: brakeM(120, 75), targetSpeedKmh: 75, curb: 'raised', gradeBank: 'downhill', authority: 'official', note: '下坡右弯（R≈37m）' },
+  { name: 'Wehrseifen', s: 7328, direction: 'L', type: 'hairpin', brakeDistanceM: brakeM(110, 55), targetSpeedKmh: 55, curb: 'raised', gradeBank: 'valley', authority: 'official', note: '全线最紧弯（左，R≈20m），下坡入谷' },
+  { name: 'Breidscheid', s: 7830, direction: 'L', type: 'medium', brakeDistanceM: brakeM(110, 80), targetSpeedKmh: 80, curb: 'raised', gradeBank: 'valley', authority: 'official', note: '左弯（R≈43m）；s≈7.88 km 为全线最低点（≈335 m MSL）' },
+  { name: 'Ex-Mühle', s: 8032, direction: 'R', type: 'medium', brakeDistanceM: brakeM(110, 75), targetSpeedKmh: 75, curb: 'raised', gradeBank: 'uphill', authority: 'official', note: '右弯出谷（R≈31m，+6%）' },
+  // ── Lauda-Links → Kesselchen 谷底/爬坡段 ─────────────────────────────
+  { name: 'Bergwerk', s: 8836, direction: 'R', type: 'medium', brakeDistanceM: brakeM(125, 85), targetSpeedKmh: 85, curb: 'raised', gradeBank: 'flat', authority: 'official', note: '右弯（R≈41m）；Lauda 1976 事故处' },
+  { name: 'Kesselchen', s: 10388, direction: 'R', type: 'fast', brakeDistanceM: brakeM(170, 140), targetSpeedKmh: 140, curb: 'raised', gradeBank: 'uphill', authority: 'official', note: '高速上坡段（R≈150m，可全油门）' },
+  { name: 'Klostertal 1', s: 11180, direction: 'R', type: 'medium', brakeDistanceM: brakeM(140, 100), targetSpeedKmh: 100, curb: 'raised', gradeBank: 'uphill', authority: 'official', note: '右弯（R≈80m）' },
+  { name: 'Steilstrecke', s: 11532, direction: 'R', type: 'medium-hairpin', brakeDistanceM: brakeM(130, 75), targetSpeedKmh: 75, curb: 'raised', gradeBank: 'downhill', authority: 'official', note: '原名 Klostertal 2；OSM 分段名 Steilstrecke（右弯 R≈34m）' },
+  // ── Karussell → Hohe Acht ────────────────────────────────────────────
   {
-    name: 'Karussell', s: 15300, direction: 'L', type: 'banked-hairpin',
+    name: 'Karussell', s: KARUSSELL_S, direction: 'L', type: 'banked-hairpin',
     brakeDistanceM: brakeM(90, 45), targetSpeedKmh: 45,
     curb: 'banked-concrete', gradeBank: 'banked-in', authority: 'official',
-    note: 'ADAC 激光 15300m 权威值'
+    note: 'Caracciola-Karussell：真实左弯 210° 发卡，内混凝土坡约 17–18.5°；s=几何曲率峰（R≈33m）'
   },
-  { name: 'Hohe Acht', s: 16100, direction: 'R', type: 'medium-hairpin', brakeDistanceM: brakeM(110, 80), targetSpeedKmh: 80, curb: 'raised', gradeBank: 'uphill', authority: 'estimate' },
-  { name: 'Wippermann', s: 16800, direction: 'L', type: 'medium-hairpin', brakeDistanceM: brakeM(110, 85), targetSpeedKmh: 85, curb: 'raised', gradeBank: 'flat', authority: 'estimate' },
-  { name: 'Eschbach', s: 17400, direction: 'L', type: 'medium', brakeDistanceM: brakeM(125, 105), targetSpeedKmh: 105, curb: 'raised', gradeBank: 'downhill', authority: 'estimate' },
-  // ── Brünnchen → Pflanzgarten 盲跳段 ──────────────────────────────────
-  { name: 'Brünnchen 1', s: 18100, direction: 'R', type: 'medium', brakeDistanceM: brakeM(115, 90), targetSpeedKmh: 90, curb: 'raised', gradeBank: 'flat', authority: 'estimate' },
-  { name: 'Brünnchen 2', s: 18400, direction: 'L', type: 'medium', brakeDistanceM: brakeM(110, 85), targetSpeedKmh: 85, curb: 'raised', gradeBank: 'flat', authority: 'estimate' },
-  { name: 'Pflanzgarten 1', s: 18800, direction: 'R', type: 'blind-crest', brakeDistanceM: brakeM(110, 80), targetSpeedKmh: 80, curb: 'raised', gradeBank: 'crest', authority: 'estimate' },
-  { name: 'Pflanzgarten 2', s: 19200, direction: 'L', type: 'blind-crest', brakeDistanceM: brakeM(105, 75), targetSpeedKmh: 75, curb: 'raised', gradeBank: 'crest', authority: 'estimate' },
-  { name: 'Schwalbenschwanz', s: 19700, direction: 'R', type: 'medium', brakeDistanceM: brakeM(115, 95), targetSpeedKmh: 95, curb: 'raised', gradeBank: 'flat', authority: 'estimate' },
-  { name: 'Galgenkopf', s: 20200, direction: 'R', type: 'medium', brakeDistanceM: brakeM(130, 110), targetSpeedKmh: 110, curb: 'raised', gradeBank: 'uphill', authority: 'estimate' },
-  // ── Döttinger Höhe 2135m 直道（环绕跨过起终线，回到 Antoniusbuche） ──
+  { name: 'Hohe Acht', s: 12960, direction: 'R', type: 'medium', brakeDistanceM: brakeM(120, 75), targetSpeedKmh: 75, curb: 'raised', gradeBank: 'uphill', authority: 'official', note: '右弯（R≈64m）；北环最高点（≈617 m MSL）' },
+  { name: 'Wippermann', s: 13360, direction: 'L', type: 'medium', brakeDistanceM: brakeM(140, 95), targetSpeedKmh: 95, curb: 'raised', gradeBank: 'downhill', authority: 'official', note: '左弯（R≈83m，−8% 下坡）' },
+  { name: 'Eschbach', s: 13692, direction: 'R', type: 'medium', brakeDistanceM: brakeM(130, 90), targetSpeedKmh: 90, curb: 'raised', gradeBank: 'downhill', authority: 'official', note: '右弯（R≈62m）' },
+  // ── Brünnchen → Pflanzgarten 跳台段 ──────────────────────────────────
+  { name: 'Brünnchen 1', s: 14160, direction: 'R', type: 'medium', brakeDistanceM: brakeM(130, 95), targetSpeedKmh: 95, curb: 'raised', gradeBank: 'downhill', authority: 'official', note: '右弯（R≈104m）' },
+  { name: 'Brünnchen 2', s: 14324, direction: 'R', type: 'medium', brakeDistanceM: brakeM(120, 85), targetSpeedKmh: 85, curb: 'raised', gradeBank: 'uphill', authority: 'official', note: '右弯（R≈54m，出弯上坡）' },
+  { name: 'Eiskurve', s: 14648, direction: 'L', type: 'medium', brakeDistanceM: brakeM(130, 90), targetSpeedKmh: 90, curb: 'raised', gradeBank: 'uphill', authority: 'official', note: '左弯（R≈45m）' },
+  { name: 'Pflanzgarten 1', s: 15220, direction: 'R', type: 'blind-crest', brakeDistanceM: brakeM(140, 90), targetSpeedKmh: 90, curb: 'raised', gradeBank: 'crest', authority: 'official', note: '右弯（R≈41m，跳台前）' },
+  { name: 'Pflanzgarten 2', s: 15624, direction: 'L', type: 'blind-crest', brakeDistanceM: brakeM(120, 95), targetSpeedKmh: 95, curb: 'raised', gradeBank: 'crest', authority: 'official', note: 'Sprunghügel / Stefan-Bellof-S（跳台组合，左弯 R≈86m）' },
+  { name: 'Schwalbenschwanz', s: 16448, direction: 'R', type: 'medium', brakeDistanceM: brakeM(130, 95), targetSpeedKmh: 95, curb: 'raised', gradeBank: 'flat', authority: 'official', note: '右弯（R≈76m）' },
+  { name: 'Kleines Karussell', s: 16868, direction: 'L', type: 'banked', brakeDistanceM: brakeM(110, 75), targetSpeedKmh: 75, curb: 'banked-concrete', gradeBank: 'banked-in', authority: 'official', note: 'Mini-Karussell（小卡鲁索，左弯 R≈34m）' },
+  { name: 'Galgenkopf', s: 17232, direction: 'R', type: 'medium', brakeDistanceM: brakeM(130, 85), targetSpeedKmh: 85, curb: 'raised', gradeBank: 'uphill', authority: 'official', note: '右弯（R≈43m）' },
+  // ── Döttinger Höhe 2135 m 直道（17.8–20.0 km）→ 回到 T13 ──────────────
   {
-    name: 'Döttinger Höhe', s: 20600, direction: 'S', type: 'straight',
+    name: 'Döttinger Höhe', s: 17780, direction: 'S', type: 'straight',
     brakeDistanceM: null, targetSpeedKmh: 240,
-    curb: 'none', gradeBank: 'flat', authority: 'estimate',
-    note: '2135m 直道；加速段，无刹'
-  }
+    curb: 'none', gradeBank: 'flat', authority: 'official',
+    note: '2135 m 直道（OSM 段 17.8–20.0 km）；加速段，无刹'
+  },
+  { name: 'Antoniusbuche', s: 19460, direction: 'R', type: 'fast', brakeDistanceM: brakeM(180, 165), targetSpeedKmh: 165, curb: 'raised', gradeBank: 'flat', authority: 'official', note: '高速微右 kink（R>400m，几乎直线）' },
+  { name: 'Tiergarten', s: 20116, direction: 'L', type: 'medium', brakeDistanceM: brakeM(165, 120), targetSpeedKmh: 120, curb: 'raised', gradeBank: 'flat', authority: 'official', note: '左弯（R≈122m）' },
+  { name: 'Hohenrain', s: 20476, direction: 'R', type: 'chicane', brakeDistanceM: brakeM(150, 90), targetSpeedKmh: 90, curb: 'raised', gradeBank: 'flat', authority: 'official', note: 'R-L 减速弯（20476 R R≈34m / 20548 L R≈45m）' }
 ];
 
 /**

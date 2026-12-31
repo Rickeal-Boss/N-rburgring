@@ -14,7 +14,7 @@ import { MS_TO_KMH } from '../src/config/physics';
 
 const HZ = 120;
 const DT = 1 / HZ;
-const STRAIGHT_S = 17200; // Döttinger Höhe 直道（drive_model 同口径）
+const STRAIGHT_S = 18350; // Döttinger Höhe 直道（drive_model 同口径）
 
 function makeInput(): DriveInput {
   return { ...IDLE_INPUT };

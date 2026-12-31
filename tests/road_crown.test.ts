@@ -23,7 +23,7 @@ import { clamp } from '../src/util/math';
 const HZ = 120;
 const DT = 1 / HZ;
 /** 无 bank 直道（实测 |f.right.y|=0，up.y≈1，见探针） */
-const STRAIGHT_S = 17200;
+const STRAIGHT_S = 18350;
 
 function makeInput(): DriveInput {
   return { ...IDLE_INPUT };

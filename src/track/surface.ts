@@ -497,7 +497,7 @@ export function surfaceHeight(s: number, lateral: number): number {
  * 赛道局部抓地乘数（AC 式材质 μ 分区 + 赛车线 + 修补面差异）。
  * 返回乘数（基 1.0 = 干燥沥青），Drive 的 μ = tyreMu·shoulderFactor·gripAt(s,lat)。
  *
- * · Karussell 混凝土内坡（s≈20675）：μ 降 10%（混凝土干 0.5-0.7 < 沥青 0.6-0.8，数据深查），
+ * · Karussell 混凝土内坡（真实几何 s=KARUSSELL_S≈11957，旧合成 20675 作废）：μ 降 10%（混凝土干 0.5-0.7 < 沥青 0.6-0.8，数据深查），
  *   渐变 60→80m 防跳变；
  * · 赛车线橡胶积碳带（|lat|<2.6）：μ +2%（光头胎压积碳线抓地略升，AC 式 racing line）；
  * · 修补面/新旧沥青差异：沿 s 低频空间噪声 ±3%（老旧翻新段 μ 有差异）。

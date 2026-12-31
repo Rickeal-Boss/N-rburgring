@@ -25,7 +25,7 @@ const DT = 1 / HZ;
  * 用 AutoPilot 只做**车道保持**（cruise 200 ⇒ 恒满油门、弯道限速不介入），
  * 这样纵向加速/制动不被「不转向就上护栏」污染；断言的量仍全部来自 Drive。
  */
-const STRAIGHT_S = 17200;
+const STRAIGHT_S = 18350;
 
 function makeInput(): DriveInput {
   return { ...IDLE_INPUT };

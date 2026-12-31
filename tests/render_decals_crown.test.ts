@@ -63,7 +63,7 @@ describe('R-BUG1 刹车痕/赛车线拱度抬升', () => {
 
   it('刹车痕横向带（|lat|=0.8）中心抬升显著 > 基础（原缺陷区）', () => {
     // 无 bank 直道：center crown=0.12、|lat|=0.8 处 ≈0.118，原贴花比路面低 ~0.098
-    const s = 17200; // 与 road_crown.test STRAIGHT_S 同源（无 bank）
+    const s = 18350; // 与 road_crown.test STRAIGHT_S 同源（无 bank）
     const lat = 0.8;
     const lift = crownHeightAt(s, lat) + LIFT_BRAKE;
     expect(lift).toBeGreaterThan(0.1); // 修复后抬升 >10cm（原只 2cm）

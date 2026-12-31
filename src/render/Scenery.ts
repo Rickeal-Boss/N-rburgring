@@ -2055,8 +2055,11 @@ export class Scenery {
       ruinParts.push(paintGeo(boxAt(1.4, 1.0, 6.6, s + 2.5, lateral, 5.5), 1, 1, 1));
       ruinParts.push(paintGeo(boxAt(1.0, 3.0, 4.0, s - 4, lateral + side * 3, 0), 1, 1, 1));
     }
-    // 观赛点看台：北环 Brünnchen（18250）/ Aremberg（6400）/ Schwalbenschwanz（19700）、
-    // 南环 Müllenbach（3505）。V11 参数化 buildGrandstand（看台+旗杆+观众），V13 扩到 3 北环观赛点。
+    // 观赛点看台（R1 真实赛道重标定，官方 km 表 + 真实 OSM 几何净空探针）：
+    // 北环 Aremberg（官方 3.345km，s=3345）/ Brünnchen（14.179km，s=14220）/ Schwalbenschwanz
+    // （16.935km，s=16980）、南环 Müllenbach（3505）。V11 参数化 buildGrandstand（看台+旗杆+观众）。
+    // ⚠ 旧合成 s=6400/18250/19700 随几何替换作废（真实几何下 6400 是 Kallenhard 发夹 R≈40m，
+    //   16935 处看台足迹距路仅 12m；新 s 均由足迹净空探针 ≥14.9m 选出）。
     if (L > 15000) {
       // V32 Brünnchen 桥（s=18000 谷底）：横跨赛道石桥，车从桥下穿过（读作纽北标志性
       // 赛道穿越结构）。全部并入 ruinParts（stone + 顶点色），0 新增 mesh/材质/DC/贴图。
@@ -2065,9 +2068,9 @@ export class Scenery {
       // 「从桥下过」不同——隧道是「穿隧道内」：两侧墙 + 顶梁形成封闭感）。全部并入
       // ruinParts（stone + 顶点色），0 新增 mesh/材质/DC/贴图。只北环（L>15000 门控）。
       this.buildNorthTunnel(ruinParts);
-      this.buildGrandstand(group, ruinParts, rnd, 18250);
-      this.buildGrandstand(group, ruinParts, rnd, 6400);
-      this.buildGrandstand(group, ruinParts, rnd, 19700);
+      this.buildGrandstand(group, ruinParts, rnd, 14220);
+      this.buildGrandstand(group, ruinParts, rnd, 3345);
+      this.buildGrandstand(group, ruinParts, rnd, 16980);
     } else if (L < 15000) {
       this.buildGrandstand(group, ruinParts, rnd, 3505);
     }

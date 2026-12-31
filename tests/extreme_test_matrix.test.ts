@@ -26,7 +26,7 @@ const HZ = 120;
 const DT = 1 / HZ;
 const L = getTrack().length;
 /** 无 bank 直道（纵向标定段，实测 |f.right.y|=0，up.y≈1） */
-const STRAIGHT_S = 17200;
+const STRAIGHT_S = 18350;
 
 function makeInput(): DriveInput {
   return { ...IDLE_INPUT };

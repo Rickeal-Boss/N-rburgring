@@ -15,7 +15,7 @@ import { clamp } from '../src/util/math';
 
 const HZ = 120;
 const DT = 1 / HZ;
-const STRAIGHT_S = 17200;
+const STRAIGHT_S = 18350;
 
 function makeInput(): DriveInput {
   return { ...IDLE_INPUT };

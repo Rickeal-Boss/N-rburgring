@@ -114,7 +114,7 @@ describe('V76 路肩剖面 · 渲染/物理同源（唯一真源 shoulderSurface
 
   it('8.85→11.6：|render − (surfaceHeight − center.y)| < 1e-6（crown=0 段）', () => {
     const track = getTrack();
-    for (const s of [0, 5000, 10000, 17200]) {
+    for (const s of [18350, 18500, 18700, 18800]) {
       const f = track.at(s);
       expect(f.right.y).toBe(0); // 四断面均无 bank ⇒ crown=0、right.y=0
       for (const lat of [8.85, 9.0, 9.4, 9.75, 10.1, 11.0, 11.6]) {
@@ -127,7 +127,7 @@ describe('V76 路肩剖面 · 渲染/物理同源（唯一真源 shoulderSurface
 
   it('8.4 处 = KERB_LIP（与路缘分支连续、不塌）', () => {
     const track = getTrack();
-    for (const s of [0, 5000, 10000, 17200]) {
+    for (const s of [18350, 18500, 18700, 18800]) {
       const f = track.at(s);
       expect(surfaceHeight(s, 8.4) - f.center.y).toBeCloseTo(KERB_LIP, 9);
       // 8.4 两侧连续（路缘平台 → 混合带起点）
@@ -149,7 +149,7 @@ describe('V76 路肩剖面 · 渲染/物理同源（唯一真源 shoulderSurface
     //    不是同一个用例的余波。
     // 断言（∈ (0, 0.17]）与扫描步长一个字节未动：本条治的是**超时**，不是断言。
     const track = getTrack();
-    for (const s of [0, 5000, 10000, 17200]) {
+    for (const s of [18350, 18500, 18700, 18800]) {
       const f = track.at(s);
       for (const lat of [8.4, 8.6, 8.8]) {
         const d = surfaceHeight(s, lat) - f.center.y - shoulderSurfaceY(lat);
@@ -171,7 +171,7 @@ describe('V76 路肩剖面 · 渲染/物理同源（唯一真源 shoulderSurface
   it('全程连续无 Y 台阶（8.0→13.2 @0.1mm 扫描，单步 <1e-3）', () => {
     // ⚠ 0.1mm × 5.2m × 4 s 值 ≈ 20.8 万次 surfaceHeight（其中 ~30% 经 terrainHeight/gridInterp），
     //   实测 ~5.3s 逼近 vitest 默认 5s 超时 ⇒ 显式放宽到 30s（不改断言/扫描，只防机器负载误杀）。
-    for (const s of [0, 5000, 10000, 17200]) {
+    for (const s of [18350, 18500, 18700, 18800]) {
       let prev = surfaceHeight(s, 8.0);
       for (let lat = 8.0 + 1e-4; lat <= 13.2; lat += 1e-4) {
         const y = surfaceHeight(s, lat);
@@ -185,7 +185,7 @@ describe('V76 路肩剖面 · 渲染/物理同源（唯一真源 shoulderSurface
 
   it('路肩带内 surfaceHeight 单调外降（无台阶/翻边）', () => {
     const track = getTrack();
-    const s = 17200; // 无 bank 直道
+    const s = 18350; // 无 bank 直道
     let prev = surfaceHeight(s, 8.4);
     for (let lat = 8.5; lat <= SHOULDER_OUTER + 1e-9; lat += 0.1) {
       const y = surfaceHeight(s, lat);
@@ -196,7 +196,7 @@ describe('V76 路肩剖面 · 渲染/物理同源（唯一真源 shoulderSurface
   });
 
   it('8.4 处 surfaceHeight 与路缘顶连续（KERB_LIP 平台 → 土路肩起点）', () => {
-    const s = 17200;
+    const s = 18350;
     const yIn = surfaceHeight(s, 8.4 - 1e-6);
     const yOut = surfaceHeight(s, 8.4 + 1e-6);
     expect(Math.abs(yOut - yIn)).toBeLessThan(1e-3);
@@ -205,7 +205,7 @@ describe('V76 路肩剖面 · 渲染/物理同源（唯一真源 shoulderSurface
   it('|x|≤24 起伏恒 0 不破（8.4→13.0 剖面不含地形起伏项）', () => {
     // 同 s 下 11.6 处物理 = center.y + shoulderY（地形起伏在 |x|≤24 恒 0）
     const track = getTrack();
-    for (const s of [0, 5000, 10000, 17200]) {
+    for (const s of [18350, 18500, 18700, 18800]) {
       const f = track.at(s);
       expect(Math.abs(surfaceHeight(s, 11.6) - (f.center.y + SHOULDER_Y_OUTER))).toBeLessThan(1e-9);
     }

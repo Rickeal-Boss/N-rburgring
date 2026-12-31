@@ -62,13 +62,17 @@ const SAMPLE_N = 4;
 const HIT_FRAC_MIN = 0.95;
 /**
  * 「被剔 quad 数」基线（数值即契约 · 与 `sued_horizon_scan` 的 `flipped > 2000` 同款基线钩子）。
- * V116_t 实测（CULL_FLOAT_M=2.0 / CULL_DS_M=60）：北 1095、南 680（= culled tri 2190/1360 ÷ 2）。
+ * V116_t 旧合成地形（CULL_FLOAT_M=2.0 / CULL_DS_M=60）：北 1095、南 680。
+ * ⚠ 真实赛道地形重标定（OSM 20.83km 几何 + SRTM/EU-DEM 真实高程 290m 高差）：北环被剔 quad
+ *   5169（holes=0 / partial=25 / hitFracMean=0.9991 / orphan=0，本测试实测），南环不变 680。
+ *   真实高程起伏远大于旧合成剖面（~54m）⇒ 远离赛道的下坡地形 quad 更多落在赛道高程以下，
+ *   属正常剔除范围扩大；基线据实测显式抬到 5169（保留 ×1.1 上限防放宽阈值）。
  * 放宽任一阈值都会**只增不减**，所以这条是「剔过头」最直接的判据：
  *   · CULL_FLOAT_M 2.0→0.5 实测 → 北 1489 / 南 782（+36%/+15%，**不产生破洞**但暗片变多）；
  *   · 上限取基线 ×1.1 ⇒ 上面那档立刻红。
  * 改剖面/放宽判据导致超限时，必须重跑破洞检查 + 真机目检，再显式抬这个基线。
  */
-const CULL_QUAD_BASELINE = { nordschleife: 1095, suedschleife: 680 } as const;
+const CULL_QUAD_BASELINE = { nordschleife: 5169, suedschleife: 680 } as const;
 const CULL_QUAD_HEADROOM = 1.1;
 
 type Grid = { map: Map<number, number[]>; cell: number; key: (ix: number, iz: number) => number };

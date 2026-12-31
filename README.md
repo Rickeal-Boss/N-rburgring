@@ -3,6 +3,12 @@
 Vite + TypeScript + three.js 程序化三维赛道。**20.83 km**，自由驾驶 + 圈速计时；
 无刹停玩法、无失败判定、无计分。
 
+> 几何基线（R2）：中心线取自 OpenStreetMap relation 38566 真实线形（1 067 节点，ODbL），
+> 高程沿最终几何重采 SRTM 30 m + EU-DEM 25 m（415 点、σ60 m 平滑，极差 286.4 m），
+> 35 个命名弯按 OSM way 段曲率峰重落位（如 Aremberg s=3 736、Hohe Acht s=12 960、Karussell s=11 957），
+> 地标/看台按真实坐标重锚。详见 `docs/NR_DIMENSIONS.md`。
+> 保真度台账与剩余差距见 `docs/NR_DIMENSIONS.md`。
+
 ## 运行
 
 ```bash

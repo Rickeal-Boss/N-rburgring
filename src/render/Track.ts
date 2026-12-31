@@ -1697,7 +1697,7 @@ export class Track {
      * 在 Karussell 满坡段（s∈[20600,20750]，core 20645-20705 满 30° + 两端 50m blend）
      * 叠一条独立混凝土带（buildRangeRibbon，+0.015m 抬升 + polygonOffset 防 z-fight），
      * 读作「碗底是混凝土、其余沥青」。+1 DC / +1 小纹理 / ~150 tri，P0 可忽略。
-     * ⚠ 用 KARUSSELL_S 权威值（几何 20675），勿用 cornerData km 标签（15300）。 */
+     * ⚠ 用 KARUSSELL_S 权威值（真实几何曲率峰 11957；旧合成 20675 作废）。 */
     {
       const concTex = karussellConcreteTexture(anisotropy);
       this.textures.push(concTex);
@@ -3394,8 +3394,9 @@ export class Track {
     const L = track.length;
     const isNorth = L > 15000;
 
-    // 观赛点（北环 Brünnchen/Aremberg/Schwalbenschwanz、南环 Müllenbach，V13 同源）
-    const spectators = isNorth ? [6400, 18250, 19700] : [3505];
+    // 观赛点（北环 Aremberg 3.345km / Brünnchen 14.179km / Schwalbenschwanz 16.935km，R1 真实几何
+    // 重标定与 Scenery.buildGrandstand 同源；南环 Müllenbach 3505）
+    const spectators = isNorth ? [3345, 14220, 16980] : [3505];
     // V24 挡墙段（北环 Döttinger Höhe + [13070,13710]、南环 [5680,6330]）
     const hoardSegs: [number, number][] = isNorth
       ? [

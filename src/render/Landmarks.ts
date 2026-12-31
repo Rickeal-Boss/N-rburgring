@@ -162,22 +162,21 @@ export interface Placement {
  * （沿 s 跨 ±105m）、横向只占「前脸凸出 37m / 后身 77m」⇒ 实测内缘 112.9m，远离路面。
  */
 const NORDSCHLEIFE_PLACEMENTS: readonly Placement[] = [
-  // ── 大门 ×2（近景，跨路，高配 + castShadow）
+  // ── 大门 ×2（近景，跨路，高配 + castShadow；真实几何实测两处曲率 <1e-4 直道）
   { kind: 'gate', s: 2400, lateral: 0, scale: 1, yaw: 0, sink: -0.9, castShadow: true },
   { kind: 'gate', s: 13200, lateral: 0, scale: 1, yaw: 0, sink: -0.9, castShadow: true },
-  // ── 城堡塔群 ×3（远景，低配，不投影）
-  // C3（V-A 起伏后）：塔群在横坡上（外侧地形比内侧低 2~3m），flat 基座若只下沉 0.6m
-  // 会在远侧翼墙端头悬空 1.5~1.75m（probe 实测）。按足迹最低点反解 sink 加深到
-  // 「远侧触地、近侧埋入横坡」——近侧埋深 1.4~3.2m 是横坡 flat 基座的代价（读作
-  // 建筑嵌进山坡，非悬空）。塔群基座 y=40 咬合门楼 massTop=44，sink 只整体平移。
-  // ⚠ C4 修复（本轮）：翼墙**实际 y∈[0,29] 触地**（旧「翼墙基座 y=40 不触地」是误判，
-  // 那是钟楼 clock.baseY=40）。翼墙横向延伸至 ±WING_CROP_X×scale，落在下坡侧更低地形，
-  // 外端悬空 0.43~1.98m（6/6 处探针实测）。`groundFootprintHalf`/`foundationBuckets`
-  // 已扩到 ±WING_CROP_X 覆盖翼墙：基座顶面随底座、底面埋入翼墙地形最低点之下。
-  { kind: 'castle', s: 5200, lateral: 70, scale: 0.9, yaw: 0, sink: -2.4, castShadow: false },
-  { kind: 'castle', s: 9800, lateral: -70, scale: 0.9, yaw: 0, sink: -2.3, castShadow: false },
-  { kind: 'castle', s: 17800, lateral: 70, scale: 1.0, yaw: 0, sink: -1.2, castShadow: false },
-  // ── 主殿 ×1（远景，低配，不投影；前脸转向路心）
+  // ── 城堡塔群 ×3（远景，低配，不投影；s 均按真实 OSM 20.83km 几何重标定）
+  // R1 真实赛道重标定（旧合成 s=5200/9800/17800 随几何替换作废）：
+  //  · Aremberg（官方 km 3.345，真实弯心）右弯外侧：s=3345 lat=+70，实测足迹净空 25m、地形跨度 2.3m；
+  //  · Hohe Acht（官方 km 13.388，北环最高点）左弯外侧：s=13388 lat=-70，净空 26m、跨度 7.1m；
+  //    ⚠ 旧 s=5200 在真实几何上是 Wehrseifen 发夹（R≈57m），lat=+70 的足迹距另一段路仅 43m
+  //    < 塔群半宽 51m ⇒ 会与路面/护栏相撞，已移走。
+  //  · Nürburg 城堡（真实 OSM way 31010481「Nürburg (Ruine)」）：投影到真实几何 s=19767、
+  //    横向 +584m（赛道外侧山坡）；scale 1.6 使其在 580m 外仍能读出塔群剪影（实测足迹净空 484m）。
+  { kind: 'castle', s: 3345, lateral: 70, scale: 0.9, yaw: 0, sink: -2.4, castShadow: false },
+  { kind: 'castle', s: 13388, lateral: -70, scale: 0.9, yaw: 0, sink: -2.4, castShadow: false },
+  { kind: 'castle', s: 19767, lateral: 584, scale: 1.6, yaw: 0, sink: -1.2, castShadow: false },
+  // ── 主殿 ×1（远景，低配，不投影；前脸转向路心；Döttinger Höhe 末段 s=19500 直道外侧）
   // C3：s=19500 lat150 处地形向远离路一侧急降（前段 min −14.33 / 后段 min −15.56），
   // sink −1.2 时后段（低矮后排）悬空 ~1.9m。加深到 −2.8：前段（可见主立面）埋 0.5m+
   // 触地，后排远处残余悬空 ≤0.3m（后段是 30m 低排，藏在高 96m 前脸之后）。

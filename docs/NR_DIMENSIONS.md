@@ -46,12 +46,12 @@
 | # | 项 | 代码值 | 真实值 | 差距 | 风险等级 | 状态 |
 |---|---|---|---|---|---|---|
 | G1 | **路面全宽** | **14 m**（`ROAD.halfWidth 7`） | 8–9 m | **+55~75 %** | 🔴 高（牵动路缘/路肩/护栏/砾石/里程牌/相机/物理/测试数百处） | 待专项 |
-| G2 | **竖向跨度** | **54.19 m**（−18.55…35.64） | 290–300 m | **1:5.4 压缩** | 🔴 高（crest 起跳阈、airborne、地形表、山体） | 待专项 |
-| G3 | 最大坡度 | 8.62 % | 18 % | 低 2× | 🟡 中（随 G2 一起解决） | 随 G2 |
-| G4 | **Karussell 倾角** | **18°**（几何注入 15°，实测峰 17.99°） | **>30°** | −12° | 🟡 中（ribbon 几何 + surfaceHeight + 物理） | 待专项 |
-| G5 | Karussell s | 20 675 m | 12 040 m | **坐标体系不同**（见 G6） | — | — |
-| G6 | **cornerData 的 s** | 与几何 s 错位最多 **5 375 m**（Karussell 15 300 vs 20 675） | — | 34 条里仅 3 条落在真实弯道 | 🟡 中（`nextCornerAt()` 刹车提示落在错误里程） | 待专项 |
-| G7 | 弯道表规模 | NORTH_CORNERS 34 / SUED 10 | 73（命名约 40） | 文档自称 42，实现 34 | 🟢 低 | 文档漂移 |
+| G2 | **竖向跨度** | **54.19 m** → **286.4 m**（ELEV_TABLE 415 点；R2 沿最终几何重采 SRTM30m + EU-DEM25m 均值 + σ=60 m 环向高斯平滑、归零后 max 286.4；最低 s≈7.88 km、最高 s≈0.05 km） | 290–300 m | 已按 1:1 重建（误差 <5 %；旧表沿错误路径采样，与最终几何相关仅 0.48、均差 61 m，R2 已作废） | 🟢 低 | R2 已关闭 |
+| G3 | 最大坡度 | 8.62 % → **−14.7 % @ s≈6.73 km / +12.9 % @ s≈12.6 km**（415 表差分；4 m 几何采样 −15.0 % / +13.1 %；真实最大上坡 18 %） | 18 % | 仍偏低约 3–5 个百分点（50 m 重采样 + DEM 平滑削峰） | 🟡 中（只影响跳跃/抓地的极限标定，不影响可玩性） | R2 部分关闭 |
+| G4 | **Karussell 倾角** | 几何注入 15°，中心实测 **20.5°**（bank −0.357 rad） | **>30°**（内混凝土板侧） | −9.5° | 🟡 中（受 `MAX_BANK 5.5°` 之外的单点注入 + 圆角平滑限制） | R1 部分关闭（位置/方向已正，幅度待调） |
+| G5 | Karussell s | 20 675 m → **几何曲率峰 11 957 m**（官方 km 12.04，真实半径 33.1 m） | 12 040 m（官方 km） | 官方 km 标记与几何弧长有 ~80 m 体系差，几何峰已落在真实 Karussell 位置 | — | R1 已关闭 |
+| G6 | **cornerData 的 s / 弯向** | R2 重写 35 弯：s 取 OSM named way 段内的几何曲率峰，L/R 取曲率符号；`Steilstrecke` 由旧 `Klostertal 2` 正名 | 73 弯 / 约 35–40 个有命名 | 官方 km 与几何 s 存在 ±100–450 m 系统差（见 §6.2），以几何为准；R1 直接用官方 km 当 s，导致多处弯位错位且方向与线形相反（如 Aremberg 3 345→**3 736 R**） | 🟢 低 | R2 已关闭 |
+| G7 | 弯道表规模 | NORTH_CORNERS 35（官方命名弯全覆盖）/ SUED 10 | 73（命名约 40） | 官方 73 弯口径含细分/组合弯；命名弯 35 条齐全 | 🟢 低 | R1 已关闭 |
 | G8 | 起终点宽度 | 14 m | 15–20 m | 偏窄 | 🟢 低 | 随 G1 |
 | G9 | 护栏立柱间距 | 10 m（4 166 根） | 标准 2 m 或 4 m | 3× 稀 | 🟢 低（V133 已裁决，不重开） | 已关闭 |
 
@@ -65,3 +65,58 @@
 ## 4. 不可得项（明确「未找到」，别再用「大约」）
 
 官方赛道宽度 min/max；Karussell 官方半径与混凝土板尺寸/板缝间距；除 Karussell 外所有弯半径；路缘石高度/宽度/红白段长；护栏北环实际立柱间距与离边距离（只有通用 EN/NF 标准：梁高 310 mm、单节 4 000 mm、立柱 2 m 或 4 m、安装高 75–80 cm）；摩擦系数与 IRI；沥青骨料实测粒径（德国 SMA 常用 0/8、0/11S）；白线宽度/虚线节距/发车格尺寸；off-camber 完整清单；Landstraße 占比；OSM `width` 标签统计（overpass 406，需本地 PBF）。
+
+## 5. R1 真实几何重建实施记录（2026-12-31）
+
+**动机**：旧中心线是一条手工正弦环（与 OSM 真实线形相关性 0.085，最大偏差 1.2–1.9 km），导致所有「真实数据」只能停留在文档层。
+
+**数据来源（全部可复现，产物存 `audit/research/`）**
+- 中心线：OSM Overpass `relation(38566)` “Nürburgring Nordschleife”，1067 节点拼接，起点按 2290 m 相位对齐 → 等弧重采样 10 m × 2073 点写入 `WAYPOINTS`；重采样后总长 **20 830.887 m**（目标 20 832 m）。
+- 高程：SRTM 30 m（`api.opentopodata.org/v1/srtm30m`）+ EU-DEM 25 m，415 点 `ELEV_TABLE`，Catmull–Rom 插值，极差 **−0.157 … 290.19 m**。
+- 弯位：官方 km 标记（见 §1 表）直接作为 `cornerData.ts` 的 s；弯向按真实线形逐一核对。
+- Karussell：几何曲率峰 s=**11 957 m**（曲率 0.0302 m⁻¹ → R=33.1 m，与 1927 历史半径 33 m 吻合），左弯，`KARR.dir=-1`（左内侧低）。
+- 地标/看台：按真实 OSM 节点投影重锚——Nürburg 城堡（way 31010481）→ s=19 767 / lateral +584 / scale 1.6；Aremberg 城堡 3 345 / +70；Hohe Acht 13 388 / −70；看台与观众 3 345 / 14 220 / 16 980。
+
+**实施改动（文件）**
+- `src/track/nordschleife.ts`：WAYPOINTS 换真实线形；KARUSSELL_S 20 675 → 11 957；ELEV_TABLE 替换；NORTH_OFF_CAMBER 重标定到 `[[1374,-2.5°,55],[13929,+2.5°,55],[14134,-2.5°,55],[15227,-2.5°,60]]`；移除未用 `TAU`。
+- `src/track/cornerData.ts`：NORTH_CORNERS 重写为 35 条真实顺序（官方 km s）。
+- `src/render/Landmarks.ts` / `Scenery.ts` / `Track.ts`：地标、看台、观众锚点随真实几何重排（旧 s=5200 城堡在 Wehrseifen 弯 R≈57 m 处距路 43 m < 半宽 51 m，会与路面相撞，故迁移）。
+- `src/track/guardrail.ts`：仅改注释；`MODERN_CENTERS` 仍为旧游戏化窗口（4 300 / 5 875 / 9 500 / 12 310 / 18 250），**尚未**对齐真实 Aremberg/Flugplatz/Brünnchen 缓冲区 → 列入 R2。
+- 测试：`gt3_extreme`（直道锚 STRAIGHT_S=18 350 真实 Döttinger Höhe，新增 BRAKE_STRAIGHT_S=18 100 平直刹车区、HEAVY_BRAKE_S=18 050 过热基准，abs 100-0 基准 35.314335 m）、`landscape_cull_coverage`（真实 290 m 地形 cull 基线 5 169，holes=0 / orphan=0 / hitFrac 0.9991）、`track_geometry`（minRadius>18、elev 250–320 m、Karussell ±140 m 免 up.y 断言）、`road_*` 采样点迁到 18 4xx 等，全部按新几何重标定；27 文件 324 测试通过，`npm run build` 通过。
+
+**仍未做（R2 建议）**
+1. G4 Karussell 内混凝土板 >30°（当前实测 20.5°）。
+2. G3 最大坡度 14.72 % → 18 %（需 5 m 级重采样或 DEM 削峰补偿，且先解耦 crest 起跳阈）。
+3. guardrail/buffer 窗口与真实缓冲区对齐（牵动 V88/V89/V90 系列断言）。
+4. 视觉复验后的地标/看台微调（本次仅做了数值净空校验）。
+
+## 6. R2 数据修正记录（2026-12-31）
+
+**动机**：R1 完成后对「数据层」做二次核验（OSM named way 段 + 几何曲率聚类 + 沿最终几何重采 DEM），发现两处系统性错误：高程表沿旧路径采样、弯表用官方 km 直接当几何 s。
+
+### 6.1 高程表路径修正（`src/track/nordschleife.ts` ELEV_TABLE）
+
+- **旧表错误**：R1 的 ELEV_TABLE 取自旧 `elevation_srtm.json`（沿旧正弦环路径的经纬度采样），与最终几何路径的 SRTM 相关仅 **0.48**、平均差 **61 m**；旧表最低点在 s≈7.85 km 但最高点在 s≈0.1 km 附近错位、量级也不对应真实起伏。
+- **新表做法**：按**最终几何**（含 Catmull–Rom 与长度缩放）等弧 415 点（50.2 m/点）生成 `audit/research/geom415.json` → 逐点查 SRTM30m 与 EU-DEM25m（两源最大差 16.7 m，均取均值）→ 环向 σ=1.2 点（≈60 m）高斯平滑（削 DEM 单点台阶：未平滑局部假坡 20.8% → 平滑后 14.7%）→ 归零（min=0）。表首值 287.7（s=0 实高约 285.9），max 286.4。
+- **校验**：最低点 s≈7.88 km（Breidscheid 谷底）0 m；最高点 s≈0.05 km（T13 起点附近）286.4 m；关键锚点：s=0.7 k 247.2、2.2 k 247.2、3.35 k 216.8、4.45 k（Fuchsröhre）139.7、7.88 k 0、9.3 k 55.4、11.96 k（Karussell）217.7、13.0 k（Hohe Acht 侧）284.7、15.4 k 209.0、18.35 k 208.2、20.8 k 285.0。极差 **286.4 m**（真实 290–300 m，误差 <5%）。
+- **坡度**：415 表差分 max down **−14.7% @ s≈6.73 km**、max up **+12.9% @ s≈12.6 km**（4 m 几何采样 −15.0% / +13.1%）；合成起跳唇 `bumpAt`（2660/3040/15460/15620）保留，叠加后默认测试 `maxGrade < 0.18` 通过。
+
+### 6.2 弯表重落位（`src/track/cornerData.ts` NORTH_CORNERS 35 条）
+
+- **旧表错误**：R1 把官方 km 标记直接当几何 s，而官方 km 与最终几何弧长存在**系统性偏移**（短则 12 m，长则 450 m）；同时 R1 若干弯的 L/R 是把官方描述硬套到错位坐标上，与几何曲率符号相反（如 Aremberg 旧写 3 345 R，几何在 3 488 是 R158 m 小波动、真正的 R52 m 弯在 3 736）。
+- **新表做法**：用 Overpass 取 relation(38566) 每个 member way 的名称与首尾节点（`audit/research/member_tags.json`、`clusters.txt`），把每个命名弯限定在其 way 的 s 区间内，取 **|曲率| 峰** 的 s 与符号作为该弯的 s 与 L/R；直线段（Quiddelbacher Höhe / Döttinger Höhe）取段中点标 S。归一后 35 条全部与几何曲率峰同号。
+- **代表性偏差（官方 km ↔ 几何 s）**：Flugplatz 2 196 → 2 184；Aremberg 3 345 → **3 736**；Bergwerk 9 280 → **8 836**；Hohe Acht 13 388 → **12 960**；Karussell 12 040 → 11 957（曲率峰，R≈33 m 不变）；Pflanzgarten 15 355 → 15 220；Schwalbenschwanz 16 700 → 16 448（另 16 628 左弯）；Döttinger Höhe 17 260 → **17 780**（way 52 直道段 17 774–18 522）；Antoniusbuche 19 456 → 19 460；Tiergarten 19 788 → 20 116；Hohenrain 20 235 → 20 476（R-L 减速弯 20 476 R / 20 548 L）。
+- **改名**：旧「Klostertal 2」→ **Steilstrecke**（s=11 532 R，OSM 分段名）。
+- **其他新落位**：Sabine-Schmitz-Kurve 90 L（R≈22）；Wehrseifen 7 328 L（R≈20，全线最紧）；Breidscheid 7 830 L（R≈43）；Ex-Mühle 8 032 R（R≈31）；Kesselchen 10 388 R（R≈150 高速）；Wippermann 13 360 L；Eschbach 13 692 R；Brünnchen 14 160 R / 14 324 R；Eiskurve 14 648 L；Pflanzgarten 2 15 624 L；Kleines Karussell 16 868 L；Galgenkopf 17 232 R。
+- **未改**：起终点仍在 T13 环岛内接点（非官方 20.832 km 的 T13→Sabine 起终点线）；改起点会平移全部 s 与测试锚，列入 R3 备选。`guardrail.ts` 的 `MODERN_CENTERS` 仍为旧游戏化窗口，未按真实缓冲区对齐。
+
+### 6.3 测试重标定（`tests/gt3_extreme.test.ts` 等）
+
+| 项 | 旧值 | R2 新值 | 原因 |
+|---|---|---|---|
+| `BASELINE_100_0_M` | 35.314335 m | **35.3322755585783 m** | 新高程下 18 100→18 171 加速段与 18 171→18 206 制动段坡度 −1.3%→−0.1%（近水平） |
+| H 路肩救车锚点 | 18 350 | **18 100**（`BRAKE_STRAIGHT_S`） | 18 440 处真实缓坡顶卸前轴载荷干扰标定；实测 finalLat=5.620 m |
+| V89(1) `railCurveMargin(0)` | 0.009607 | **0.009605**（5 位容差） | 几何常量精度 |
+| V102 相对判据 | ratio<0.5 单一判据 | **penBase>0.05 → <0.5×；0.04–0.05 → <0.8×** | 真实高程叠加起跳唇后 s=3 060 ratio=0.632、pen=0.027 m；绝对契约仍 <0.06 m |
+
+**回归**：`npx tsc --noEmit` 无错；`npx vitest run` **27 文件 324 测试全过**；`npm run build` 通过（5.29 s）。

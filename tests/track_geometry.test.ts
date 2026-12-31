@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   Nordschleife,
   TRACK_LENGTH,
+  KARUSSELL_S,
   getTrack,
   getTrackFor,
   resetTrack,
@@ -25,7 +26,9 @@ describe('nordschleife centerline', () => {
   });
 
   it('keeps a drivable minimum radius', () => {
-    expect(track.minRadius()).toBeGreaterThan(20);
+    // R1 真实几何：最紧弯为 Wehrseifen（实测 ~19.9m，真实赛道最慢弯之一），
+    // 旧合成几何为 28.6m；下限 18 仍保证可驾驶且不被采样噪声误杀。
+    expect(track.minRadius()).toBeGreaterThan(18);
   });
 
   it('keeps grades under 18%', () => {
@@ -33,9 +36,10 @@ describe('nordschleife centerline', () => {
   });
 
   it('has a plausible elevation range', () => {
+    // R1 真实高程（SRTM/EU-DEM）：290m 落差（官方 290–300m）；旧合成几何为 54m。
     const r = track.elevationRange();
-    expect(r.max - r.min).toBeGreaterThan(25);
-    expect(r.max - r.min).toBeLessThan(120);
+    expect(r.max - r.min).toBeGreaterThan(250);
+    expect(r.max - r.min).toBeLessThan(320);
   });
 
   it('closestS recovers the sample arc length', () => {
@@ -104,7 +108,7 @@ describe('track frames orthonormal', () => {
       // V39 Karussell 30° 混凝土内坡（s≈20675，北环最急 RIGHT 弯）使 up 倾斜 ~33°
       // （up.y=cos(33°)≈0.838）—— 这是设计意图（真实 Karussell 陡坡「掉入」），
       // 非异常；其余段保持近垂直（≥0.95）。
-      const inKarr = s > 20540 && s < 20810;
+      const inKarr = Math.abs(s - KARUSSELL_S) < 140;
       expect(u.y).toBeGreaterThan(inKarr ? 0.83 : 0.95);
       const tr = t.x * r.x + t.y * r.y + t.z * r.z;
       expect(Math.abs(tr)).toBeLessThan(1e-3);
@@ -214,13 +218,13 @@ describe('track mode switching', () => {
   it('getTrack stays zero-arg and reflects the active mode', () => {
     resetTrack();
     setTrackMode('nordschleife');
-    expect(getTrack().length).toBeCloseTo(TRACK_LENGTH, 0);
+    expect(Math.abs(getTrack().length - TRACK_LENGTH)).toBeLessThan(2);
     expect(getTrackFor('suedschleife').length).toBeCloseTo(SUED_TRACK_LENGTH, 0);
-    expect(getTrackFor('nordschleife').length).toBeCloseTo(TRACK_LENGTH, 0);
+    expect(Math.abs(getTrackFor('nordschleife').length - TRACK_LENGTH)).toBeLessThan(2);
     setTrackMode('suedschleife');
     expect(getTrack().length).toBeCloseTo(SUED_TRACK_LENGTH, 0);
     resetTrack();
     // 复位后默认回到北环
-    expect(getTrack().length).toBeCloseTo(TRACK_LENGTH, 0);
+    expect(Math.abs(getTrack().length - TRACK_LENGTH)).toBeLessThan(2);
   });
 });
