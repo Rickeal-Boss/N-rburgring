@@ -1251,6 +1251,25 @@ export class Scenery {
      *   R(y) = 1.9·(5.1 − (yLocal + 5.2))/3.4 是 coneA 在**平移后**该高度的半径。 */
     jitterConeRim(coneB, 1.2, 0.82, 1.0, 0.30, 0x3f8c22, 0.10, (yLocal) => 1.9 * (5.1 - (yLocal + 5.2)) / 3.4 - 0.023);
     coneB.translate(0, 5.2, 0);
+    /* R9 · 冷杉层间明暗阶跃（V119 登记的残余）：coneB 解析法线 n.y=0.55/√(0.55²+2.4²)=0.223，
+     *   coneA=1.9/√(1.9²+3.4²)=0.488 ⇒ 半球项 (1+n.y)/2 偏低 ⇒ 真机近景逐行 luma 台阶 −15.4%
+     *   （facet 峰峰 1.42）。只把 coneB 逐顶点法线 n.y 抬到 coneA 值（水平分量按单位长度重归一），
+     *   不改位置/顶点色/UV/三角/材质 ⇒ 0 tri 0 DC、不重开 V119 环缝；roughness 0.92 下高光可忽略。 */
+    {
+      const nyA = 1.9 / Math.hypot(1.9, 3.4);
+      const hNew = Math.sqrt(Math.max(0, 1 - nyA * nyA));
+      const nrm = coneB.getAttribute('normal') as THREE.BufferAttribute;
+      for (let i = 0; i < nrm.count; i++) {
+        const h = Math.hypot(nrm.getX(i), nrm.getZ(i));
+        if (h > 1e-6) {
+          const k = hNew / h;
+          nrm.setXYZ(i, nrm.getX(i) * k, nyA, nrm.getZ(i) * k);
+        } else {
+          nrm.setXYZ(i, 0, nyA, 0);
+        }
+      }
+      nrm.needsUpdate = true;
+    }
     const canopyGeo = mergeSafe([coneA, coneB]);
     /* V119 · 冷杉冠色：**顶点级竖直渐变 + jit=0**（零 tri 零 DC）。局部 y∈[1.7,6.4]。
      *   定参受两条闸门约束：面积加权压暗 ∈ −6%~−8% **且 层间比（两锥面积加权均值之比）≤1.25**。

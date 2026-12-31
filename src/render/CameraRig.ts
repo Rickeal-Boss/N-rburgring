@@ -666,15 +666,18 @@ export class CameraRig {
     pos.y = clampCameraToSurface(pos.y, cs, clat);
   }
 
-  /** R7 · 以当前相机位 (s,lat) 的表面钳 y（orbit/free 与 side 共用，同 clampFlyToSurface 口径）。 */
-  private clampCamToSurfaceAt(): void {
+  /** R7 · 以当前相机位 (s,lat) 的表面钳 y（orbit/free 与 side 共用，同 clampFlyToSurface 口径）。
+   *  R9：加 clearance 形参（默认 CAM_MIN_CLEARANCE；chase/crash 用 0.6 防横坡遮挡）。 */
+  private clampCamToSurfaceAt(clearance: number = CAM_MIN_CLEARANCE, maxLat: number = Infinity): void {
     const p = this.camera.position;
     const cs = getTrack().closestS(p.x, p.z);
     const cf = getTrack().at(cs);
     const clat =
       ((p.x - cf.center.x) * cf.right.x + (p.z - cf.center.z) * cf.right.z) /
       (cf.right.x * cf.right.x + cf.right.z * cf.right.z || 1);
-    p.y = clampCameraToSurface(p.y, cs, clat);
+    // R9：maxLat 护栏（相机离赛道中心线过远 ⇒ closestS 不可信，不钳；测试/非赛道路点安全）
+    if (Math.abs(clat) > maxLat) return;
+    p.y = clampCameraToSurface(p.y, cs, clat, clearance);
   }
 
   get isDragging(): boolean {
@@ -840,6 +843,13 @@ export class CameraRig {
     // 锚点的 +0.4m 钳位 ⇒ 相机贴地/入地、构图被整体顶起跳变。默认机位不触发、构图零变化。
     if (this.mode === 'side') {
       this.clampCamToSurfaceAt();
+    }
+    /* R9 · chase/crash 以相机自身 (s,lat) 表面钳 y（余量 0.6m）：Karussell 内板 20.5° 横坡上
+     *   chase 机位落点（车后 8.2m + 外偏 1.6m）处路面比车高 Δlat·sin20.5° ≈ 0.8–1.4m，而相机
+     *   只抬世界 +2.2m ⇒ 坡面楔入视线遮住下半车（R8 残留 ext_kar_inner_chase）。默认平地/
+     *   缓坡机位 y≈锚点+2.2m ≫ 表面+0.6m ⇒ 恒不触发、构图逐位不变。 */
+    if (this.mode === 'chase' || this.mode === 'crash') {
+      this.clampCamToSurfaceAt(0.6, 60);
     }
     // R4 · 车身姿态机位：相机 up 随车身（roll 一起倾）⇒ 视角与路面横倾对齐、座舱内壁不遮镜头
     if (bodyAttitude) this.tmpUp.set(0, 1, 0).applyQuaternion(bodyQuat!);

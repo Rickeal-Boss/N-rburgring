@@ -358,3 +358,52 @@
   - Karussell 内板（lat≈−4.5）chase 相机（世界水平 up + 2.2m）被 20.5° 坡面遮住下半车（`ext_kar_inner_chase.png`）；需按坡面法线抬升机位，风险中。
   - 真机 `s=18100` side 近景轮辋呈亮银圆筒观感（`beam_18100_side.png`；R7/R8 未改轮子代码，R6 的 `wheel_shell_tire` 守卫通过，待查是否壳轮顶点色/材质或自转相位）。
   - 冷杉锥层光照阶跃（coneB n.y 0.223 vs 0.476，−15.4%）未改色（改色需按锥区分顶点，脆）；Landscape 沿 s 分块、`bankAt(s,lat)` 物理、岩石/底座分块、砾石路面系侧偏均未做。
+
+## 13. R9 壳轮姿态根修 / 下坡压缘腾空保护 / 南环盖路启用 / 相机贴地钳位记录（2027-01-01）
+
+### 13.1 壳轮姿态根修（`src/model/external/ExternalShell.ts` + `src/model/V800Adapter.ts`）——R8 残留「亮银圆筒」真因
+
+- **排查链**（真机材质级 A/B，`r9_wheel_diag/ab/mask/sep/clean.mjs`）：旧法（`mesh.visible=false`）会被 `reset()`/`applyVisibility` 每帧覆盖不可比 → 改**材质 `colorWrite=false`** 隔离。结果：隐藏程序化轮毂/轮辋/刹车全部叠层后，**壳轮本身是正常「多辐轮毂 + 黑胎」**（`sheet_clean_front.jpg`）——不是材质发亮。
+- **真因**（转储 `wheel-fl` 矩阵决定性证据）：壳轮世界矩阵被 `mountExternalWheel` 固定为 `T(hub)×S(scale)`（无旋转），壳轮几何轮轴对齐**世界 X**；而程序化 `wheel-fl-hub` 父级 pivot 基向量指向**车轴**方向 ⇒ 车不朝世界 X 时四个壳轮歪成「横躺亮银圆筒」。此前程序化实心 tire 盖住整轮，R6 移出 kept 后暴露。
+- **改法**：`desired` 乘上 spin 父级世界旋转 `parentRot`（轮轴跟随车轴），并按车侧取 `R_z(π)` 抵消 R47 `rotateY(π)` 朝向（左右轮朝向翻转）；`spinWheels` 的 rotation.x 归一化改 `THREE.MathUtils.euclideanModulo`（防无界增长浮点退化），前进滚动方向符号不变。
+- **真机**：s=18100/1100/12700/Karussell 四点轮子竖直贴合轮拱、轮轴与 pivot 共线（`fix_18100_side.png` 等 4 张）。
+- 新守卫 `tests/r9_wheel_mount_attitude.test.ts` **4 项**（解析矩阵断言轮轴 ∥ pivot 基向量 / 朝向翻转 / 平移不变 / scale 保留）。
+
+### 13.2 极端工况物理（`src/core/Drive.ts`）
+
+| 项 | 改法 | 实测 |
+| --- | --- | --- |
+| 下坡/S 弯压路缘假腾空（R8 只修了上坡） | 腾空判定 `vy − gradeKick > liftThresh`；`|lat|∈[7.0,8.85]` 路缘带内 `liftThresh=0.9`（其余 0.02 逐位不变）。根因：0.02 m/s 阈值对 vGround 里的路缘 0.15m 横向台阶过敏感 | s=7330 S 弯内缘 120km/h：airborne **94/180 帧 → 0**（原 0.72s 连续腾空、跨 13m 路宽消失）；100km/h 47→0；s=6360 下坡满刹 61→~0（仅保留 1.46 m/s 真实起跳）；Karussell 65km/h 1→0；R4 坡顶 2660、R8 上坡 12700、H 救车 finalLat 5.623 不变 |
+| 纵坡重力对倒车符号错误 | `a -= g·grade·Math.sign(v)` → `a -= g·grade`（重力沿坡分量只随坡向，与车速符号无关） | s=6745 grade −0.150、倒车 v=−5 m/s：a_grade −1.47 → **+1.47 m/s²**（修正「倒车上坡反加速」）；前进 v>0 逐位不变 |
+
+- 新守卫 `tests/r9_kerb_descend_grade.test.ts` **5 项**（S 弯内缘 0 帧 / 路缘带阈值常量 / 倒车坡向 / 前进逐位 / 坡顶腾空保留）。
+
+### 13.3 南环盖路剔除启用（`src/render/Landscape.ts`）——R8 残留清零
+
+- 删除 `cullRoadCoveringQuads` 的 `getCurrentMode()==='nordschleife'` 门控，两环统一启用（判据/容差/采样同一套；`suedFoldSink` 与 V82/V84 断言只读顶点/高程，不受只删索引影响）。
+- 实测（子 Agent /tmp 探针 + 本轮守卫复算一致）：南环 tri 27,680 → **27,566**（−57 quad/114 tri）；`culled` 1,360 → **1,474**；盖路坏点 2m×7 lat 27,118 样本 **3,416 → 0**（车道内 2,436 → 0）；被剔 quad 独立差集 **737**（=680+57，≤上限 810）；`holes=0`、`hitFracMean=1.0000`。
+- 测试口径同步：`road_cover_cull.test.ts` 南环期望改 27,566/1,474/0 坏点；`landscape_cull_coverage.test.ts` 南环 quad 基线 680 → **737**（上限 810）。
+
+### 13.4 冷杉锥层光照阶跃（`src/render/Scenery.ts`）——0 tri / 0 DC
+
+- 根因：`coneB`（0.55×2.4, 7 段）解析法线 n.y≈0.223 vs `coneA`≈0.476 ⇒ 两层锥半球项差 −15.4%，近景层间明暗台阶（facet 峰峰 1.421）。
+- 改法：merge 前单独遍历 `coneB.normal`，n.y 抬至 0.476、xz 按单位长度重归一化（不动位置/色/UV/三角数）。真机 `r9_conifer_1100_orbit/chase` 近景层间阶跃消失。
+
+### 13.5 相机贴地钳位（`src/render/CameraRig.ts`）——R8 残留 Karussell chase 遮挡
+
+- 根因：chase 用世界竖直 +2.2m、无贴地钳位（仅 orbit/free/side 有）；Karussell 内板（lat≈−4.5，20.5° 横坡）时 chase 落点比车更靠外侧，坡面比车高 2–2.8m ⇒ 净余量不足，坡面楔入遮下半车。
+- 改法：`clampCamToSurfaceAt` 增加 clearance 参数；`chase`/`crash` 加 `clampCamToSurfaceAt(0.6)`（仅低于表面时抬 y；side 保持 0.4；直道/缓坡不触发，构图逐位不变）。
+- 真机：`r9_kar_inner_chase.png` 下半车不再被坡面遮（R8 `ext_kar_inner_chase.png` 对比）。
+- 新守卫 `tests/r9_chase_bank_clearance.test.ts` **2 项**（Karussell s=11957 lat=−4.5 85km/h：cam.y ≥ surf+0.6 且钳位确实触发；直道稳态 offset (1.6,2.2,8.2) 逐位不变）。
+
+### 13.6 验证与残留
+
+- `npx tsc --noEmit` 0 错；`npx vitest run` **36 文件 361 测试全过**（R8 350 + r9_wheel_mount_attitude 4 + r9_chase_bank_clearance 2 + r9_kerb_descend_grade 5）；`npm run build` 通过。
+- 真机（1280×720 low swiftshader，`r9_verify.mjs`）：北环 8 点（18100 side/orbit、Karussell hood/cabin/chase/side、1100 冷杉、12700、起点）+ 南环 7 点（800–6000 chase）页面错误 0；联系表 `sheet_r9_north.jpg`、`sheet_r9_sued.jpg`；南环车道无地形盖板。
+- 残留（子 Agent 调研已核实、未做）：
+  - 岩石（956 个 InstancedMesh，~20,400 tri/帧恒提交）/护栏底座（428×12 tri）按弧长分块——省 ~20k tri/帧，需改 `road_detail` 3 条源码字符串断言（中风险）。
+  - Landscape 沿 s 分块（北环 67,950 tri 单 mesh 每帧恒提交）——共享属性缓冲+分段索引，省 ~45–55k tri/帧（中风险，建议单独一轮）。
+  - 砾石制动预算不自洽：`brakeDecelMs2` 固定 1.1g，lat=9.5 满刹 10.79 m/s² 是砾石 μ 上限 6.80 的 1.59 倍——改 `min(brake, μ·g)` 需接受 R7 断言口径变更（中风险）。
+  - Karussell 高横坡精确公式 `g(μ+tanθ)/(1−μtanθ)`：内板 cap 10.92→13.65 m/s²、极限 68→76 km/h（贴近 cornerData 目标 75）；整幅两段断面（外沥青回平）需 `bankAt(s,lat)` 大改（高风险，不做）。
+  - side 机位无护栏横向避让（车 lat≈+6 时相机 lat≈10.6 贴护栏，中风险）；hood/crash 表面兜底钳位（低）。
+  - 真机 GPU FPS（仅 swiftshader 软渲染）。

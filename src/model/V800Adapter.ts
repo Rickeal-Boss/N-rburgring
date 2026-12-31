@@ -6173,8 +6173,10 @@ const R48_LAMP_TONE: boolean =
       // 钳制单帧转角并保留符号，避免高速下频闪/倒转错觉
       const step = Math.sign(raw) * Math.min(Math.abs(raw), MAX_WHEEL_STEP_PER_FRAME);
       for (const w of wheels) {
-        // 归一到 ±π，防止 rotation.x 无界增长导致的浮点精度退化
-        const next = w.spin.rotation.x - step;
+        // 归一到 ±π，防止 rotation.x 无界增长导致的浮点精度退化。
+        // R9：符号 +step（原 −step）—— mountExternalWheel 修姿态后 world = T·P0·R_x(θ+π)·S，
+        // 前进（dist>0）须 θ 递增才是轮顶向车头滚动（推导见 ExternalShell.mountExternalWheel）。
+        const next = w.spin.rotation.x + step;
         w.spin.rotation.x = THREE.MathUtils.euclideanModulo(next + Math.PI, Math.PI * 2) - Math.PI;
       }
     },

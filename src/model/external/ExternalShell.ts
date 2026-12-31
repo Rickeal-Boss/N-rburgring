@@ -574,11 +574,22 @@ export function mountExternalWheel(
   shellRoot.localToWorld(hubWorld);
   spin.position.copy(spin.parent!.worldToLocal(hubWorld.clone()));
   spin.updateMatrixWorld(true);
-  // mesh 静止时世界变换 = T(hubWorld)×S(scale)（几何是模型单位，轮半径 ~0.09 ⇒
-  // 必须带上 manifest.scale 才是 0.41m 真车轮；漏带时轮渲染成 1/4.75 小轮埋进轮拱）。
+  /* R9 姿态修复（N-rburgring「亮银圆筒/横躺轮」真因）：
+   *   旧式 desired = T(hubWorld) × S(scale) **不含任何旋转** ⇒ 壳轮几何的轮轴（X）被钉在
+   *   世界 X 轴；车只在初始朝向（车轴≈世界 X）时轮子正，驶入任意弯道后轮轴仍指世界 X，
+   *   四轮绕错误轴横躺（R6 隐藏程序化胎后才露出；真机 `s=18100` 转储 wheel-fl 基向量
+   *   bx=(0.28,−0.879,−0.387)，而车轴 = pivot 基向量 (−0.516,0,0.857)）。
+   *   修法：desired 乘 spin.parent（车轮 pivot）的世界旋转（含车身航向/pitch/roll/前轮 steer），
+   *   使几何 X 轴 = 车轴；再乘 R_z(π) 抵消下游 R47 的几何 rotateY(π)（净效应 = 原始 GLB 按
+   *   车体姿态摆放：fl/rl 轮毂面朝车左、fr/rr 朝车右，R47 注释已证原始 GLB 朝向正确）。
+   *   自转角速度随之绕车轴（spin.rotation.x 语义不变）；前进滚动方向由 spinWheels 符号保证。
+   *   ⚠ 几何是模型单位，轮半径 ~0.09 ⇒ 必须乘 manifest.scale 才是 0.41m 真车轮。 */
+  const parentRot = new THREE.Matrix4().extractRotation(spin.parent!.matrixWorld);
   const desired = new THREE.Matrix4()
-    .multiplyMatrices(new THREE.Matrix4().makeTranslation(hubWorld.x, hubWorld.y, hubWorld.z),
-      new THREE.Matrix4().makeScale(scaleFactor, scaleFactor, scaleFactor));
+    .makeTranslation(hubWorld.x, hubWorld.y, hubWorld.z)
+    .multiply(parentRot)
+    .multiply(new THREE.Matrix4().makeRotationZ(Math.PI))
+    .multiply(new THREE.Matrix4().makeScale(scaleFactor, scaleFactor, scaleFactor));
   // ⚠ 不做 decompose：spin 祖先链含多级 rotY(π) 四元数，position/quaternion/scale
   // 三元组表达不了其中的剪切成分（实测分解出 x/z 31.5× 的错缩放 = 巨型大饼轮）。
   // 直接把 local 矩阵钉在 mesh.matrix（matrixAutoUpdate=false），世界变换严格等于

@@ -1153,7 +1153,10 @@ export class Drive {
     // 方向恒沿 ±s（重力只随坡向、不随车头）；乘 sign(v) 使掉头/倒车符号正确，
     // v=0 静止不滑（简化，无坡道溜车模型）。纽北 |grade|max≈0.072 ⇒ ≤0.71 m/s²，
     // 真实直道标定段 s=18350 |grade|≈0.003（旧合成 17200 作废）⇒ 重力项 ≤0.1 m/s²，落在回归容差内。
-    a -= GRAVITY * f.grade * Math.sign(v);
+    // R9 · 倒车（v<0）不再反号：旧式乘 sign(v) 使「车头朝 +s 倒车」时重力沿坡分量反向
+    //   （s=6745 grade=−0.150、v=−5m/s：倒车上坡反而 +1.47 m/s² 加速）；v>0 与静止 v=0
+    //   逐位保持旧式（v=0 仍不溜车）。
+    a -= GRAVITY * f.grade * (v < 0 ? 1 : Math.sign(v));
 
     let vNext = v + a * dt;
     if (vNext > D.maxSpeedMs) vNext = D.maxSpeedMs;
@@ -1293,8 +1296,19 @@ export class Drive {
         // R8 · 扣掉纵坡跟随分量（gradeKick，上坡为正）：上坡贴地时 vy≈v·grade 是纵坡跟随
         //   速度、不是上抛初速（见文件顶部 R8 注释）；平路/下坡 gradeKick=0 ⇒ 原行为不变
         //   ×1.15 余量：vy 由上几帧（更大 grade/横向抬升叠加）写入，略高于当前 v·grade
+        // R9 · 路缘带下坡/S 弯小台阶保护：surfaceY 在这里含左右轮迹的**横向路缘台阶**
+        //   （0.15m，|lat|∈[7,8.85] 的 KERB_LIP），压缘横越时 vGround 先正后负，vy 保留的
+        //   那一点正值（0.1~0.5 m/s）在下降沿被误判腾空（实测 s=7330 下坡 S 弯 120km/h
+        //   压内缘 1.5s 内 94/180 帧 airborne、连续 0.72s 飞出 13m；s=6360 下坡满刹 61 帧）。
+        //   阈值：真坡顶（中心线）仍 0.02；路缘带内要求 vy−gradeKick > 0.9 m/s（≈4cm 跳高）
+        //   才起飞 ⇒ 小台阶按贴地跟随，真实强上抛（>0.9）仍保留。
+        //   ⚠ 只对**明显下坡**（grade ≤ −2%）的路缘带生效：平路压缘的小跳是现有标定（gt3 H
+        //   路肩救车 180km/h 等）的一部分，平路逐位保持 R8 基线。
+        const inKerbBand = Math.abs(st.lateral) >= 7.0 && Math.abs(st.lateral) <= 8.85;
+        const kerbDescend = inKerbBand && (f.grade ?? 0) <= -0.02;
+        const liftThresh = kerbDescend ? 0.9 : 0.02;
         const gradeKick = Math.max(0, v * (f.grade ?? 0)) * 1.15;
-        if (this.vy > 0.02 && this.vy - gradeKick > 0.02) {
+        if (this.vy > liftThresh && this.vy - gradeKick > liftThresh) {
           this.airborne = true;
           this.airTime = 0;
           this.bounceUsed = false; // 新一次腾空 ⇒ 允许一次落地反弹

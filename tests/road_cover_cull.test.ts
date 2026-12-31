@@ -133,9 +133,15 @@ describe('R8 · 盖路四边形剔除（北环地形不覆盖路面）', () => {
     expect(r.culled).toBe(10170);
   });
 
-  it('南环不启用盖路剔除（culled 1360 / tri 27,680 不变）', () => {
+  it('R9 · 南环同样启用盖路剔除：全环样本坏点 0（旧 3,416）、tri 27,566、culled 1,474', () => {
     const r = scan('suedschleife');
-    expect(r.tri).toBe(27680);
-    expect(r.culled).toBe(1360);
+    console.log(
+      `[r9_cover] 南环 tri=${r.tri} culled=${r.culled} 样本=${r.total} 坏点=${r.bad}` +
+        (r.worst ? ` 最差 s=${r.worst.s} lat=${r.worst.lat} 超 ${r.worst.over}m` : '')
+    );
+    expect(r.bad).toBe(0);
+    // 原 V116 后 27,680 / culled 1,360 → 剔 57 quad×2=114 tri / +114 culled
+    expect(r.tri).toBe(27566);
+    expect(r.culled).toBe(1474);
   });
 });

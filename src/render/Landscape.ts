@@ -631,12 +631,14 @@ export function buildLandscapeGeometryData(): {
    *     5,819 → 0（R6 每 8m 中心线口径 213 → 0）；其余地面仍覆盖被剔 quad（holes=0，
    *     见 tests/landscape_cull_coverage.test.ts）；北环被剔 quad 5043 → 5085
    *     （≤ 基线 5169×1.1=5686）。
-   *   · 南环不启用（getCurrentMode() 门控；南环有 suedFoldSink 与 V82/V84 同源断言）。
-   *   · 只删索引、不动顶点/高度/法线 ⇒ 南环、压顶、V116、翻折计数逐位不变。
-   * ⚠ 成本：采样 10,416×7=72,912 点 + 桶网格（CELL=32m）后逐 quad 查桶；实测一次性
-   *   +~120ms（本机 Node）。 */
+   *   · R9 · 南环同样启用：实测南环 27,118 样本坏点 3,416（车道内 2,436）→ 0，仅剔 57 quad
+   *     （114 tri），tri 27,680→27,566、culled 1,360→1,474、holes=0、hitFracMean=1.0000；
+   *     只删索引 ⇒ suedFoldSink / V82 / V84 断言的顶点与高程逐位不变（原文「南环不启用」）。
+   *   · 只删索引、不动顶点/高度/法线 ⇒ 压顶、V116、翻折计数逐位不变。
+   * ⚠ 成本：采样（北 10,416×7 + 南 ~4,000×7）点 + 桶网格（CELL=32m）后逐 quad 查桶；北环
+   *   一次性 +~120ms（本机 Node），南环 +~40–50ms。 */
   let outIndex = keptIndex;
-  if (getCurrentMode() === 'nordschleife') {
+  {
     const rc = cullRoadCoveringQuads(pos, keptIndex);
     outIndex = rc.index;
     culled += rc.removedQuads * 2;
