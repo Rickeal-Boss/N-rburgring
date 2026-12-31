@@ -244,3 +244,37 @@
 - T13 弯内 20624–20648 被 Sabine **col=-420** 面在数值上覆盖（>路面 0.7–1.2 m），但真实渲染 `r5_spawn_chase`（20627）画面正常（疑为被远列面/背面或 V116 剔除处理），未列入本轮修复；下轮可复核。
 - 护栏立柱弯道加密、真 W 形梁；起跳点 3040/15620 补齐；Karussell `bankAt(s,lateral)` 内板 30°；`sectionAt(s)` 分段路宽；landmarks 75k NOCULL 合批 / landscape 沿 s 分块。
 - 起点建筑群（看台/车库/塔/维修道）按旧 s=0 时代布局整体平移 SB=20667.1 至 20657–20802 直道两侧；如需严格贴合 OSM 建筑轮廓可再微调。
+
+## 10. R6 环境/车辆细节轮记录（2026-12-31）
+
+### 10.1 纠正 R5 误判：出生点 20627 / T13 弯 20620–20654 仍被地形盖路
+
+- R5 只用起点后 20668–20830 做覆盖扫描并把 `v2_spawn_chase` 里车「像在草上」当作正常；R6 用真实保留三角在 spawn（20627.1）与全段 20540–20836 逐点内插，确认 **20620–20654 共 18/149 采样点**被 Sabine 弯 `col=-220/-420` 地形面（y 281.3–281.8）盖过路面（279.4–281.0）。
+- 根因仍是跨段压顶：`col=-420` 远列顶点落到 `latNear=-93..-165`（超出 R5 的近列走廊 |lat|<45），旧规则 `MAX_COL=220` 完全放过；只放大 `MAX_COL` 而不分层会让近列误压（全量放宽压顶顶点 134→755）。
+- **R6 规则（`src/render/Landscape.ts`）**：`CROSS_CAP_MAX_COL=420`；`|col|≤220` 近列沿用 `|latNear|<45 ∧ 落差≤5`；`220<|col|≤420` 远列 `|latNear|<170 ∧ 落差≤13`；`ds>60 ∧ y>yT+0.3`；`y=min(yT, center(sNear).y−1.5)−0.2`；**仅 `getCurrentMode()==='nordschleife'` 生效**（南环保持 `landscapeVertex.y==terrainHeight`，V82/V84 断言零影响）。
+- 覆盖：北环 **223** 顶点（近列 134 + 远列 89；byCol `{-420:53,-220:29,-120:11,-60:34,-24:13,60:7,120:23,220:17,420:36}`，maxDrop 14.1 m）；南环 0。
+- 实测（`tests/start_straight_terrain_clearance.test.ts` 2 项守卫）：20560–20830 每 2 m 共 **136** 点覆盖 maxY 全部 ≤ 路面+0.3；20710 `coverMaxY 282.78 / center 283.17`；spawn 20627 `coverMaxY 279.36 / center 279.75`；`landscapeVertex(128,-420)` raw 281.58 → capped **268.95**（< at(20630).center.y−1.5）；20710 近列 ±8/±24 仍逐位 = terrainHeight。
+
+### 10.2 侧视车轮「灰白碎块/缺口」定论与修复（`src/model/V800Adapter.ts`）
+
+- **表象**：`side` 机位 4.6 m 看车轮，轮内出现一大块倾斜亮灰板、胎壁像被扒开（`v3_sabine_side` / `v4_110_side`）。R6 先误判为 tire lathe 帽面背面剔除并加了 `tireMat.side = DoubleSide`（已撤回）。
+- **逐层剥离定罪**（`audit/research/r6_wheel2..10.mjs`，把 wheel-rr-hub 子树 mesh 逐个移走 + `colorWrite` 隔离 + 截图联系表 `w10_sheet.jpg`）：
+  1. 移走**程序化胎 `轮胎 rr`**（1056 tri 实心鼓 lathe，含两枚满盘帽面 r 0→0.382，宽 0.255）后露出完整车轮（`w10_0____rr.png`）；移走其他任意件（壳轮 `wheel-rr`、制动盘、R22 轮毂、占位圈）均无改善。
+  2. 外部壳轮 `wheel-l/r.glb` 是**整轮**（不是旧注释所称「轮圈单件」）：四轮各 46,690–48,163 顶点 / 74,747–76,983 三角，轴=X（最薄 ±0.033），YZ 满 360° 完整分布，外半径 0.0946–0.0970×4.75 ≈ **0.45–0.46 m**；R64 顶点色按径向分带（实测 r<0.80R → 1.0；0.80–0.90R 过渡；>0.90R → 0.031，即外圈黑胎）。
+  3. 真因：`buildVisibilityTable` 的 `kept` 旧式 `id === 'tire'` 让程序化胎在外部壳就绪后仍可见（旧注释误以为壳轮无胎），实心鼓帽面盖住壳轮，只有壳轮凸起的部分合金面戳出胎面 → 成「亮片」。
+- **修法**：`kept` 移除 `id === 'tire'`（仍保留 hood-seam/wiper/内饰白名单）。壳就绪（`exteriorShellReady`）后 tire 材质 `visible=false`，程序化胎隐藏；壳未就绪/回滚时自动显回，兜底语义不变。零几何/贴图/DC 变更。
+- **验证**：`r6_verify3.mjs` 实测 `轮胎 fl` → `mesh.visible=true, material.visible=false`；`v5_110_side` / `v5_2990_side` 轮内亮片消失，露出完整轮毂窗/轮辋/胎圈；`v5_110_chase`、`v5_spawn_chase`（20627 出生点）正常，控制台错误 0。新守卫 `tests/wheel_shell_tire.test.ts`（3 项：四轮 GLB 完整性 + `kept` 不含 tire 且不改 side + manifest 整轮 tri 口径）。
+
+### 10.3 R6 验证汇总
+
+- `npx tsc --noEmit` 0 错；`npx vitest run` **30 文件 335 测试全过**（330 + 新 5）；`npm run build` 通过（4.04 s）。
+- 真机（1280×720 / 960×540 low swiftshader，Vite dev）：`r6_scan.mjs` 18 机位基线 + `r6_verify1/2/3` 共 30+ 截图（`audit/visual-scan-r6/`）；页面错误 0。
+- 渲染统计口径：`r6_scan` `calls 334 / tris 3,933,562`；`r6_verify2`（autoReset=false 跨 2 帧）`calls 398 / tris 4,084,558` —— 仅作相对参考，非目标机 FPS 结论。
+- 进程内子 Agent（只读调研）结论待办（未在本轮实施）：Landmarks 5 mesh `frustumCulled=false`（56,472 tri）、阔叶冠 LodSplitter `frustumCulled=false`、岩石 956 / 护栏立柱 4166 未分块、Landscape 近中列沿 s 分块；可见细节：远景石墙粗砖贴图（摩尔纹）、冷杉锥缝、起点塔/车库立面窗框卷帘、护栏 W 形法线贴图；物理：Karussell `bankAt(s,lat)` 内板 30°（G4，高风险需重标定 roll 0.324）、护栏 OBB `headingOffset` 钳 ±0.6 rad 极端甩尾残差 ~0.25 m；多视角：chase y 低通 τ≈0.12 s、坡上 up 向量（`CameraRig`）。
+
+### 10.4 残留
+
+- 压顶规则仍为参数化启发式：R6 残留采样（真实保留三角、ny>0 口径）北环 **213/2604** 被盖点（s 分桶 7000:34 / 8000:48 / 11000:33 / 12000:12 / 13000:5 / 14000:22 / 15000:17 / 16000:42；起点区 20560–20830 为 **0**），南环 120/968 未处理（南环被 mode 门控排除）。与 R5 文档「144/2604」口径不同（R5 未含 ny 过滤/采样步长差异），需后续按发卡逐段处理。
+- 壳轮半径 ≈0.45–0.46 m 大于 `manifest.wheelRadius=0.4123`（约 +10%），视觉接地/轮拱间隙是否需按壳轮重标定 `wheelRadius` 留待下一轮实测（本轮未改物理口径）。
+- 10.3 列出的子 Agent 候选（剔除/细节/物理/镜头）均未动代码。
+

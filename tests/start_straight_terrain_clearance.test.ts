@@ -41,7 +41,7 @@ function coverMaxY(
 }
 
 describe('R5 起点直道地形净空（跨段压顶）', () => {
-  it('官方线 20667.1–20831 每 2m 路面中心：地形覆盖 ≤ center.y + 0.3', () => {
+  it('T13 弯–官方线–旧切口 20560–20831 每 2m 路面中心：地形覆盖 ≤ center.y + 0.3（含出生点 20627）', () => {
     setTrackMode('nordschleife');
     const t = getTrack();
     const data = buildLandscapeGeometryData() as any;
@@ -55,7 +55,7 @@ describe('R5 起点直道地形净空（跨段压顶）', () => {
     }
     const bad: string[] = [];
     let n = 0;
-    for (let s = 20668; s <= 20830; s += 2) {
+    for (let s = 20560; s <= 20830; s += 2) {
       const f = t.at(s);
       const cx = f.center.x, cy = f.center.y, cz = f.center.z;
       const y = coverMaxY(tris, pos, cx, cz);
@@ -63,12 +63,18 @@ describe('R5 起点直道地形净空（跨段压顶）', () => {
       if (y > cy + 0.3) bad.push(`${s}:${y.toFixed(2)}>${(cy + 0.3).toFixed(2)}`);
     }
     expect(bad).toEqual([]);
-    expect(n).toBe(82);
+    expect(n).toBe(136);
     // 20710 具体点：修复前覆盖 284.72（路面 283.29），修复后应 ≤ 283.5
+    // ⚠ at() 返回共享复用对象：两点的标量必须先各自拷出，不能跨第二次 at() 再用
     const f710 = t.at(20710);
-    const y710 = coverMaxY(tris, pos, f710.center.x, f710.center.z);
-    console.log('[R5-clearance] 20710 coverMaxY =', y710.toFixed(2), 'center.y =', f710.center.y.toFixed(2), 'tests =', n);
-    expect(y710).toBeLessThan(f710.center.y + 0.3);
+    const x710 = f710.center.x, y710c = f710.center.y, z710 = f710.center.z;
+    const f627 = t.at(20627);
+    const x627 = f627.center.x, y627c = f627.center.y, z627 = f627.center.z;
+    const y710 = coverMaxY(tris, pos, x710, z710);
+    const y627 = coverMaxY(tris, pos, x627, z627);
+    console.log('[R5/R6-clearance] 20710 coverMaxY =', y710.toFixed(2), 'center.y =', y710c.toFixed(2), '| 20627 coverMaxY =', y627.toFixed(2), 'center.y =', y627c.toFixed(2), 'tests =', n);
+    expect(y710).toBeLessThan(y710c + 0.3);
+    expect(y627).toBeLessThan(y627c + 0.3);
   });
 
   it('跨段压顶只压「落在别段 45m 走廊上方」的顶点：Sabine 外列 s=128 col=-220 被压、不越位', () => {
@@ -80,6 +86,13 @@ describe('R5 起点直道地形净空（跨段压顶）', () => {
     expect(raw).toBeGreaterThan(284);
     expect(v.y).toBeLessThan(raw - 2);
     expect(v.y).toBeLessThan(getTrack().at(20710).center.y - 1.5);
+    // R6：远列 -420（200m 宽 quad 横跨 T13 弯 20620–20654）也被压顶
+    const rawFar = terrainHeight(128, -420);
+    landscapeVertex(128, -420, v);
+    console.log('[R6-clearance] s128/c-420 raw', rawFar.toFixed(2), '-> capped', v.y.toFixed(2));
+    expect(rawFar).toBeGreaterThan(281);
+    expect(v.y).toBeLessThan(rawFar - 5);
+    expect(v.y).toBeLessThan(getTrack().at(20630).center.y - 1.5);
     // 近列（本赛道旁）不被误压：20710 处 col=±8 仍逐位 = terrainHeight
     for (const col of [-8, 8, -24, 24]) {
       landscapeVertex(20710, col, v);

@@ -3074,6 +3074,10 @@ export function createV800CarAdapter(tier: QualityTier = 'high', paintId: string
 
   // EX-34 胎面沟槽 + 胎侧字环：tire 材质（4 真胎 + 4 隐藏占位盒）全部同图集。
   // 必须在合批前烘进源几何（合批保留逐顶点 UV，但分区重映射要在合并前做完）。
+  // R6 结论：程序化胎（轮胎 fl..rr）是「实心鼓」lathe（母线含两枚满盘帽面，半径 0.382），
+  //   只在外部壳未就绪时兜底；外部轮 wheel-l/r.glb 自带整轮（含黑胎外圈，R64 顶点色
+  //   分区 r>0.85R→0.03；半径 0.096×4.75≈0.456）⇒ 壳就绪后程序化胎被 material.visible
+  //   =false 隐藏（见 buildVisibilityTable kept），侧视露出完整壳轮；不再改 tire 材质 side。
   const tireMat = matById.get('tire') ?? null;
   if (tireMat && !tireMat.map) {
     const set = createTireAtlasTexture(TIRE_ATLAS_W[tier]);
@@ -5499,12 +5503,12 @@ const R48_LAMP_TONE: boolean =
         matEntries.push({
           mat: mt,
           cabinHidable: ud?.cabinHidable === true,
-          // N-rburgring：外部轮 GLB（wheel-l.glb）是**轮圈**单件（单材质金属、无贴图），
-          // 橡胶胎必须由程序化胎承担 ⇒ tire 材质进 kept，否则壳就绪后轮拱里只剩金属盘。
-          // audit1 P1-B：机盖细节材质（hood-seam/wiper）恒可见 —— 若不 kept，
-          //   W1 pass1 `mat.visible = kept || !exteriorShellReady` 在 shell ready 后
-          //   把它们关掉（R83 同坑），机盖分缝/进气口/雨刮消失。kept=true 放行。
-          kept: id != null && (id === 'tire' || R44_INTERIOR_MATERIAL_IDS.has(id) || id === 'hood-seam' || id === 'wiper'),
+          // N-rburgring：R6 更正 —— 旧注释称「外部轮 wheel-l.glb 是轮圈单件、无胎」，
+          // 实测该 GLB 是整轮（含胎：R64 顶点色外圈 r>0.85R 染黑 + 轮毂窗/轮盘），
+          // 壳就绪后程序化胎（实心鼓 lathe，含满盘帽面）若 kept 会盖住壳轮，侧视只剩
+          // 一块从胎面戳出的亮片（R6 定罪）。⇒ tire 不再 kept：壳就绪即隐藏程序化胎，
+          // 壳未就绪/回滚时 exteriorShellReady=false 自动显回（兜底语义不变）。
+          kept: id != null && (R44_INTERIOR_MATERIAL_IDS.has(id) || id === 'hood-seam' || id === 'wiper'),
         });
       }
       // —— 网格级 tag ——

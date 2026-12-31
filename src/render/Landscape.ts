@@ -26,7 +26,7 @@
  *   （track/surface.suedFoldSink，s∈[4940,5230]、lat∈[-800,-420]，峰值 -19m）。
  */
 import * as THREE from 'three';
-import { getTrack } from '../track/nordschleife';
+import { getCurrentMode, getTrack } from '../track/nordschleife';
 import { terrainHeight } from '../track/surface';
 import { COLUMNS } from '../track/columns';
 export { COLUMNS }; // V83 单一真源 re-export（测试仍从本文件导入，指向同一常量）
@@ -166,30 +166,34 @@ export function terrainPoint(s: number, lateral: number, out: THREE.Vector3): TH
   return landscapeVertex(s, lateral, out);
 }
 
-/* ── R5 · 跨段压顶（地形面不得压在**别的赛段**车道上方）──────────────────────
- * 现象（R5 官方线迁移后真机实锤，s=20710 chase/orbit 全屏只剩草皮、车半埋）：
- *   T13→Sabine 起点直道（20667–20830）与 Sabine-Schmitz 弯（s≈24–139，紧邻）直线距离
- *   仅 ~220m；Sabine 弯外侧列 col=-220 的顶点（世界 (-867.6,-2906.6)，y=284.67）正好
- *   落在 20710 车道旁 7m，quad (s=128..136 × col -120→-220) 的面在 20710 段高 284.7，
- *   比路面（283.0–284.5）高 0.4–1.4m ⇒ 把 20704–20760 整段路面盖住。
- *   V116 的「浮空 quad 剔除」抓不到它：该 quad 质心在 Sabine 参数下 floatM≈0（合法远列
- *   带），且 20710 处 floatM 只有 1.5（< 2.0）。根本原因：地形是 (s,lat) 参数化放样，
- *   **同一世界点被两组 (s,lat) 覆盖**、两段 terrainHeight 不一致（T13 段=路旁 282.5，
- *   Sabine 段=高坡 284.7）。
- * 规则：顶点世界 (x,z) 的**最近赛道点** sNear 与自身参数 s 环距 > 60m（确属另一段），
- *   且横向落在该段中心线 45m 走廊内（|latNear|<45），且顶点 y 高于该处 terrainHeight
- *   0.3m 以上但落差 ≤5m（更深的是远景山体，不压）⇒ 把 y 压到 terrainHeight(sNear,
- *   latNear) − 0.2m（与 V116 剔除同口径的 Δs=60 常量；0.2m 防与当地地形 z-fight）。
- * 覆盖：北环 134 个顶点（|col|≤220），其中起点段 s=112–184 的 col=-220 共 9 个；南环 0。
- * 代价：每顶点多 1 次 closestS；|col|>220 的远景列不做（省 4 列/16 列）。
- * 影响：Sabine 弯外 220m 处坡面下降 ≤3.6m（读作 T13 路堑切坡）；贴地物件用 terrainY/
- *   terrainHeight 的仍在原位（均在 45m 走廊外或不在本题域）。 */
+/* ── R5/R6 · 跨段压顶（地形面不得压在**别的赛段**车道上方）─────────────────────
+ * 现象（R5 真机实锤：20710 chase/orbit 全屏只剩草皮、车半埋；R6 复验又抓到出生点 20627
+ *   同样被埋——R5 只修了官方线后 20668–20830，T13 弯 20620–20654 仍被盖 1.0–2.0m）：
+ *   T13→Sabine 起点直道与 Sabine-Schmitz 弯（s≈24–139）紧邻（直线距离 ~220m）；Sabine
+ *   弯外侧 col=-220/-420 的顶点正好落在 T13 车道上方（col=-220 距 20710 中心 7m；
+ *   col=-420 距 20620–20654 中心 93–165m，但 -220→-420 是 **200m 宽 quad**，面横跨过来
+ *   y≈281.3–281.8 > 路面 279.4–281.0）。V116「浮空剔除」抓不到（质心 floatM≈0–1.5<2.0）。
+ * 根因：地形是 (s,lat) 参数化放样，**同一世界点被两组 (s,lat) 覆盖**、两段 terrainHeight
+ *   不一致（T13 段 279.7 vs Sabine 段 281.6–284.7）。
+ * 规则（分层，只北环——南环折返带已有 suedFoldSink 且 V82/V84 南环同源断言不触发）：
+ *   顶点世界 (x,z) 最近赛道点 sNear 与自身参数 s 环距 > 60m（V116 同口径常量）时：
+ *     · 近列 |col|≤220：|latNear|<45 且 y > terrainHeight(sNear,latNear)+0.3 且 drop ≤5；
+ *     · 远列 220<|col|≤420：|latNear|<170（大 quad 的顶点在 93–165m 外）且 drop ≤13；
+ *   满足则 y = min(terrainHeight(sNear,latNear), center(sNear).y − 1.5) − 0.2
+ *   （取 min 因 T13 弯内 20620–20648 中心比其后直道低 ~2m；0.2 防 z-fight）。
+ * 覆盖：北环 223 个顶点（近列 134 + 远列 89；maxDrop 14.1m）；南环 0。起点区
+ *   s∈[20560,20836] 每 2m 覆扫 0 坏点（R5 前 20704–20760 坏、R6 前 20620–20654 坏）。
+ * 代价：每顶点多 1 次 closestS（|col|≤420 共 9/16 列，仅北环）；>420 列（-1400/-800/+800/
+ *   +1400）不做。影响：Sabine 外 220–420m 坡面局部降 ≤14m（读作 T13 路堑切坡）；贴地物件
+ *   用 terrainY/terrainHeight 仍在原位（均在 45m 走廊外）。 */
 const CROSS_CAP_DS = 60;
 const CROSS_CAP_LAT = 45;
+const CROSS_CAP_LAT_FAR = 170;
 const CROSS_CAP_ABOVE = 0.3;
 const CROSS_CAP_DROP_MAX = 5;
+const CROSS_CAP_DROP_MAX_FAR = 13;
 const CROSS_CAP_SINK = 0.2;
-const CROSS_CAP_MAX_COL = 220;
+const CROSS_CAP_MAX_COL = 420;
 
 /** 已渲染地形网格顶点（Landscape Pass-1 生成式，纯函数）—— V84 起**导出**供测试共用。
  *  只依赖 `terrainHeight` + `COLUMNS` + `track`（无 canvas / 无 DOM），Node 可复算；
@@ -198,8 +202,8 @@ const CROSS_CAP_MAX_COL = 220;
  *  ⚠ 与 terrainPoint 同一公式（中心 + 水平右向·lateral，y = terrainHeight）：
  *    · 地形高程（world y）由 `track/surface.terrainHeight` 单一真源给出；
  *    · 横向位置用水平右向（不含 bank，与网格/物件贴地口径一致）；
- *    · R5 起多一条**跨段压顶**（见上）：仅在「顶点落在别段赛道 45m 走廊上方」时把 y
- *      压到该段当地地形下 0.2m —— 其余全部顶点仍逐位 = terrainHeight(s, col)。 */
+ *    · R5/R6 起多一条**跨段压顶**（见上，仅北环）：顶点落在别段赛道走廊上方时把 y
+ *      压到该段当地地形下 0.2m —— 其余顶点仍逐位 = terrainHeight(s, col)。 */
 export function landscapeVertex(s: number, col: number, out: THREE.Vector3): THREE.Vector3 {
   const track = getTrack();
   const f = track.at(s);
@@ -209,7 +213,7 @@ export function landscapeVertex(s: number, col: number, out: THREE.Vector3): THR
   const x = f.center.x + rhx * col;
   const z = f.center.z + rhz * col;
   let y = terrainHeight(s, col);
-  if (Math.abs(col) <= CROSS_CAP_MAX_COL) {
+  if (getCurrentMode() === 'nordschleife' && Math.abs(col) <= CROSS_CAP_MAX_COL) {
     const sNear = track.closestS(x, z);
     let ds = Math.abs(sNear - s);
     const L = track.length;
@@ -217,9 +221,10 @@ export function landscapeVertex(s: number, col: number, out: THREE.Vector3): THR
     if (ds > CROSS_CAP_DS) {
       const f2 = track.at(sNear);
       const latNear = (x - f2.center.x) * f2.right.x + (z - f2.center.z) * f2.right.z;
-      if (Math.abs(latNear) < CROSS_CAP_LAT) {
+      const farCol = Math.abs(col) > 220;
+      if (Math.abs(latNear) < (farCol ? CROSS_CAP_LAT_FAR : CROSS_CAP_LAT)) {
         const yT = terrainHeight(sNear, latNear);
-        if (y > yT + CROSS_CAP_ABOVE && y - yT <= CROSS_CAP_DROP_MAX) {
+        if (y > yT + CROSS_CAP_ABOVE && y - yT <= (farCol ? CROSS_CAP_DROP_MAX_FAR : CROSS_CAP_DROP_MAX)) {
           // 压到「该段当地地形 与 中心线路面下 1.5m」二者更低者再 −0.2：T13 弯内（20648–20664）
           // 中心线比其后的起点直道低 ~2m，只按 yT 压仍会高出弯道路面 0.8m（实测），故取 min。
           y = Math.min(yT, f2.center.y - 1.5) - CROSS_CAP_SINK;
