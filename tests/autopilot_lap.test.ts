@@ -15,7 +15,7 @@ import { describe, expect, it } from 'vitest';
 import { autopilotInput } from '../src/core/AutoPilot';
 import { Drive, IDLE_INPUT, type DriveInput } from '../src/core/Drive';
 import { LapTimer } from '../src/core/LapTimer';
-import { getTrack } from '../src/track/nordschleife';
+import { getTrack, startLineS } from '../src/track/nordschleife';
 
 const HZ = 120;
 const DT = 1 / HZ;
@@ -26,7 +26,7 @@ describe('autodrive full lap', () => {
     const L = track.length;
     const drive = new Drive();
     drive.resetToStart();
-    const lap = new LapTimer(track, 'nr.test.autopilot');
+    const lap = new LapTimer(track, 'nr.test.autopilot', startLineS());
     lap.resetAll();
 
     const input: DriveInput = { ...IDLE_INPUT };

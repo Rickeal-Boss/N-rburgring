@@ -657,6 +657,9 @@ describe('V96 · S8 结构性修复 + anisotropy 提高 + 验收口径文档（�
     const segs = Math.floor((gEnd - gStart) / gStep);
     expect(segs).toBe(20);
     expect(selectApexes('nordschleife').length).toBeGreaterThan(0); // index.count 结构非空
+    // 南环口径必须切到南环模式再试算 gravelOuter（其窗口按当前 mode 取；R5 北环真实窗口
+    // 2184/3736 会误与本试算的南环 s 重叠 ⇒ 3 列计数漂移）；算完复原北环。
+    setTrackMode('suedschleife');
     const apexList = selectApexes('suedschleife').map((p) => p.s);
     const apexS = apexList.length; // 南环 0.0025 阈值实测 7 个
     expect(apexS).toBeGreaterThan(0);
@@ -674,7 +677,8 @@ describe('V96 · S8 结构性修复 + anisotropy 提高 + 验收口径文档（�
         expIdx += (nCol - 1) * 6;
       }
     }
-    // R4 三列口径实测（南环外缘全 ≤11.6 ⇒ 2 列，与旧 4 顶点/段等价）：verts=560 / idx=840 / tri=280
+    setTrackMode('nordschleife'); // 复原当前模式（后续断言按北环默认）
+    // R4 三列口径实测（南环无现代径流窗、外缘全 ≤11.6 ⇒ 2 列，与旧 4 顶点/段等价）：verts=560 / idx=840 / tri=280
     expect(expVerts).toBe(560);
     expect(expIdx).toBe(840);
     expect(expIdx / 3).toBe(280);

@@ -64,7 +64,7 @@ import { Landmarks } from '../render/Landmarks';
 import { Landscape } from '../render/Landscape';
 import { Scenery } from '../render/Scenery';
 import { Track } from '../render/Track';
-import { getTrack, setTrackMode, type TrackMode } from '../track/nordschleife';
+import { getTrack, setTrackMode, startLineS, type TrackMode } from '../track/nordschleife';
 import { CAR_HALF_WIDTH_MAX } from '../track/guardrail'; // V89 D-2：车宽单一真源（替代两处硬编码 1.20）
 import { clamp, lerp } from '../util/math';
 import { Hud } from '../ui/Hud';
@@ -311,7 +311,7 @@ export class Game {
     this.renderer = createRenderer(container, quality);
     this.tier = quality.tier;
     // 圈速计时（key 按赛道分轨：北环 / 南环互不污染）
-    this.lap = new LapTimer(getTrack(), bestLapKey(this.mode));
+    this.lap = new LapTimer(getTrack(), bestLapKey(this.mode), startLineS(this.mode));
     this.qualityGovernor = new AdaptiveQuality(quality);
     this.rig = new CameraRig(window.innerWidth / window.innerHeight);
     this.env = new Environment(this.scene, this.renderer, quality.envMapSize);
@@ -638,7 +638,7 @@ export class Game {
     // ⑤ 车复位到新赛道起点
     this.drive.resetToStart();
     // ⑥ 重设圈速计时（新赛道 key，互不污染）
-    this.lap = new LapTimer(getTrack(), bestLapKey(mode));
+    this.lap = new LapTimer(getTrack(), bestLapKey(mode), startLineS(mode));
     this.lapView = EMPTY_LAP_STATE;
     this.lapViewAt = -1;
     // ⑦ HUD 小地图重算（新 bounds / 中心线 / 起终线）+ 回菜单隐藏 HUD

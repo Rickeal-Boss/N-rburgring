@@ -2,12 +2,15 @@
  * 圈速计时（纯状态：无 three / 无 DOM / 无 Game 依赖，Node 可直接步进复算）
  *
  * 语义（与 docs/NR_D2_SPEC.md §1 一致）：
- *  · **正向过线**才算圈：`prevS > L−LINE_WINDOW && s < LINE_WINDOW && speed > 0`，
+ *  · **正向过线**才算圈：以起终线为原点把弧长折到相对坐标 `rel(s)=(s−lineS) mod L`，
+ *    `prevRel > L−LINE_WINDOW && rel < LINE_WINDOW && speed > 0 && forward`，
  *    且本圈**正向累计里程 ≥ 0.9L** —— 两条同时满足才 `lap++`。
- *    反着开过线（`prevS` 小、`s` 大）永远不触发，倒车刷圈不可行。
+ *    反着开过线（`prevRel` 小、`rel` 大）永远不触发，倒车刷圈不可行。
+ *  · 起终线 `lineS` 可配置（R5）：北环传官方 20.832 km T13 线（20667.1），南环 0；
+ *    缺省 0（单测桩/旧语义兼容）。
  *  · 第一次过线只**启动**计时（`running=true`），不算完成一圈；R 复位后同理
  *    （本圈作废 → 下一次过线重新起算）。
- *  · 分段在 L/3、2L/3 各记一次（只认正向跨点，且单步位移 < 300m 防传送误判）；
+ *  · 分段在相对线的 L/3、2L/3 各记一次（只认正向跨点，且单步位移 < 300m 防传送误判）；
  *    存的是**该段用时**（S1/S2/S3），不是累计值。
  *  · 最佳圈 + 最佳分段一起持久化到 `localStorage[key]`，读写全 try/catch
  *    （隐私模式/Node 无 localStorage 时静默降级为「仅内存 best」）。
@@ -105,12 +108,14 @@ export class LapTimer {
   private readonly length: number;
   private readonly key: string;
   private readonly storage: StorageLike | null;
-  /** L/3、2L/3 分段点 */
+  /** 起终线弧长（绝对 s，0..L；相对坐标 = (s − lineS) mod L） */
+  private readonly lineS: number;
+  /** 相对起终线的 L/3、2L/3 分段点 */
   private readonly mark1: number;
   private readonly mark2: number;
 
-  /** 上一步弧长（NaN = 待基线化） */
-  private prevS = Number.NaN;
+  /** 上一步相对弧长（NaN = 待基线化） */
+  private prevRel = Number.NaN;
   /** 本圈正向累计里程（m） */
   private travelled = 0;
   private running = false;
@@ -125,11 +130,18 @@ export class LapTimer {
   private mark1Ms = 0;
   private mark2Ms = 0;
 
-  constructor(track: Nordschleife, storageKey = 'nr.bestLap') {
+  /**
+   * @param track      赛道（只读 length）
+   * @param storageKey 最佳圈持久化 key
+   * @param lineS      起终线绝对弧长（m）；北环传 startLineS()（官方 T13 线），缺省 0
+   */
+  constructor(track: Nordschleife, storageKey = 'nr.bestLap', lineS = 0) {
     this.length = track.length;
     this.key = storageKey;
-    this.mark1 = this.length / 3;
-    this.mark2 = (this.length * 2) / 3;
+    const L = this.length;
+    this.lineS = ((lineS % L) + L) % L;
+    this.mark1 = L / 3;
+    this.mark2 = (L * 2) / 3;
     this.storage = resolveStorage();
     this.load();
   }
@@ -141,7 +153,7 @@ export class LapTimer {
 
   /**
    * 每物理步调用。
-   * @param s 当前沿路弧长（m，0..L）
+   * @param s 当前沿路弧长（m，0..L；内部折算到相对起终线坐标）
    * @param speedMs 有符号纵向速度（>0 = 前进）
    * @param dtMs 本步时长（ms）
    * @returns 'lap' 完成一圈 / 'best' 刷新最佳 / 'sector' 跨分段点 / null
@@ -149,13 +161,16 @@ export class LapTimer {
   step(s: number, speedMs: number, dtMs: number): 'lap' | 'sector' | 'best' | null {
     if (!Number.isFinite(s)) return null;
     const L = this.length;
-    if (!Number.isFinite(this.prevS)) {
-      this.prevS = s;
+    // 相对起终线的弧长（0..L）
+    let rel = (s - this.lineS) % L;
+    if (rel < 0) rel += L;
+    if (!Number.isFinite(this.prevRel)) {
+      this.prevRel = rel;
       return null;
     }
-    const prev = this.prevS;
-    this.prevS = s;
-    const ds = wrapDelta(s - prev, L);
+    const prev = this.prevRel;
+    this.prevRel = rel;
+    const ds = wrapDelta(rel - prev, L);
     // 正向单步（传送/R 复位产生的跳变不算）
     const forward = ds > 0 && ds < MAX_STEP_M;
 
@@ -166,14 +181,14 @@ export class LapTimer {
 
     let event: 'lap' | 'sector' | 'best' | null = null;
 
-    // ── 分段（只认正向跨点，各记一次）─────────────────────────────────
+    // ── 分段（只认正向跨点，各记一次；mark1/mark2 为相对线的 L/3、2L/3）──
     if (this.running && forward) {
-      if (!this.hit1 && prev < this.mark1 && s >= this.mark1) {
+      if (!this.hit1 && prev < this.mark1 && rel >= this.mark1) {
         this.hit1 = true;
         this.mark1Ms = this.currentMs;
         this.splits.s1 = this.currentMs;
         event = 'sector';
-      } else if (!this.hit2 && prev < this.mark2 && s >= this.mark2) {
+      } else if (!this.hit2 && prev < this.mark2 && rel >= this.mark2) {
         this.hit2 = true;
         this.mark2Ms = this.currentMs;
         this.splits.s2 = this.currentMs - this.mark1Ms;
@@ -181,8 +196,8 @@ export class LapTimer {
       }
     }
 
-    // ── 过线（起终线在 s=0）───────────────────────────────────────────
-    const crossed = prev > L - LINE_WINDOW && s < LINE_WINDOW && speedMs > 0 && forward;
+    // ── 过线（相对起终线 0 点：prevRel 在 L−LINE_WINDOW 之后 → rel 落入窗口）──
+    const crossed = prev > L - LINE_WINDOW && rel < LINE_WINDOW && speedMs > 0 && forward;
     if (crossed) {
       const completed = this.running && this.travelled >= L * MIN_LAP_FRACTION;
       if (completed) {
@@ -228,7 +243,7 @@ export class LapTimer {
 
   /** R 复位：清本圈（计时/里程/分段），最佳保留 */
   resetLap(): void {
-    this.prevS = Number.NaN;
+    this.prevRel = Number.NaN;
     this.travelled = 0;
     this.running = false;
     this.currentMs = 0;

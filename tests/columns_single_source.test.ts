@@ -75,13 +75,16 @@ describe('V84 真实网格顶点（landscapeVertex = Landscape Pass-1 生成式�
     const v = new THREE.Vector3();
     for (const s of [1500, 3600, 5000]) {
       const f = track.at(s);
+      // ⚠ R5：landscapeVertex 内有跨段压顶分支会再调 track.at（返回**同一个复用对象**）——
+      //   先把本环的 center/right 标量拷出来，否则下面期望值读到的是 sNear 那环（铁律#11）。
+      const fx = f.center.x, fz = f.center.z;
       const rl = Math.hypot(f.tangent.x, f.tangent.z) || 1;
       const rhx = f.tangent.z / rl;
       const rhz = -f.tangent.x / rl;
       for (const col of SHARED_COLUMNS) {
         landscapeVertex(s, col, v);
-        expect(Math.abs(v.x - (f.center.x + rhx * col))).toBeLessThan(1e-3);
-        expect(Math.abs(v.z - (f.center.z + rhz * col))).toBeLessThan(1e-3);
+        expect(Math.abs(v.x - (fx + rhx * col))).toBeLessThan(1e-3);
+        expect(Math.abs(v.z - (fz + rhz * col))).toBeLessThan(1e-3);
       }
     }
   });

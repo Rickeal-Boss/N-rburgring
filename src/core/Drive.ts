@@ -16,7 +16,7 @@
  * 保证 Node 里可直接步进复算（D2 圈速与回归测试同一入口）。
  */
 import { BRAKE, DRIVE as DRIVE_POWER, GRAVITY, MS_TO_KMH, SHOULDER, TIRE, VEHICLE } from '../config/physics';
-import { getTrack } from '../track/nordschleife';
+import { getTrack, startLineS } from '../track/nordschleife';
 import { CAR_HALF_LENGTH, CAR_HALF_WIDTH_MAX, gravelOuter, RAIL_CLEARANCE, railInnerAt, railLimitAt } from '../track/guardrail';
 import { surfaceHeight, gripAt } from '../track/surface';
 import { nextCornerAt } from '../track/cornerData';
@@ -822,10 +822,11 @@ export class Drive {
     this.resetToStart();
   }
 
-  /** 回到起点（起终线前 40m、中线、朝 +s、速度 0） */
+  /** 回到起点（官方起终线前 40m、中线、朝 +s、速度 0；北环线=T13 官方线，南环线=s=0） */
   resetToStart(): void {
     const track = getTrack();
-    this.placeAt(track.length - this.model.startOffsetM);
+    const s = (((startLineS() - this.model.startOffsetM) % track.length) + track.length) % track.length;
+    this.placeAt(s);
   }
 
   /** QA/调试：把车放到指定弧长（中线、朝 +s、速度 0） */

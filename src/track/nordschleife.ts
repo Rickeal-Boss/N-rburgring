@@ -2,12 +2,19 @@
  * 纽博格林北环（Nordschleife）中心线 · 纯数据层（零依赖 / 零 three）
  *
  * 造型来源（R1 真实重建，2026-12-31）：OpenStreetMap relation 38566「Nürburgring Nordschleife」
- * 的 1067 个实测节点（ODbL），按行驶方向（顺时针）闭合；起终点对齐官方 s=0（切入点在
- * OSM 弧长 2290m 处，使 Hatzenbach/Adenauer Forst/Brünnchen 三项里程碑与官方 km 表吻合）。
- * 经闭合 centripetal Catmull–Rom 插值 + 等弧长重采样，缩放到 20 831.6 m（官方 20.832 km）。
+ * 的 1067 个实测节点（ODbL），按行驶方向（顺时针）闭合；几何切口（s=0）取在 OSM 弧长
+ * 2290m 处（T13 way 末端 / 29m 连接道起点，使 Hatzenbach/Adenauer Forst/Brünnchen
+ * 三项里程碑与官方 km 表吻合）。经闭合 centripetal Catmull–Rom 插值 + 等弧长重采样，
+ * 缩放到 20 831.6 m（官方 20.832 km）。
  * 高程改用真实剖面（SRTM 30m + EU-DEM 25m 双源核验，290m 落差，见 ELEV_TABLE）。
  *
- * 坐标系：x 东、z 北、y 上；起终线在原点附近，行驶方向沿 +z（北）。
+ * R5 起「起终点」改为**官方 20.832 km 圈速线**：nuerburgring.de 明确 record lap 的
+ * start/finish line 在 T13 段（flying start 计时）。本几何坐标中该线在 s=20667.10
+ * （见 NORDSCHLEIFE_START_LINE_S，OSM node「Start-Ziel T13」投影）；LapTimer 过线、
+ * Drive 起点（线前 40m）与起终区建筑/发车灯/里程牌均以该线为基准。s=0 仅保留为几何
+ * 接缝（数据/锚点坐标不变），不再充当计时线。
+ *
+ * 坐标系：x 东、z 北、y 上；几何接缝在原点附近，行驶方向沿 +z（北）。
  * 局部路面坐标：s = 沿路弧长，x = 横向（右正），y = 离路面高度。
  *
  * 本文件只提供几何，不做任何渲染/物理；所有采样数组在构造时一次算好。
@@ -40,6 +47,22 @@ export interface TrackFrame {
 }
 
 export const TRACK_LENGTH = 20831.6;
+
+/**
+ * 官方 20.832 km 北环起终点线（T13 段）在本几何弧长坐标中的位置（m）—— R5 唯一真源。
+ *
+ * 依据：nuerburgring.de「The official start/finish line of the Nordschleife in track
+ * section T13 is also the start/finish line for record lap attempts. A full lap around
+ * the Nordschleife (20.832 km) with a flying start is driven and timed.」；
+ * OSM node 344795876「Start-Ziel T13」(lat 50.3378295, lon 6.9507701) 按真实重建的
+ * 等距投影（x=70932.124·Δlon、z=111194.927·Δlat）+ 几何缩放投影到最终中心线得
+ * s=20667.10（离线距离 2.0m，place=locality 节点在路侧）。
+ * 交叉核验：OSM relation 38566 的 T13 way（member 8，199m）在本几何为 20626.45→20825.65，
+ * 官方线距 T13 末端 158.6m（=OSM 弧长 2290.3−2132.3≈158.0m×缩放 1.0028）；旧几何切口
+ * s=0 在线后 163.8m。官方圈向：过线后 T13 出弯 → Sabine-Schmitz-Kurve（旧 s=90 → 线后
+ * 253.8m）→ Hatzenbach …
+ */
+export const NORDSCHLEIFE_START_LINE_S = 20667.1;
 
 /**
  * Karussell（Caracciola-Karussell，真实为**左弯** 210° 发卡）几何弧长 s（m）——
@@ -86,7 +109,7 @@ export const SUED_OFF_CAMBER: ReadonlyArray<readonly [number, number, number]> =
 /** 高程剖面：按弧长 s（米）与总长 L（米）返回世界 y 高程（米） */
 export type ElevationProfile = (s: number, L: number) => number;
 
-/** 真实中心线路点（米，OSM 实测节点；起终点对齐 s=0；整体按 TRACK_LENGTH 归一） */
+/** 真实中心线路点（米，OSM 实测节点；几何切口对齐 s=0（T13 末端）；官方计时线见 NORDSCHLEIFE_START_LINE_S；整体按 TRACK_LENGTH 归一） */
 export const WAYPOINTS: ReadonlyArray<readonly [number, number]> = [
   [-952.96, -2801.48], [-958.84, -2793.39], [-964.71, -2785.30], [-970.51, -2777.15], [-976.26, -2768.97], [-982.06, -2760.82], [-988.16, -2752.91], [-995.74, -2746.46],
   [-1004.89, -2742.53], [-1014.76, -2742.36], [-1023.69, -2746.79], [-1031.57, -2752.90], [-1038.33, -2760.26], [-1044.23, -2768.31], [-1049.14, -2777.03], [-1054.05, -2785.74],
@@ -983,6 +1006,16 @@ export function setTrackMode(mode: TrackMode): void {
 /** 当前激活赛道模式（供 apex 选择等按模式参数化的消费方） */
 export function getCurrentMode(): TrackMode {
   return currentMode;
+}
+
+/**
+ * 当前（或指定）赛道模式的官方起终点线弧长（m）—— R5 单一真源。
+ * 北环 = 官方 20.832 km 圈速线（T13 段，NORDSCHLEIFE_START_LINE_S）；南环线在 s=0。
+ * 消费方：LapTimer（过线/分段基准）、Drive.resetToStart（起点在线前 40m）、
+ * Track（起终线网格/龙门架/直道横幅/广告墙避让）、Scenery（起点建筑群/发车灯/里程牌）。
+ */
+export function startLineS(mode: TrackMode = currentMode): number {
+  return mode === 'nordschleife' ? NORDSCHLEIFE_START_LINE_S : 0;
 }
 
 /** 弯道 apex 选择结果：s=弧长、c=带符号曲率（>0 左弯 / <0 右弯；排序与阈值按 |c|） */

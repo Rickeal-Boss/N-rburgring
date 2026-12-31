@@ -184,3 +184,63 @@
 ### 8.4 验证
 - `npx tsc --noEmit` 0 错；`npx vitest run` **28 文件 327 测试全过**（新增 `tests/r4_flight_physics.test.ts` 3 项）；`npm run build` 通过。
 - 真实浏览器（960×540，low，swiftshader）：`r4_scene_stats.mjs` 报 2,080,489 / 视锥 1,848,120（车 1,562,641）；截图 `audit/visual-scan-r4/`（chase 12 点 + hood/cabin/side/orbit），无控制台错误；联系表 `sheet_r4_after.jpg` / `sheet_r4c_after.jpg`。
+
+---
+
+## 9. R5 真实缓冲区对齐 + 官方 20.832 km T13→Sabine 起终点线 + 地形跨段压顶记录（2026-12-31）
+
+本轮两条主线：①护栏 MODERN CENTERS 对齐真实缓冲区；②起终点线改官方 20.832 km 线（T13→Sabine），并以 ③「地形跨段压顶」修掉改线后暴露的起点直道被地形覆盖（真机实测发现，必须随本轮修）。**几何数据未旋转**（WAYPOINTS / ELEV_TABLE / 35 弯 s / 起跳唇 / 路肩负外倾 / 地标 / 桥隧等全仓绝对 s 锚点零迁移），官方线以「线常量 + 相对线落位」实现。
+
+### 9.1 护栏 MODERN_CENTERS 对齐真实缓冲区（`guardrail.ts` / `Track.ts`）
+
+| 项 | R4 | R5 |
+|---|---|---|
+| `MODERN_CENTERS.nordschleife` | `[4300, 5875, 9500, 15000, 18250]`（旧估计） | **`[2184, 3736, 14160, 14324]`**（Flugplatz 1 / Aremberg / Brünnchen 1 / Brünnchen 2；按 R2 曲率峰 + OSM named way 落位；单一真源导出给测试） |
+| `MODERN_CENTERS.suedschleife` | `[]` | `[]`（不变） |
+| `RAIL_END_CENTERS`（`Track.ts`） | 旧 5 窗 | `[2184, 3736, 14160, 14324]` → 4×2 = 8 端头，落点 `2134/2234/3686/3786/14110/14210/14274/14374`，均 lat=14.5（满值边缘） |
+
+- 不变参数：`PLATEAU=50`、`TRANS=60`、`GUARDRAIL_BASE=11.2`、`GUARDRAIL_MODERN=14.5`、`GRAVEL_OUTER_BASE=11.1`、`GRAVEL_OUTER_MODERN=13.5`、`RAIL_LIMIT_MODERN=12.0`、`RAIL_CLEARANCE=0.10`。
+- **Brünnchen 1/2 中心距 164 m < 220 m（2×TRANS）**：过渡带重叠，`max()` 合轮廓连续（中点权重≈0.45、护栏≈12.7 m、砾石外缘≈12.6 m、railLimit≈11.2）；重叠区不再是「进窗单调不降/离窗单调不升」，**硬契约改为逐 s（0.5 m）`|Δ|≤0.10 m` 无跳变**（V88.2(3) 断言同步改）。
+- 旧 18250 窗移除后 s=18350 回归 base 段（railLimit 10.1、护栏内缘 11.10）：G 块「护栏外撞击」用例改 11.0 m、`maxVy<1.5`（实测 1.149 m/s = 90 km/h 在砾石带 8.6–11.1 的垂向激励；非旧病根 vGround 21.6 m/s；首物理步即钳回 lat 9.9、airFrames=0）。
+- 依赖护栏位置的物件（横幅/反光片/砾石带/轮胎墙/岗亭/制动牌/观众/喷绘/里程牌/端头）全部经 `guardrailLateral/gravelOuter/modernWeight/guardrailShiftAt` 自动跟随，无手改坐标。
+- 测试：`tests/gt3_extreme.test.ts` 导入 `MODERN_CENTERS` 作 `MODERN_NORTH`；V88/V89 采样点 `[0, 2184, 3736, 14160, 14324, 18350, KARUSSELL_S]`；`tests/road_detail.test.ts` V103 南环砾石计数用例先 `setTrackMode('suedschleife')` 再算（新窗 s=2184/3736 会误叠南环 s 域），算完复原。
+
+### 9.2 官方 20.832 km T13→Sabine 起终点线（`nordschleife.ts` / `LapTimer.ts` / `Drive.ts` / `Game.ts` / `Track.ts` / `Scenery.ts`）
+
+**依据**：nuerburgring.de「The official start/finish line of the Nordschleife in track section T13 is also the start/finish line for record lap attempts. A full lap around the Nordschleife (20.832 km) with a flying start is driven and timed.」；Ford 新闻稿「flying start at the start/finish line in the T13 section」。
+
+**定位（本地 OSM 数据 + 等距投影，未再依赖在线 Overpass）**：
+- OSM node 344795876「Start-Ziel T13」lat=50.3378295 / lon=6.9507701；OSM relation 38566（1068 点、总长 20772.48 m），T13 way（m8）长 194.9 m（弧 2095.5→2290.3），node 投影弧长 2132.3（距 T13 末端 158.0 m）。
+- 等距投影 `x=(lon−lon0)·70932.12402651201`、`z=(lat−lat0)·111194.92664455886`（lat0=50.36400556026249, lon0=6.962517531396428，拟合残差 ~2e-12）；WAYPOINTS 相对轨道缩放 k≈1.00554（20711.88→20830.89）。
+- 落位：**`NORDSCHLEIFE_START_LINE_S = 20667.1`**（投影点距轨道 2.0 m）；T13 起 20626.45 / T13 末 20825.65 / Sabine 起 23.95 / Sabine 末 138.83；旧几何切口 s=0 在线后 **163.8 m**；线处 grade≈0.042、curv≈−0.002，线后 20667→20830 为 T13 出弯直道（y 281.56→285.89 上坡），线前 20560–20667 是 T13 右弯（曲率峰 −0.048@20640，R≈21 m）。
+
+**实现（几何零旋转，全仓绝对 s 锚点不动）**：
+- `nordschleife.ts`：`export const NORDSCHLEIFE_START_LINE_S = 20667.1` 单一真源 + `export function startLineS(mode = currentMode)`（北环 20667.1 / 南环 0）。
+- `LapTimer`（`src/core/LapTimer.ts`）：构造函数第三参 `lineS = 0`（内部取模）；`step` 把绝对 s 折成 `rel=(s−lineS) mod L`，过线判据 `prevRel > L−LINE_WINDOW && rel < LINE_WINDOW && speed>0 && forward`；分段点 = 相对线 `L/3`、`2L/3`；`resetLap` 重置 `prevRel`。**过旧接缝 s=0 不再起算/不重置**。
+- `Drive.resetToStart()`：起点 = `startLineS() − 40`（北环 **20627.1**，T13 弯出口直道入口；南环 0 逻辑不变）。
+- `Game`：两处 `new LapTimer(getTrack(), bestLapKey(...), startLineS(...))`。
+- `Track.ts`：`buildStartLine()` 14 环×5 列（格区 −24..0 每 2 m 共 13 环 + 格带顶 s=2）→ 70 顶点 / 104 tri，`sAbs = lineS + rel`；`buildGate()` 用 `lineS`（pos −839.0, −2928.4）；`STRAIGHT_BANNERS` 语义改相对线 `ds`；`buildStraightHoardings` 公里牌 `(lineS + i·1000 + 30) % L`；`buildGantries` 起终点避让改 `overlapsStart(r)`（`lineS−80 .. lineS+300`，处理跨闭合接缝）。
+- `Scenery.ts`：`const SB = startLineS()` 平移全部起点锚点——看台/顶棚/檐/后柱/维修墙 `SB+70`、塔楼与窗洞 `SB+30/130`、检修窗 `SB+48/58/82/92`、广告牌柱 `SB+bs+off`、发车灯架 `SB−10`、车库 `SB+[52.5,69.5,86.5,103.5]`、塔顶 `SB+30/130`、观众 `SB+70±11`（钳位 `[SB+59.5, SB+80.5]`）、维修道 `SB+40..SB+115`、起点牌 `SB+ds`、维修墙标 `SB+[50,65,80,95]`、`inPitLane` 过滤 `s>SB+39 && s<SB+116 && lat∈(−17.2,−11.5)`；南环 `SB=0` 逐位复原。
+- 测试：`tests/lap_timer.test.ts` 新增「LapTimer · 可配置起终线（R5 官方 T13 线语义）」1 项（L=3000 桩、LINE=2671.1：线前 40 m 起步过旧接缝不起算、正向过官方线才启动、绕一圈恰 1 圈、分段 ≈ `(LINE+L/3)%L` 与 `(LINE+2L/3)%L`±0.5 m）；`tests/autopilot_lap.test.ts` 传 `startLineS()`。
+
+### 9.3 地形跨段压顶（`Landscape.ts landscapeVertex`，R5 真机发现并必修）
+
+- **现象**：官方线迁移后，起点直道 **20704–20760** 被草皮整段盖住（车半埋、路面不可见；`r5_start_complex_chase` / `r5_probe20710_orbit` 实测）。数值：20710 处地形面覆盖 y=**284.72**（路面 283.29）、20760 处 284.91（路面 284.55）。
+- **根因**：T13→Sabine 直道与 Sabine-Schmitz 弯紧邻（直线距离 ~220 m）；Sabine 弯外侧列 `col=-220` 的顶点（s=128 处世界 (-867.6,-2906.6)、y=284.67）正落在 20710 车道旁 7 m，quad（s=128..136 × col −120→−220）横跨直道；同一世界点被两组 (s,lat) 覆盖、两段 `terrainHeight` 不一致（T13 段 282.5 vs Sabine 段 284.7）。V116 浮空剔除抓不到它（该 quad 质心 floatM≈0 合法远列带；20710 处 floatM 仅 1.47<2.0）。
+- **修法**（`landscapeVertex` 新分支，构造/测试共用同一函数）：顶点世界 (x,z) 最近赛道点 `sNear` 与参数 s 的环距 **>60 m**、且 `|latNear|<45 m`、且 `y > terrainHeight(sNear,latNear)+0.3` 且落差 ≤5 m ⇒ `y = min(terrainHeight(sNear,latNear), center(sNear).y − 1.5) − 0.2`（取 min 是因为 T13 弯内 20648–20664 比其后直道低 ~2 m，只按 yT 压仍高 0.8 m）；`|col|>220` 的远景山体列不做。北环共 **134** 个顶点（`s=112–184 × col=-220` 10 个为主；其余在 s=11k/12k 等），南环 0。
+- **效果**（真实保留三角 + 逐点内插）：20710 覆盖 maxY 284.72 → **282.78**（低于路面 0.51 m）；官方线后 20668–20830 每 2 m 共 82 点全部 ≤ center.y+0.3（`tests/start_straight_terrain_clearance.test.ts` 2 项新守卫）；Sabine 弯外 220 m 坡面下降 ≤5 m 读作 T13 路堑切坡。
+- **契约影响**：`tests/columns_single_source.test.ts` 水平位置用例先把 `track.at(s)` 的 center/tangent 拷成局部标量（`landscapeVertex` 内新增的 `track.at(sNear)` 会覆写共享 at() 对象——铁律#11）；该文件 y=terrainHeight 用例为南环全 ring×列（压顶不触发）全绿；北环仅 134 个顶点偏离 terrainHeight（新增守卫 `tests/start_straight_terrain_clearance.test.ts` 2 项锁住「20710 处压顶 y<路面−1.5」「近列 ±8/±24 仍逐位 = terrainHeight」）。
+
+### 9.4 验证
+
+- `npx tsc --noEmit` 0 错；`npx vitest run` **29 文件 330 测试全过**（328 + 新 2）；`npm run build` 通过（5.6 s）。
+- 真实浏览器（960×540 low swiftshader，Vite dev）：spawn **s=20627.1**（线前 40 m）、`lap.running=false`；`start-line` 104 tri、bbox x[-844.7,-816.8] z[-2946.1,-2921.5]；`start-gate` (-839.0,-2928.4)；控制台错误 0。
+- 截图（`audit/visual-scan-r5/`）：`r5_spawn_chase`（20627 正常路面）、`r5_grid_chase`（20647 方格区）、`r5_line_passed_chase`（20672 过线直道）、`v2_20710_chase` / `v2_20710_orbit`（修地形后 20710 路/路缘/护栏/看台/建筑正常）、`v2_20737_side`、`v2_20760_chase`、Flugplatz/Aremberg/Brünnchen 1/2 护栏外移窗口、`r5_old_18350_base_side`（旧窗回归基准）；联系表 `sheet_r5.jpg`。
+- **真实过线启动计时**（`autodrive`，`r5_verify4.mjs`）：线前 24 m（20643.1）`running=false`；跨 20667.1 后 s=20667.29 → **`running=true`、`currentMs=8.33`**；2 s 后 s=20677.28、60.3 km/h、`currentMs=608.3` 持续累加；截图 `v2_crossed_line.png`（起点格上方门架「00:00.008」）。
+
+### 9.5 遗留
+
+- 全环仍有非本轮域的「别段地形压路」点（修后采样 144/2604，多为 s=7.7k 等发卡/折叠带；起点直道已清零）——同一压顶规则可按需扩大参数或逐段处理。
+- T13 弯内 20624–20648 被 Sabine **col=-420** 面在数值上覆盖（>路面 0.7–1.2 m），但真实渲染 `r5_spawn_chase`（20627）画面正常（疑为被远列面/背面或 V116 剔除处理），未列入本轮修复；下轮可复核。
+- 护栏立柱弯道加密、真 W 形梁；起跳点 3040/15620 补齐；Karussell `bankAt(s,lateral)` 内板 30°；`sectionAt(s)` 分段路宽；landmarks 75k NOCULL 合批 / landscape 沿 s 分块。
+- 起点建筑群（看台/车库/塔/维修道）按旧 s=0 时代布局整体平移 SB=20667.1 至 20657–20802 直道两侧；如需严格贴合 OSM 建筑轮廓可再微调。

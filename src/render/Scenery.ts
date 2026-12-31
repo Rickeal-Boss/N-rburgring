@@ -20,7 +20,7 @@
  *   区分左右弯方向，宁精勿滥，**V3 跳过**（牌面维持既有 plateMat 纯色板）。
  */
 import * as THREE from 'three';
-import { getTrack, getCurrentMode, selectApexes } from '../track/nordschleife';
+import { getTrack, getCurrentMode, selectApexes, startLineS } from '../track/nordschleife';
 import { modernWeight, guardrailLateral, guardrailShiftAt } from '../track/guardrail';
 import { mergeSafe } from '../util/geo';
 import { makeLcg } from '../util/math';
@@ -263,8 +263,9 @@ function createChevronTexture(): THREE.CanvasTexture {
  * 广告牌全部 ≥13（13.5/15）；发车灯架立柱 ±11.5（跨路结构，内缘 11.325 > 11.100
  * clip-free，横梁 23m）——既有龙门架 ±7.45 仍留走廊内，V6 遗留项待后续修复。 */
 
-/** V14 广告牌 4 块（交错两侧）：[s, lateral, 顶点色明度] —— 正侧 +13.5（看台 +17 内侧）、
- *  负侧 −15（维修墙 −13.5 之后、树线 16 之前）。同材质同纹理，明度区分 4 块。 */
+/** V14 广告牌 4 块（交错两侧）：[相对官方起终线的 ds, lateral, 顶点色明度] —— 正侧 +13.5（看台 +17 内侧）、
+ *  负侧 −15（维修墙 −13.5 之后、树线 16 之前）。同材质同纹理，明度区分 4 块。
+ *  R5：起点建筑群整体以 startLineS() 为基准（北环官方 T13 线 20667.1；南环 0）。 */
 const START_BOARDS: ReadonlyArray<readonly [number, number, number]> = [
   [25, 13.5, 0.86],
   [55, -15, 0.94],
@@ -1644,9 +1645,11 @@ export class Scenery {
     // —— 不扰动 rnd / RND2 序列，原 300 散石/巨石簇/灌木/草簇布局逐点不变。
     const RND4 = makeLcg(0x9c4f21);
     // V29 维修道脚印植被/碎石过滤：lateral 为负表示维修道在赛道左侧。
-    // 维修道脚印区即 s∈(39,116)、lateral∈(-17.2,-11.5)；落入该区的实例缩放置零。
-    // 仅作用于负侧且落在该区间内的实例，RND 调用次数不变（只置零缩放，不跳过 RND）。
-    const inPitLane = (s: number, lateral: number) => s > 39 && s < 116 && lateral < -11.5 && lateral > -17.2;
+    // 维修道脚印区即 s∈(SB+39,SB+116)、lateral∈(-17.2,-11.5)（R5：SB=startLineS()，随起终区平移）；
+    // 落入该区的实例缩放置零。仅作用于负侧且落在该区间内的实例，RND 调用次数不变（不跳过 RND）。
+    const SB = startLineS();
+    const inPitLane = (s: number, lateral: number) =>
+      s > SB + 39 && s < SB + 116 && lateral < -11.5 && lateral > -17.2;
     const GRAVEL_COUNT = 640;
     const rockCount = SCATTER_BASE + clusterRocks + GRAVEL_COUNT;
     const rocks = new THREE.InstancedMesh(rockGeo, rockMat, rockCount);
@@ -1953,24 +1956,26 @@ export class Scenery {
     // 起点建筑群：近景投影（castShadow=true）
     // V3 近景增强：主体白色顶点色（不变色），窗洞/门洞压暗 (0.10,0.09,0.08) ⇒ 乘贴图读作深凹口。
     // 全部并入同一合并网格（仍 1 mesh 1 DC），零新增 mesh/材质。
+    // R5：起点建筑群/看台/维修区/发车灯/广告牌全部以官方起终线为基准平移（SB 已在上方
+    // 植被过滤区按 startLineS() 取；北环 20667.1 = T13 官方线，全部落在 T13 直道 20657..20802 内；南环 SB=0 不变）。
     const startParts: THREE.BufferGeometry[] = [
       // 石砌看台：3 级台阶（22m 长，每级 2.4m 深、累计高 0.8/1.6/2.4）
-      ...Array.from({ length: 3 }, (_, k) => paintGeo(boxAt(2.4, 0.8 * (k + 1), 22, 70, 17 + k * 2.4, 0), 1, 1, 1)),
+      ...Array.from({ length: 3 }, (_, k) => paintGeo(boxAt(2.4, 0.8 * (k + 1), 22, SB + 70, 17 + k * 2.4, 0), 1, 1, 1)),
       // V27 起点看台顶棚（雨棚）：覆盖后两级 + 后立柱（并入 startParts，0 新增 DC/材质）
-      paintGeo(boxAt(5.0, 0.15, 23, 70, 21.8, 3.6), 0.82, 0.80, 0.76),       // 顶棚板
-      paintGeo(boxAt(0.08, 0.5, 23, 70, 19.4, 3.6), 0.6, 0.58, 0.55),        // 前檐封边
-      paintGeo(boxAt(0.12, 3.6, 0.12, 64, 24.2, 0), 0.22, 0.2, 0.18),         // 后立柱
-      paintGeo(boxAt(0.12, 3.6, 0.12, 76, 24.2, 0), 0.22, 0.2, 0.18),
+      paintGeo(boxAt(5.0, 0.15, 23, SB + 70, 21.8, 3.6), 0.82, 0.80, 0.76),       // 顶棚板
+      paintGeo(boxAt(0.08, 0.5, 23, SB + 70, 19.4, 3.6), 0.6, 0.58, 0.55),        // 前檐封边
+      paintGeo(boxAt(0.12, 3.6, 0.12, SB + 64, 24.2, 0), 0.22, 0.2, 0.18),         // 后立柱
+      paintGeo(boxAt(0.12, 3.6, 0.12, SB + 76, 24.2, 0), 0.22, 0.2, 0.18),
       // 维修墙：60m 长 × 1.2m 高（对侧）
-      paintGeo(boxAt(0.4, 1.2, 60, 70, -13.5, 0), 1, 1, 1),
+      paintGeo(boxAt(0.4, 1.2, 60, SB + 70, -13.5, 0), 1, 1, 1),
       // 两座塔楼主体 8×14×8（对侧与同侧各一，避开看台）
-      paintGeo(boxAt(8, 14, 8, 30, 27, 0), 1, 1, 1),
-      paintGeo(boxAt(8, 14, 8, 130, -26, 0), 1, 1, 1)
+      paintGeo(boxAt(8, 14, 8, SB + 30, 27, 0), 1, 1, 1),
+      paintGeo(boxAt(8, 14, 8, SB + 130, -26, 0), 1, 1, 1)
     ];
     // 塔楼窗洞：朝赛道面 2 列 × 2 行（1.3×1.7m，0.1 厚薄板凸出墙面 0.05m）
     for (const [ts, tlat] of [
-      [30, 27],
-      [130, -26]
+      [SB + 30, 27],
+      [SB + 130, -26]
     ] as ReadonlyArray<readonly [number, number]>) {
       // 塔身宽 8 ⇒ 朝赛道面在 tlat∓4；窗中心再外移 0.06（薄板贴面、不穿模）
       const face = tlat > 0 ? tlat - 4 - 0.06 : tlat + 4 + 0.06;
@@ -1984,20 +1989,20 @@ export class Scenery {
     }
     // 维修墙检修窗：4 处暗面板（沿 60m 墙，凸出朝赛道面 0.05m；墙厚 0.4 ⇒ 面在 −13.3）
     for (const ps of [48, 58, 82, 92]) {
-      startParts.push(paintGeo(boxAt(0.1, 0.85, 2.6, ps, -13.5 + 0.26, 0.1), 0.1, 0.09, 0.08));
+      startParts.push(paintGeo(boxAt(0.1, 0.85, 2.6, SB + ps, -13.5 + 0.26, 0.1), 0.1, 0.09, 0.08));
     }
     // V14 起点直道氛围（非发光结构并入 startGeo —— stone 材质 + 顶点色压暗，零新增 mesh/材质/DC）：
     // ① 广告牌立柱：4 块牌 × 2 根（0.12 见方 × 2.2m，压暗读作深色金属柱，牌面两端内侧 0.1m）；
     for (const [bs, blat] of START_BOARDS) {
       for (const off of [-1.9, 1.9]) {
-        startParts.push(paintGeo(boxAt(0.12, 2.2, 0.12, bs + off, blat, 0), 0.16, 0.15, 0.14));
+        startParts.push(paintGeo(boxAt(0.12, 2.2, 0.12, SB + bs + off, blat, 0), 0.16, 0.15, 0.14));
       }
     }
     // ② 发车灯架立柱 ×2（0.35 见方 × 6.2m）+ 黑色横梁（23m 跨到 ±11.5 立柱，y≈6.0）——
     //    顶点色 0.07 近黑，乘 ashlar 读作黑金属/黑梁。立柱 11.5 在走廊外（clip-free）。
-    startParts.push(paintGeo(boxAt(0.35, 6.2, 0.35, START_LIGHT_S, START_LIGHT_LATERAL, 0), 0.07, 0.07, 0.07));
-    startParts.push(paintGeo(boxAt(0.35, 6.2, 0.35, START_LIGHT_S, -START_LIGHT_LATERAL, 0), 0.07, 0.07, 0.07));
-    startParts.push(paintGeo(boxAt(23, 0.35, 0.35, START_LIGHT_S, 0, START_LIGHT_BEAM_Y - 0.175), 0.07, 0.07, 0.07));
+    startParts.push(paintGeo(boxAt(0.35, 6.2, 0.35, SB + START_LIGHT_S, START_LIGHT_LATERAL, 0), 0.07, 0.07, 0.07));
+    startParts.push(paintGeo(boxAt(0.35, 6.2, 0.35, SB + START_LIGHT_S, -START_LIGHT_LATERAL, 0), 0.07, 0.07, 0.07));
+    startParts.push(paintGeo(boxAt(23, 0.35, 0.35, SB + START_LIGHT_S, 0, START_LIGHT_BEAM_Y - 0.175), 0.07, 0.07, 0.07));
     // V18 维修区车库：4 间排式车库（s 45..111，lateral −17..−25，与维修墙同侧、广告牌之后）。
     // 全部并入 startParts（stone + 顶点色）→ startGeo 合并网格，0 新增 mesh/材质/DC。
     // 穿模红线（铁律）：可碰撞地面物体内缘 > 11.100 —— 车库前脸 −17、门洞外缘 −16.9、
@@ -2006,7 +2011,7 @@ export class Scenery {
     //       + 1 门洞暗面板（0.2 厚 × 5.5 高 × 5 宽，中心 −17.0 ⇒ 外缘 −16.9，凸出前脸 0.1m 读作黑洞）
     //       + 2 檐口压顶（s 两端各一，8.4 宽 × 0.4 高 × 0.5 深，坐顶 7m，暖灰读作压顶）。
     // 注：下发中心 −17.1 会让面板外缘与主盒前脸（−17.0）共面 → z-fight；改 −17.0 达"凸出 0.1m"。
-    const GARAGE_S = [52.5, 69.5, 86.5, 103.5];
+    const GARAGE_S = [52.5, 69.5, 86.5, 103.5].map((d) => SB + d);
     const GARAGE_LAT = -21;
     for (const gs of GARAGE_S) {
       startParts.push(paintGeo(boxAt(8, 7, 15, gs, GARAGE_LAT, 0), 1, 1, 1));
@@ -2035,10 +2040,10 @@ export class Scenery {
     // 塔楼锥顶（4 面锥 ⇒ 金字塔顶，与方形塔身对齐）
     const roofGeoA = new THREE.ConeGeometry(5.9, 4.2, 4, 1);
     roofGeoA.rotateY(Math.PI / 4);
-    const roofA = this.placeRoof(roofGeoA, 30, 27, 14);
+    const roofA = this.placeRoof(roofGeoA, SB + 30, 27, 14);
     const roofGeoB = new THREE.ConeGeometry(5.9, 4.2, 4, 1);
     roofGeoB.rotateY(Math.PI / 4);
-    const roofB = this.placeRoof(roofGeoB, 130, -26, 14);
+    const roofB = this.placeRoof(roofGeoB, SB + 130, -26, 14);
     const roofMerged = mergeSafe([roofA, roofB]);
     this.geometries.push(roofMerged);
     const roofMat = new THREE.MeshStandardMaterial({ color: 0x5a5550, roughness: 0.8, metalness: 0.08 });
@@ -2772,14 +2777,15 @@ export class Scenery {
     // P2 观众加密：节拍 2.6→1.6m、跳过 0.22→0.08、每点 1~3 人 ⇒ 看台从 ~27 人到 ~62 人，
     // 出生帧即见"看台坐满观众"的读法。观众盒仍 0.26m、lateral 钳 ≥17.15（clip-free）；
     // 顶棚（y≈3.6）之下第三级观众顶 y=2.4+0.5=2.9 < 3.6 不穿顶棚。独立 LCG 序列不变。
+    const SB = startLineS(); // R5：看台随官方起终线平移（北环 20667.1；南环 0）
     for (let k = 0; k < 3; k++) {
       const stepLateral = 17 + k * 2.4; // 级中心（k=0/1/2 → 17/19.4/21.8）
       const stepTop = 0.8 * (k + 1); // 级顶高（0.8/1.6/2.4）
-      for (let s = 70 - 11; s <= 70 + 11; s += 1.6) {
+      for (let s = SB + 70 - 11; s <= SB + 70 + 11; s += 1.6) {
         if (SC() < 0.08) continue;
         const n = SC() < 0.3 ? 2 : SC() < 0.45 ? 3 : 1;
         for (let j = 0; j < n; j++) {
-          const ss = Math.min(80.5, Math.max(59.5, s + (SC() - 0.5) * 1.0)); // 留 1m 边，不入 59/81 端缘
+          const ss = Math.min(SB + 80.5, Math.max(SB + 59.5, s + (SC() - 0.5) * 1.0)); // 留 1m 边，不入 SB+59/81 端缘
           const ll = Math.max(17.15, stepLateral + (SC() - 0.5) * 0.7); // 钳 ≥17.15 保 clip-free
           const p = terrainPoint(ss, ll, new THREE.Vector3());
           crowdSpots.push({ s: ss, lateral: ll, y: p.y + stepTop + 0.25, hue: SC() });
@@ -2830,8 +2836,9 @@ export class Scenery {
    *  castShadow=false / receiveShadow=true；不改 V14-V22 既有 builder。 */
   private buildPitLane(group: THREE.Group): void {
     const track = getTrack();
-    const S0 = 40;
-    const S1 = 115;
+    const SB = startLineS(); // R5：维修道随官方起终线平移
+    const S0 = SB + 40;
+    const S1 = SB + 115;
     const LAT_INNER = -11.6; // 路肩外缘（近路面）
     const LAT_OUTER = -17.0; // 车库前脸（近车库，避免与车库盒重叠）
     // s 每 4m 采样 + 尾点 115（≈19 段 ⇒ 20 环）
@@ -2897,6 +2904,7 @@ export class Scenery {
   private buildMarkers(group: THREE.Group): void {
     const track = getTrack();
     const L = track.length;
+    const lineS = startLineS(); // R5：里程牌从官方起终线起算（km 0 = T13 线后 30m）
     const kmCount = Math.floor(L / 1000);
     const postGeo = new THREE.BoxGeometry(0.16, 1.1, 0.16);
     const plateGeo = new THREE.BoxGeometry(0.62, 0.42, 0.06);
@@ -2924,7 +2932,7 @@ export class Scenery {
     const p = new THREE.Vector3();
     const sc = new THREE.Vector3(1, 1, 1);
     for (let i = 0; i < kmCount; i++) {
-      const s = i * 1000 + 30;
+      const s = (lineS + i * 1000 + 30) % L;
       /* V169 · 里程牌横向 = 基准 13.2 **+ `guardrailShiftAt(s)`**（现代径流弯设施同步外移的单一真源）。
        * 病根：本行原为裸字面量 `13.2`，而护栏在现代弯已外移到 14.5（`guardrailShiftAt` +3.3）、
        * 砾石带外缘 13.5 ⇒ 里程牌落进砾石带里、且离护栏只剩 1.3m（其余设施都保持恒定间距）。
@@ -3051,9 +3059,10 @@ export class Scenery {
     });
     this.materials.push(bannerMat);
     const panels: THREE.BufferGeometry[] = [];
+    const SB = startLineS(); // R5：广告牌随官方起终线平移
     // 面板：0.1 厚 × 1.8 高 × 4 宽，底离地 0.4（柱腿 0..0.4 露出），面板朝赛道中心（法线 ±lateral）
-    for (const [s, lateral, bright] of START_BOARDS) {
-      panels.push(paintGeo(panelAt(0.1, 1.8, 4, s, lateral, 0.4), bright, bright, bright));
+    for (const [ds, lateral, bright] of START_BOARDS) {
+      panels.push(paintGeo(panelAt(0.1, 1.8, 4, SB + ds, lateral, 0.4), bright, bright, bright));
     }
     const bannerGeo = mergeSafe(panels);
     this.geometries.push(bannerGeo);
@@ -3085,8 +3094,9 @@ export class Scenery {
     });
     this.materials.push(mat);
     const panels: THREE.BufferGeometry[] = [];
-    for (const s of [50, 65, 80, 95]) {
-      panels.push(panelAt(0.08, 1.3, 10, s, -13.28, 0.2));
+    const SB = startLineS(); // R5：维修墙招牌随官方起终线平移
+    for (const ds of [50, 65, 80, 95]) {
+      panels.push(panelAt(0.08, 1.3, 10, SB + ds, -13.28, 0.2));
     }
     const geo = mergeSafe(panels);
     this.geometries.push(geo);
@@ -3109,9 +3119,10 @@ export class Scenery {
     });
     this.materials.push(lightMat);
     const lights: THREE.BufferGeometry[] = [];
+    const SB = startLineS(); // R5：发车灯随官方起终线平移
     // 5 盏均布横跨路面中央 10m（±5, ±2.5, 0），灯中心 y≈5.6（横梁底 5.825 下沿）
     for (const lat of [-5, -2.5, 0, 2.5, 5]) {
-      lights.push(boxAt(0.35, 0.35, 0.35, START_LIGHT_S, lat, 5.425));
+      lights.push(boxAt(0.35, 0.35, 0.35, SB + START_LIGHT_S, lat, 5.425));
     }
     const lightGeo = mergeSafe(lights);
     this.geometries.push(lightGeo);

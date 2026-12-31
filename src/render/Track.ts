@@ -17,7 +17,7 @@
  */
 import * as THREE from 'three';
 import { TRACK } from '../config/physics';
-import { getTrack, getCurrentMode, selectApexes, KARUSSELL_S, KARUSSELL_SLAB_EDGE, ROAD } from '../track/nordschleife';
+import { getTrack, getCurrentMode, selectApexes, startLineS, KARUSSELL_S, KARUSSELL_SLAB_EDGE, ROAD } from '../track/nordschleife';
 import { guardrailLateral, gravelOuter, guardrailShiftAt, REFLECTOR_LAT_OFFSET } from '../track/guardrail';
 import { KERB_LIP, SHOULDER_OUTER, SHOULDER_Y_OUTER, crownHeightAt, shoulderSurfaceY, terrainHeight } from '../track/surface';
 import { mergeSafe } from '../util/geo';
@@ -329,7 +329,7 @@ const BANNER_HEIGHT = 0.5;
 const BANNER_THICK = 0.05;
 /** 横幅中心 y（相对路面 center 平面，m）：覆盖双梁 0.43-0.83 */
 const BANNER_Y = 0.63;
-/** 起点直道横幅：[s, 侧别]（+1 为 +right、-1 为 −right，交替两侧） */
+/** 起点直道横幅：[相对官方起终线的 ds, 侧别]（+1 为 +right、-1 为 −right，交替两侧；R5 起线为 T13 官方线） */
 const STRAIGHT_BANNERS: ReadonlyArray<readonly [number, number]> = [
   [15, 1],
   [35, -1],
@@ -724,14 +724,14 @@ export function buildRoadSurfaceGeometry(): THREE.BufferGeometry {
 
 /* ── V85 · B2 护栏端头（Armco 端头弯折）参数 ──────────────────────────────
  * 真实纽北在径流弯护栏末端把 Armco 端头**下压弯折**（≤30°），读作防穿刺的
- * 「turned-down end」。本波在 4 个现代径流弯窗口（4300/5875/9500/12310，与
- * guardrail.ts MODERN_CENTERS 北环 4 弯同源，**剔除** Brünnchen 18250 谷地径流带——
- * 其 |c|<0.002 近直、无几何弯、无可见端头）× 2 端头 = 8 处，各加一个小三角楔
- * （并入 beam 合并 mesh，+24 tri / +0 DC）。端头三角下压角 ≤30°、内缘保持
- * >11.100 穿模红线（端头放在满值窗口边缘 lat=14.5，内缘 14.5 ≫ 红线，勿内移）。 */
-/** 现代径流弯窗口中心（m，几何定位；与 guardrail.ts MODERN_CENTERS 北环 4 弯一致，
- * 剔除 Brünnchen 18250——其无几何弯、非端头可辨） */
-const RAIL_END_CENTERS: ReadonlyArray<number> = [4300, 5875, 9500, 12310];
+ * 「turned-down end」。R5 起对齐真实径流区（guardrail.ts MODERN_CENTERS 北环 4 窗
+ * ＝Flugplatz 2184 / Aremberg 3736 / Brünnchen 1 14160 / Brünnchen 2 14324）× 2 端头
+ * = 8 处，各加一个小三角楔（并入 beam 合并 mesh，+24 tri / +0 DC）。端头三角下压角
+ * ≤30°、内缘保持 >11.100 穿模红线（端头放在满值窗口边缘 lat=14.5，内缘 14.5 ≫ 红线，
+ * 勿内移）。⚠ Brünnchen 1/2 窗口过渡带重叠从 s=14270 开始（14160+50+60），端头落点
+ * 14110/14210/14274/14374 处 guardrailLateral 均 =14.5（满值边缘），互不重叠。 */
+/** 现代径流弯窗口中心（m，与 guardrail.ts MODERN_CENTERS 北环 4 窗一致） */
+const RAIL_END_CENTERS: ReadonlyArray<number> = [2184, 3736, 14160, 14324];
 /** 端头所在 = 窗口满值边缘（m）：与 guardrail.ts PLATEAU 一致（|s−center|≤50 满值） */
 const RAIL_END_PLATEAU = 50;
 /** 端头外移（m）：梁高 0.40m（0.43→0.83），端头 C/D 下压到 ly=0.05（V86 P1-C 真下压）。
@@ -2245,15 +2245,19 @@ export class Track {
 
   /**
    * 起终线条带（横跨 14m 路面，2m 宽，交替白石/深色格）+ 后方起跑格。
-   * V2：把网格向后扩到 s=-24..2（**并入既有 start-line mesh**，零新增 mesh/材质/DC）：
+   * V2：把网格向后扩到相对起终线 s=-24..2（**并入既有 start-line mesh**，零新增 mesh/材质/DC）：
    *  - s=0..2：不透明黑白格起终带（贴图顶部区域）；
    *  - s=-24..0：**透明背景**上叠白色起跑格框（贴图底部区域）——透明底让石板路面
    *    从框间透出，避免一整块不透明色片贴在路上；只有格框与格带不透明。
+   * R5：起终线落位官方 20.832 km T13 线（startLineS()，北环 20667.1；南环 0）。北环该线
+   * 在 T13 右弯出口，线前 24m 起跑格跨弯（局部曲率 up to ~0.05 1/m ⇒ 24m 弦高 ~0.3m），
+   * 格区从 3 环细分到每 2m 一环（13 环）逐环采样中心线帧贴弯，格带 s=0..2 仍单环。
    * 几何仍用 ribbon 逐环按中心线帧构造（赛道带横倾/坡度，基向量手推易错），
    * 绕序与路面同源必朝上。
    */
   private buildStartLine(): THREE.Object3D {
     const track = getTrack();
+    const lineS = startLineS();
     // 画布：顶 0..40px = 起终格带（不透明），底 40..128px = 起跑格区（透明底 + 白框）
     const W = 512;
     const H = 128;
@@ -2308,21 +2312,23 @@ export class Track {
     // `crownHeightAt(s,x)+LIFT` 抬升（与 buildRoad ribbon 5 列同源逼近），中线抬
     // 0.132m 恒在路面之上。UV u 随列 0..1 线性（纹理横向仍满幅，不拉伸）。Karussell
     // 区 crownFade=0 ⇒ crownHeightAt=0，恢复原 0.012 抬升，无异常。
-    // 三环（s=-24 / 0 / 2）× 五列（x=±7/±3.5/0）→ 15 顶点、8 个四边形
+    // 环（相对起终线）：格区每 2m 一环（s=-24,-22,…,0 共 13 环）+ 格带顶 s=2 → 14 环
+    // × 五列（x=±7/±3.5/0）→ 70 顶点；每段 4 个四边形（13 段 = 104 tri，原 8 quad / 16 tri）
     const colsX = [-HALF, -HALF / 2, 0, HALF / 2, HALF];
-    const rings: ReadonlyArray<{ s: number; v: number }> = [
-      { s: -GRID_LEN, v: 0 }, // 格区底（py=H）
-      { s: 0, v: gridV }, // 格区顶/格带底
-      { s: 2, v: 1 } // 格带顶
-    ];
+    const rings: { s: number; v: number }[] = [];
+    for (let ds = -GRID_LEN; ds <= 0; ds += 2) {
+      rings.push({ s: ds, v: ((ds + GRID_LEN) / GRID_LEN) * gridV }); // 格区底 v=0 → 格带底 v=gridV
+    }
+    rings.push({ s: 2, v: 1 }); // 格带顶
     const nCols = colsX.length;
     const pos = new Float32Array(rings.length * nCols * 3);
     const uv = new Float32Array(rings.length * nCols * 2);
     for (let r = 0; r < rings.length; r++) {
-      const f = track.at(rings[r].s);
+      const sAbs = lineS + rings[r].s;
+      const f = track.at(sAbs);
       for (let c = 0; c < nCols; c++) {
         const x = colsX[c];
-        const lift = crownHeightAt(rings[r].s, x) + LIFT;
+        const lift = crownHeightAt(sAbs, x) + LIFT;
         const o = (r * nCols + c) * 3;
         pos[o] = f.center.x + f.right.x * x + f.up.x * lift;
         pos[o + 1] = f.center.y + f.right.y * x + f.up.y * lift;
@@ -2362,6 +2368,7 @@ export class Track {
    *  穿模遗留项，本轮闭合（与 V14 发车灯架 ±11.5 同置于护栏外）。 */
   private buildGate(): THREE.Object3D {
     const track = getTrack();
+    const lineS = startLineS(); // R5：起终龙门架落位官方 T13 线（北环 20667.1；南环 0）
     const group = new THREE.Group();
     group.name = 'start-gate';
 
@@ -2401,8 +2408,8 @@ export class Track {
     sign.rotation.y = Math.PI; // 法线朝 −Z（来车方向）
     group.add(sign);
 
-    const f = track.at(0);
-    const center = track.toWorld(0, 0, 0);
+    const f = track.at(lineS);
+    const center = track.toWorld(0, 0, lineS);
     const basis = new THREE.Matrix4().makeBasis(
       new THREE.Vector3(f.right.x, f.right.y, f.right.z),
       new THREE.Vector3(f.up.x, f.up.y, f.up.z),
@@ -2419,7 +2426,7 @@ export class Track {
     const guy = f.up.y || 1;
     for (let pi = 0; pi < 2; pi++) {
       const side = pi === 0 ? -1 : 1;
-      const terr = terrainHeight(0, side * 11.7);
+      const terr = terrainHeight(lineS, side * 11.7);
       const dy = (terr - gcy - gry * side * 11.7) / guy;
       const pillar = group.children[pi] as THREE.Mesh;
       pillar.position.set(side * 11.7, 3.1 + dy - 0.05, 0);
@@ -2874,8 +2881,13 @@ export class Track {
     const apexes = selectApexes(getCurrentMode()).map((p) => p.s);
 
     // 摆放表：[s, lateral]（横幅贴护栏，横向 = guardrailLateral(s)，现代径流弯随护栏外移）
+    // R5：起点直道横幅相对官方起终线（startLineS()）落位 —— 北环 T13 直道（20682..20802）
     const placements: [number, number][] = [];
-    for (const [s, side] of STRAIGHT_BANNERS) placements.push([s, side * guardrailLateral(s)]);
+    const lineS = startLineS();
+    for (const [ds, side] of STRAIGHT_BANNERS) {
+      const s = (lineS + ds) % track.length;
+      placements.push([s, side * guardrailLateral(s)]);
+    }
     for (const apex of apexes) {
       const f = track.at(apex);
       const outside = f.curvature > 0 ? 1 : -1;
@@ -3383,9 +3395,10 @@ export class Track {
     const spans = this.findStraightSpans(L);
     if (spans.length === 0) return;
 
-    // 里程牌 s 表（每 1000m 一根，s=i*1000+30，与 Scenery.buildMarkers 同源）
+    // 里程牌 s 表（每 1000m 一根，相对官方起终线 s=lineS+i*1000+30，与 Scenery.buildMarkers 同源；R5 起）
     const kmSigns: number[] = [];
-    for (let i = 0; i < Math.floor(L / 1000); i++) kmSigns.push(i * 1000 + 30);
+    const lineS = startLineS();
+    for (let i = 0; i < Math.floor(L / 1000); i++) kmSigns.push((lineS + i * 1000 + 30) % L);
 
     // 摆放表：[s, signed lateral]，40m 步进两侧交错（每侧每 80m 一块）
     const placements: [number, number][] = [];
@@ -3564,9 +3577,17 @@ export class Track {
     // 排除与既有结构重叠的候选，按跨度降序取前 N（北环满 GANTRY_COUNT；南环按设计 0-1）
     const maxCount = isNorth ? GANTRY_COUNT : 1;
     const placements: number[] = [];
+    // 起点区（已有 buildGate）：官方起终线 −80m .. +300m（R5 起按 startLineS 判定，北环在 T13 直道）
+    const lineS = startLineS();
+    const startA = lineS - 80;
+    const startB = lineS + 300;
+    const overlapsStart = (r: { s0: number; s1: number }): boolean =>
+      startB <= L
+        ? r.s1 > startA && r.s0 < startB
+        : r.s1 > ((startA + L) % L) || r.s0 < startB - L;
     for (const r of runs) {
       if (placements.length >= maxCount) break;
-      if (r.s0 < 500) continue; // 起点区（已有 buildGate）
+      if (overlapsStart(r)) continue;
       if (spectators.some((sp) => r.s1 > sp - GANTRY_CLEAR && r.s0 < sp + GANTRY_CLEAR)) continue;
       if (apexes.some((ap) => r.s1 > ap - GANTRY_CLEAR && r.s0 < ap + GANTRY_CLEAR)) continue;
       if (hoardSegs.some(([a, b]) => r.s1 > a - GANTRY_HOARD_CLEAR && r.s0 < b + GANTRY_HOARD_CLEAR)) continue;

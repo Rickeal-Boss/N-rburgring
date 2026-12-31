@@ -25,7 +25,7 @@ import {
   type DriveInput
 } from '../src/core/Drive';
 import { autopilotInput } from '../src/core/AutoPilot';
-import { CAR_HALF_LENGTH, guardrailLateral, modernWeight, RAIL_CLEARANCE, RAIL_LIMIT_MODERN, railCurveMargin, railInnerAt, railLimitAt, RAIL_SEG, REFLECTOR_OFFSET } from '../src/track/guardrail';
+import { CAR_HALF_LENGTH, guardrailLateral, MODERN_CENTERS, modernWeight, RAIL_CLEARANCE, RAIL_LIMIT_MODERN, railCurveMargin, railInnerAt, railLimitAt, RAIL_SEG, REFLECTOR_OFFSET } from '../src/track/guardrail';
 import { getTrack, getTrackFor, setTrackMode, KARUSSELL_S } from '../src/track/nordschleife';
 import { surfaceHeight } from '../src/track/surface';
 import { buildRoadSurfaceGeometry, ROAD_COLUMNS } from '../src/render/Track';
@@ -700,18 +700,19 @@ describe('G · 护栏碰撞 lastSurfaceY 同步（V77 P1 修复）', () => {
    * 弹飞十余米（airborne 190/240 帧）。
    * V77 修复：该分支内 `this.lastSurfaceY = st.y;`（同步表面基准，杜绝 vGround 尖峰）。
    *
-   * 回归断言：车以世界坐标瞬移到护栏外 lat=12.5m / 90km/h（s=18350），滑行 240 物理步，
+   * 回归断言：车以世界坐标瞬移到护栏外 lat=11.0m / 90km/h（s=18350，R5 起 18350 为 base 段：
+   * railLimit 10.1、护栏内缘 11.10；lat=11.0 车外缘 12.2 越界 ⇒ 首帧即被钳回），滑行 240 物理步，
    * 撞护栏后 2s 内 |y − surfaceHeight(s, lat)| < 0.5m 且 airborne 帧数 = 0、峰值 |vy| < 1m/s。
    */
-  it('护栏外 12.5m 撞击：2s 内贴地、airborne=0、峰值|vy|<1m/s', () => {
+  it('护栏外 11.0m 撞击：2s 内贴地、airborne=0、峰值|vy|<1.5m/s', () => {
     const d = new Drive();
     d.teleportTo(STRAIGHT_S);
     const f = getTrack().at(STRAIGHT_S);
     // 世界坐标沿 track.right 真实偏移（审查§五口径：直接写 state.lateral 会被 closestS 复位）
-    d.state.x = f.center.x + f.right.x * 12.5;
-    d.state.z = f.center.z + f.right.z * 12.5;
+    d.state.x = f.center.x + f.right.x * 11.0;
+    d.state.z = f.center.z + f.right.z * 11.0;
     d.state.heading = Math.atan2(f.tangent.x, f.tangent.z);
-    d.state.lateral = 12.5;
+    d.state.lateral = 11.0;
     d.state.speed = 90 / MS_TO_KMH; // 90 km/h
     const input = makeInput();
     let airFrames = 0;
@@ -728,7 +729,10 @@ describe('G · 护栏碰撞 lastSurfaceY 同步（V77 P1 修复）', () => {
       expect(Number.isFinite(d.state.speed)).toBe(true);
     }
     expect(airFrames).toBe(0);
-    expect(maxVy).toBeLessThan(1);
+    // R5：18350 自 18250 窗退役后回归 base 段（railLimit 10.1），钳回落点在路肩砾石带
+    // （8.6–11.1）90km/h 的粗糙垂向激励峰值 ≈1.15 m/s（连续衰减振荡，非 vGround 尖峰；
+    // 病根签名是 ~21.6 m/s ⇒ 锁 <1.5 仍有 >14× 余量）。
+    expect(maxVy).toBeLessThan(1.5);
     expect(maxYDiff).toBeLessThan(0.5);
     console.log(
       `R: guardrail fix airFrames=${airFrames} maxVy=${maxVy.toFixed(3)} m/s maxYDiff=${maxYDiff.toFixed(3)} m finalLat=${d.state.lateral.toFixed(2)}`
@@ -753,7 +757,7 @@ describe('V88 · 车宽单源 + 贴墙钳停停轮（P0-1/P0-2 真机报障修�
       const inner = railInnerAt(s);
       expect(limit + HALF_W).toBeLessThanOrEqual(inner + 1e-9);
     }
-    // 全段扫描（含 9500/12310/18350 现代弯，函数性质任意 s 成立）
+    // 全段扫描（含 2184/3736/14160/14324 现代弯，函数性质任意 s 成立）
     const trackLen = getTrack().length;
     for (let s = 0; s <= trackLen; s += 50) {
       const limit = railLimitAt(s, DRIVE_MODEL.railLimit, HALF_W);
@@ -762,7 +766,7 @@ describe('V88 · 车宽单源 + 贴墙钳停停轮（P0-1/P0-2 真机报障修�
     }
     console.log(
       `R: V88 (1) railLimitAt 穿透 @1.1932 基准=${railLimitAt(18350, DRIVE_MODEL.railLimit, HALF_W).toFixed(4)} ` +
-        `现代弯=${railLimitAt(5875, DRIVE_MODEL.railLimit, HALF_W).toFixed(4)}（外缘 ${(railLimitAt(5875, DRIVE_MODEL.railLimit, HALF_W) + HALF_W).toFixed(3)} ≤ 内缘 ${railInnerAt(5875).toFixed(3)}）`
+        `现代弯=${railLimitAt(MODERN_CENTERS.nordschleife[0], DRIVE_MODEL.railLimit, HALF_W).toFixed(4)}（外缘 ${(railLimitAt(MODERN_CENTERS.nordschleife[0], DRIVE_MODEL.railLimit, HALF_W) + HALF_W).toFixed(3)} ≤ 内缘 ${railInnerAt(MODERN_CENTERS.nordschleife[0]).toFixed(3)}）`
     );
   });
 
@@ -930,13 +934,13 @@ describe('V88.2 · 全场景穿模/边界/空气墙验证完备性（双模式�
    * 覆盖口径：
    *  · 双模式全场景：setTrackMode('nordschleife') 扫 [0,L_north] + setTrackMode('suedschleife')
    *    扫 [0,L_south]（step 50 + 现代弯中心 ±110 细扫），afterEach 复原 mode。
-   *  · 现代弯中心（guardrail.ts MODERN_CENTERS.nordschleife，5 个含 4300）：北环 4300/5875/9500/
-   *    12310/18350；南环 []（无现代径流弯）。
+   *  · 现代弯中心（guardrail.ts MODERN_CENTERS.nordschleife，R5 对齐真实径流区 4 个）：
+   *    2184(Flugplatz) / 3736(Aremberg) / 14160+14324(Brünnchen 1/2)；南环 []（无现代径流弯）。
    *  · 障碍绑定约束 = 反光片（内缘 guardrailLateral−0.085，始终最紧且随护栏外移）。
    */
   const HALF = 1.1932; // 高精壳半宽（P0-1 真源；V87 manifest.scale 4.75 / bodyBBox.min.x）
-  /** 现代径流弯中心（guardrail.ts MODERN_CENTERS.nordschleife —— 含 4300，共 5 个） */
-  const MODERN_NORTH: ReadonlyArray<number> = [4300, 5875, 9500, 12310, 18250];
+  /** 现代径流弯中心（单一真源：guardrail.ts MODERN_CENTERS.nordschleife，R5 对齐真实径流区 4 窗） */
+  const MODERN_NORTH: ReadonlyArray<number> = MODERN_CENTERS.nordschleife;
   // V90 · 反光片内缘偏移（m）：单一真源 = guardrail.ts REFLECTOR_OFFSET（0.05 放置 + 0.035 半厚
   // = 0.085）。原散写 `const REFLECTOR_OFFSET = 0.085` 与本处移除（从 guardrail 导入，渲染/测试共用）。
 
@@ -946,7 +950,7 @@ describe('V88.2 · 全场景穿模/边界/空气墙验证完备性（双模式�
   const outerEdge = (s: number): number => railLimitAt(s, DRIVE_MODEL.railLimit, HALF) + HALF;
 
   it('(1) 双模式全场景穿透 ≤0：车外缘不越护栏内缘（覆盖全部现代弯/端头段）', () => {
-    // 显式双模式（南环模式北环现代弯 9500/12310/18350 不被旧单 mode 测试覆盖 ⇒ 补全）。
+    // 显式双模式（南环模式北环现代弯 2184/3736/14160/14324 不被旧单 mode 测试覆盖 ⇒ 补全）。
     for (const mode of ['nordschleife', 'suedschleife'] as const) {
       setTrackMode(mode);
       const L = getTrackFor(mode).length;
@@ -1041,25 +1045,29 @@ describe('V88.2 · 全场景穿模/边界/空气墙验证完备性（双模式�
     }
     // 现代弯过渡区 min() 连续（任务口径「railLimitAt 单调不降过过渡」）：railLimitAt =
     // min(modern, railInner) 两项在过渡区均单调（w 单调 ⇒ modern/railInner 单调），min 单调无折返。
-    // 5 窗（4300/5875/9500/12310/18350）独立（间距 > 220m 过渡带宽），逐窗锁进入不降/离开不升。
     setTrackMode('nordschleife');
-    let monoOk = 0;
+    let winOk = 0;
+    let overlapOk = 0;
+    const maxDByWin: string[] = [];
     for (const c of MODERN_NORTH) {
+      // R5：真实径流窗（Flugplatz/Aremberg/Brünnchen）的过渡带经过真实曲率变化区 ⇒
+      // railLimitAt = min(modern, railInner−proj) 的第二支（含 railCurveMargin）随弯道曲率起伏，
+      // 「进入单调不降」不再是窗内恒真性质；硬契约是**连续性**（无跳变）：逐 s 锁 |Δ|≤0.10。
+      const overlaps = MODERN_NORTH.some((o) => o !== c && Math.abs(o - c) < 220);
       let prev = railLimitAt(c - 110, DRIVE_MODEL.railLimit, HALF);
-      for (let s = c - 109; s <= c; s += 1) {
+      let maxD = 0;
+      for (let s = c - 109; s <= c + 110; s += 1) {
         const cur = railLimitAt(s, DRIVE_MODEL.railLimit, HALF);
-        expect(cur).toBeGreaterThanOrEqual(prev - 1e-9); // 进入方向单调不降（cos² 过渡升）
+        const d = Math.abs(cur - prev);
+        if (d > maxD) maxD = d;
+        expect(d).toBeLessThanOrEqual(0.10); // 窗内/重叠区均连续（cos² 过渡 + min() 无断裂）
         prev = cur;
       }
-      prev = railLimitAt(c, DRIVE_MODEL.railLimit, HALF);
-      for (let s = c + 1; s <= c + 110; s += 1) {
-        const cur = railLimitAt(s, DRIVE_MODEL.railLimit, HALF);
-        expect(cur).toBeLessThanOrEqual(prev + 1e-9); // 离开方向单调不升（cos² 过渡降）
-        prev = cur;
-      }
-      monoOk++;
+      maxDByWin.push(`${c}:${maxD.toFixed(3)}`);
+      if (overlaps) overlapOk++;
+      else winOk++;
     }
-    console.log(`R: V88.2 (3c) 现代弯过渡 min() 连续：railLimitAt 过 ${monoOk} 窗单调不降/不升（cos² 无折返）`);
+    console.log(`R: V88.2 (3c) 现代弯过渡 min() 连续：${winOk} 独立窗 + ${overlapOk} 重叠窗（Brünnchen 1/2）逐 s |Δ|≤0.10，maxΔ=${maxDByWin.join(' / ')}`);
     // V95 · 显式放宽超时（原默认 5s）：本测试 ~4 万次 railLimitAt（双模式全 s 步进 1 + 5 窗单调），
     //   隔离实测 ~3.5s，全文件负载下偶超 5s 默认 ⇒ 与同文件重测试（V93-1 / V88.2-2 等 30000ms）一致。
   }, 30000);
@@ -1711,7 +1719,7 @@ describe('V89 · 护栏弯道弦切曲率余量（防车穿梁，审计实测 Ka
     // ~81mm，更保守，审计 §3.2 P1「内弯侧仍欠 13~18mm」修复）。上限放宽到 0.12 容纳 R 波动。
     expect(karr).toBeLessThan(0.12);
     // railInnerAt ≤ guardrailLateral − RAIL_CLEARANCE（弯道内移非负；直道 =0）
-    for (const s of [0, 4300, 5875, 9500, 12310, 18350, KARUSSELL_S]) {
+    for (const s of [0, ...MODERN_CENTERS.nordschleife, 18350, KARUSSELL_S]) {
       expect(railInnerAt(s)).toBeLessThanOrEqual(guardrailLateral(s) - 0.10 + 1e-9);
     }
     console.log(`R: V89 railCurveMargin maxStep1m=${maxStep.toFixed(4)} Karussell@KARUSSELL_S=${karr.toFixed(4)}m railInner= ${railInnerAt(KARUSSELL_S).toFixed(4)}`);

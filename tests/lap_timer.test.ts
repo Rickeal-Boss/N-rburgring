@@ -197,3 +197,72 @@ describe('LapTimer', () => {
     }
   });
 });
+
+
+
+/**
+ * R5 · 官方起终点线（lineS ≠ 0）：北环官方 20.832 km 线在 T13 段（真实几何 s=20667.1），
+ * LapTimer 以相对线的坐标计时/分段；缺省 lineS=0 保持旧语义（上方用例）。
+ * 桩赛道 L=3000 上取 lineS=2671.1（任意非 0 值，验证相对折线/分段随线平移）。
+ */
+describe('LapTimer · 可配置起终线（R5 官方 T13 线语义）', () => {
+  const LINE = 2671.1;
+  let timer: LapTimer;
+  beforeEach(() => {
+    timer = new LapTimer(track, 'nr.test.line', LINE);
+    timer.resetAll();
+    timer.resetLap();
+  });
+
+  it('线前 40m 起步：过旧接缝 s=0 不起算，正向过官方线才启动；跑满一圈恰好 1 圈', () => {
+    const DT = DT_MS;
+    timer.step(LINE - 40, 10, DT);
+    // 车从线前 40m 继续到线前 0.5m（尚未过线）
+    for (let s = LINE - 39.5; s <= LINE - 0.5; s += 0.5) {
+      timer.step(s, 10, DT);
+    }
+    expect(timer.state().running).toBe(false);
+    expect(timer.state().lap).toBe(0);
+
+    // 跨旧几何接缝 s=L−1 → 1（线在 2671.1）：不触发/不起算
+    timer.step(L - 1, 10, DT);
+    const eSeam = timer.step(1, 10, DT);
+    expect(eSeam).toBeNull();
+    expect(timer.state().running).toBe(false);
+
+    // 回到线前 0.5m 再正向过线：只启动计时、不计圈
+    timer.step(LINE - 0.5, 10, DT);
+    const e0 = timer.step(LINE + 0.5, 10, DT);
+    expect(e0).toBeNull();
+    expect(timer.state().running).toBe(true);
+    expect(timer.state().lap).toBe(0);
+
+    // 从线后 0.5m 跑到线后 0.5m 的下一圈（0.5m 步进）：过旧接缝 s=0 不误判，恰 1 圈
+    let lapEv: string | null = null;
+    const sectorAt: number[] = [];
+    const end = LINE + L + 0.5;
+    let steps = 0;
+    for (let cur = LINE + 1.0; cur <= end; cur += 0.5) {
+      const wrapped = ((cur % L) + L) % L;
+      const e = timer.step(wrapped, 20, DT);
+      if (e === 'sector') sectorAt.push(wrapped);
+      if (e === 'lap' || e === 'best') lapEv = e;
+      steps++;
+      if (steps > 20000) throw new Error('no converge');
+    }
+    expect(lapEv === 'lap' || lapEv === 'best').toBe(true);
+    const st = timer.state();
+    expect(st.lap).toBe(1);
+    expect(st.lastMs).toBeGreaterThan(0);
+    const best = st.bestSplits as LapSplit;
+    expect(best.s1).toBeGreaterThan(0);
+    expect(best.s2).toBeGreaterThan(0);
+    expect(best.s3).toBeGreaterThan(0);
+    // 分段跨点绝对 s = (LINE + L/3) / (LINE + 2L/3)（相对线的 L/3、2L/3）
+    expect(sectorAt.length).toBe(2);
+    const want1 = (LINE + L / 3) % L;
+    const want2 = (LINE + (2 * L) / 3) % L;
+    expect(Math.abs(sectorAt[0] - want1)).toBeLessThanOrEqual(0.5);
+    expect(Math.abs(sectorAt[1] - want2)).toBeLessThanOrEqual(0.5);
+  });
+});

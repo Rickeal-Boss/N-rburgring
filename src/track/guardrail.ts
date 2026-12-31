@@ -9,11 +9,17 @@
  * 与砾石加宽**只在现代径流弯窗口**做（护栏 11.2→14.5、砾石外缘 11.1→13.5），
  * 其余保留近距 Armco（11.2）+ 2.5m 砾石（8.6-11.1）。
  *
- * ⚠ 窗口中心为**几何定位**（旧合成几何时代按 selectApexes 最急弯标定的数值；
- * R1 真实 OSM 几何重建后这些 s 仍作为玩法/设施联动窗口保留，但已不与真实
- * Aremberg(3.345km)/Flugplatz(≈2.2-2.5km)/Brünnchen(14.179km) 一一对应，
- * 后续如需按真实径流弯对齐须同步测试基线。已避 Karussell（KARUSSELL_S=11957）
- * 与起终线发夹（<2000）。南环无现代径流弯（保留近距 Armco）。
+ * R5 · MODERN_CENTERS 已对齐**真实缓冲区**（不再用旧合成几何的 4300/5875/9500/
+ * 12310/18250）：按 OSM relation 38566 named way + R2 曲率峰落位，取真实存在宽
+ * 沥青/砾石径流区的 4 处：
+ *   · Flugplatz 1（s=2184，右弯，2015 年扩建径流区）
+ *   · Aremberg（s=3736，右弯发卡，1982-83 年扩建径流区）
+ *   · Brünnchen 1（s=14160，右弯）与 Brünnchen 2（s=14324，右弯）——双右弯各一窗
+ * 其余真实弯（Schwedenkreuz / Fuchsröhre / Pflanzgarten 8m 窄带 / Schwalbenschwanz
+ * 等）无宽径流区，保持近距 Armco。已避 Karussell（KARUSSELL_S=11957）与起终区。
+ * 不定南环（无现代径流弯，保留近距 Armco）。
+ * ⚠ Brünnchen 1/2 两窗中心距 164m（< 2×(PLATEAU+TRANS)=220m）：过渡带重叠，
+ *   取 max() 后全域连续；两弯中点权重 ≈0.45（护栏 ≈12.7m，仍宽于基准），无跳变。
  */
 import { getCurrentMode, getTrack } from './nordschleife';
 import { VEHICLE } from '../config/physics';
@@ -40,11 +46,12 @@ const PLATEAU = 50;
 /** cos² 过渡带宽（m）：50→110 平滑降到基准 */
 const TRANS = 60;
 /**
- * 现代径流弯窗口中心（m，旧合成几何标定值，R1 真实几何后保留为玩法窗口）。
- * 北环：4300 / 5875 / 9500 / 12310 / 18250（5 窗）；南环：无现代径流弯。
+ * 现代径流弯窗口中心（m，对齐真实宽径流区；R5）。
+ * 北环：2184(Flugplatz) / 3736(Aremberg) / 14160(Brünnchen 1) / 14324(Brünnchen 2)；
+ * 南环：无现代径流弯。
  */
-const MODERN_CENTERS: Readonly<Record<string, readonly number[]>> = {
-  nordschleife: [4300, 5875, 9500, 12310, 18250],
+export const MODERN_CENTERS: Readonly<Record<string, readonly number[]>> = {
+  nordschleife: [2184, 3736, 14160, 14324],
   suedschleife: []
 };
 
