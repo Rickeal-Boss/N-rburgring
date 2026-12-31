@@ -43,6 +43,15 @@ const LAND_SCRUB_PER_MS = 0.005;
 const LAND_SCRUB_MAX = 0.06;
 /** 仅腾空 ≥0.12s 的落地计刮擦（滤掉路肩/路缘高频微跳，防连续微落地把车拖死） */
 const LAND_SCRUB_MIN_AIR = 0.12;
+/* ── R8 · 上坡纵坡跟随速度不算「上抛」──（GT3 极端工况：上坡压路肩不再被弹飞）───────
+ * 现象（R8 实测 s=12700，13% 上坡 100km/h 4° 斜压路缘）：上坡贴地时 step7 把垂直速度
+ *   vy := vGround（≈ v·grade ≈ 3.5 m/s，正常的纵坡跟随）；横向跨到路缘落肩（8.4→8.85
+ *   下降 0.17m）时 surfaceY 一帧下降 ⇒ 进「表面下降」分支时旧判据 `this.vy > 0.02` 成立
+ *   ⇒ 车被误判腾空并带着 3.5 m/s 的「纵坡动量」上抛（实测 air=1、yaw×0.2、落地刮擦）。
+ * 规则：判腾空时扣掉纵坡跟随分量 `gradeKick = 1.15·max(0, v·grade)`（grade=f.grade 上坡为正），
+ *   只有「超出纵坡的向上速度」> 0.02 才算上抛。平路/下坡 gradeKick=0 ⇒ 原行为逐位不变
+ *   （H 救车、V57 载荷转移、Pflanzgarten 飞坡全部不动）；上坡大坡段压路肩不再被纵坡动量弹飞。 */
+
 
 /* ── V54 路面激励振动（AC 式「砾石/路缘颠簸」）──────────────────────────────
  * 确定性正弦和（弧长 s 采样，固定频率可预测）→ 纯函数，可直接测；零改路径物理，
@@ -1281,7 +1290,11 @@ export class Drive {
         this.vy = Math.max(this.vy, vGround);
       } else {
         // 表面下降：车保留垂直惯性 —— 若仍在上抛（vy>0）则腾空，否则跟随缓坡
-        if (this.vy > 0.02) {
+        // R8 · 扣掉纵坡跟随分量（gradeKick，上坡为正）：上坡贴地时 vy≈v·grade 是纵坡跟随
+        //   速度、不是上抛初速（见文件顶部 R8 注释）；平路/下坡 gradeKick=0 ⇒ 原行为不变
+        //   ×1.15 余量：vy 由上几帧（更大 grade/横向抬升叠加）写入，略高于当前 v·grade
+        const gradeKick = Math.max(0, v * (f.grade ?? 0)) * 1.15;
+        if (this.vy > 0.02 && this.vy - gradeKick > 0.02) {
           this.airborne = true;
           this.airTime = 0;
           this.bounceUsed = false; // 新一次腾空 ⇒ 允许一次落地反弹
@@ -1314,16 +1327,15 @@ export class Drive {
     //   与 railLimitAt 的 heading 参数同源（审计 §3.4.3 渲染 bbox 真源）。
     this.impactCooldown = Math.max(0, this.impactCooldown - dt);
     const roadHeading = Math.atan2(f.tangent.x, f.tangent.z);
-    // V90 · 车 heading 与道路切向夹角（rad），钳 ±0.6（34°）防大角度甩尾过钳（OBB 投影
-    // 在半长 2.7475 时过紧）；headingOffset=0（车平行墙）走原口径逐位一致。
-    // V91 · 评估「按 yawRate 软化限幅」（审计 §3.7 P2/P3）：极端甩尾（>34°）时 OBB 横向投影
-    // 被 0.6 钳截断 —— 45° 甩尾真实投影 = 1.1932·cos45° + 2.7475·sin45° ≈ 2.786m，钳 0.6 下
-    // 公式只算 ≈2.536m，角点可能越过护栏内缘 ≈0.25m（车须「贴护栏极限 + 甩尾」同时成立，罕见）。
-    // ⚠ 软化限幅（|yawRate| 高 ⇒ 放宽钳）会改变 wallLocked/railKeep 接触动态（gt3_extreme (1)
-    // wallLocked 断言、railKeep 0.9 契约都敏感），本轮**不改**（审计「若风险大只注释说明不改」），
-    // 保留 ±0.6 硬钳：正常行驶 |headingOffset|<0.3 不受影响，极端甩尾的 0.25m 残差已由
-    // railClearance 0.10 + 现代弯设计余量吸收。后续若外审裁定需软化，单独评估接触动态回归。
-    const headingOffset = clamp(wrapAngle(st.heading - roadHeading), -0.6, 0.6);
+    // V90 · 车 heading 与道路切向夹角（rad）；headingOffset=0（车平行墙）走原口径逐位一致。
+    // R8 · 放宽 ±0.6(34°) → ±π/2：旧钳在 45°/60° 甩尾时把 OBB 横向投影截断，车角点真实
+    //   越过护栏内缘 —— 45° 残差 ≈0.25m、60° ≈0.44m（proj 真值 2.786/3.189 m vs 钳后
+    //   2.536/2.720 m）。proj 公式 (半宽·|cos| + 半长·|sin|) 在 [0, π/2] 单调增，到 π/2
+    //   达最大（=半长 2.7475），|offset|>π/2 仍 clamp π/2 保守不低估 ⇒ 任意 heading 穿透 ≤0。
+    //   · 正常行驶 |offset|<0.3（17°）与全部既有 wallLocked/railKeep/软区测试（车平行墙顶墙）
+    //     逐位不变；仅「贴墙 + 大角度甩尾」时更早被钳回（≤0.26m 内缩）、sustainedGraze 的
+    //     |sin|≤0.16 判据也不再误把小角度规则套到大甩尾上。
+    const headingOffset = clamp(wrapAngle(st.heading - roadHeading), -Math.PI / 2, Math.PI / 2);
     // V89 · 护栏**实际**梁内缘（弯道弦切内移后，guardrail.ts 单源 railInnerAt）。
     // ⚠ 必须与 railLimitAt 同源（同减 railCurveMargin）：车被钳到 railLimit 时外缘 = 梁实际
     // 内缘（贴墙判定 `outerEdge>railInner` 可靠触发，否则 railLimit 钳到判定内侧 0.3mm ⇒

@@ -614,7 +614,176 @@ export function buildLandscapeGeometryData(): {
       else keptIndex.push(v0, v1, v2);
     }
   }
-  return { pos, uv, col, index: keptIndex, flipped, culled, rockMix: rockMixArr };
+  /* ══ R8 · 盖路四边形剔除（「地形盖住路面」根因修复，仅北环）══════════════════════
+   * 现象（R6 遗留扫描，全部保留三角口径）：北环每 8m 路面中心采样 2604 点中 213 个坏点
+   *   （bins s 7000:34 / 8000:48 / 11000:33 / 12000:12 / 13000:5 / 14000:22 / 15000:17 /
+   *   16000:42）；加密到每 2m×lat{0,±4,±7,±9} 共 72,912 样本时 5,819 个坏点（车道内 |lat|≤7
+   *   占 4,177）。起点区 20560–20830 已由 R5/R6 跨段压顶清零。
+   * 根因：地形是 (s,lat) 参数化放样，|col|>420 的远列四边形（宽 380/600m）在赛道折返处
+   *   横跨到**另一赛段**上空（例：s≈8872–8880 的 col 800..1400 四边形成片盖住 s≈7722–7880
+   *   的整段路面，Δs≈1000m，顶点距最近路面 lat 44–319m）。跨段压顶（CROSS_CAP_*，仅
+   *   |col|≤420 且 latNear<170）够不到这些远列大面；若强行把远列顶点拉低到地形会把整片
+   *   山体拖出坑。
+   * 判据（R8 实测影子验证后落地）：沿北环每 2m × lat{0,±4,±7,±9} 取路面点（高 = 路面
+   *   横坡 center.y+right.y·lat）；对每个**仍保留**的 quad（两三角同剔，与 V116 同语义），
+   *   若该 quad 任一三角在任一采样点 2D 重心内插高 y > 路面高 + COVER_M ⇒ 盖路，剔除。
+   *   · 实测（影子→落地后测试复验）：责任 quad 仅 42 个（84 tri），全部采样坏点
+   *     5,819 → 0（R6 每 8m 中心线口径 213 → 0）；其余地面仍覆盖被剔 quad（holes=0，
+   *     见 tests/landscape_cull_coverage.test.ts）；北环被剔 quad 5043 → 5085
+   *     （≤ 基线 5169×1.1=5686）。
+   *   · 南环不启用（getCurrentMode() 门控；南环有 suedFoldSink 与 V82/V84 同源断言）。
+   *   · 只删索引、不动顶点/高度/法线 ⇒ 南环、压顶、V116、翻折计数逐位不变。
+   * ⚠ 成本：采样 10,416×7=72,912 点 + 桶网格（CELL=32m）后逐 quad 查桶；实测一次性
+   *   +~120ms（本机 Node）。 */
+  let outIndex = keptIndex;
+  if (getCurrentMode() === 'nordschleife') {
+    const rc = cullRoadCoveringQuads(pos, keptIndex);
+    outIndex = rc.index;
+    culled += rc.removedQuads * 2;
+  }
+  return { pos, uv, col, index: outIndex, flipped, culled, rockMix: rockMixArr };
+}
+
+/**
+ * R8 · 盖路四边形剔除（见 `buildLandscapeGeometryData` 调用处注释）。
+ * 输入 `keptIndex`：每 quad 恰 6 项（T1 三顶点 + T2 三顶点，V116 段保序 push）。
+ * 输出：新索引（被剔 quad 的 6 项整体移除）与被剔 quad 数。
+ */
+function cullRoadCoveringQuads(
+  pos: Float32Array,
+  keptIndex: number[]
+): { index: number[]; removedQuads: number } {
+  const track = getTrack();
+  const L = track.length;
+  const CELL = 32;
+  const COVER_M = 0.3;
+  const S_STEP = 2;
+  const LAT_S = [0, 4, -4, 7, -7, 9, -9];
+  const key = (ix: number, iz: number): number => (ix + 4096) * 8192 + (iz + 4096);
+  const buckets = new Map<number, number[]>();
+  const bMin = new Map<number, number>();
+  const sx: number[] = [];
+  const sz: number[] = [];
+  const sy: number[] = [];
+  for (let s = 0; s < L; s += S_STEP) {
+    const f = track.at(s);
+    // 铁律：at() 返回共享对象；别的 at() 会覆写 ⇒ 立刻拷出标量
+    const cx = f.center.x;
+    const cy = f.center.y;
+    const cz = f.center.z;
+    const rx = f.right.x;
+    const ry = f.right.y;
+    const rz = f.right.z;
+    for (let k = 0; k < LAT_S.length; k++) {
+      const lat = LAT_S[k];
+      const x = cx + rx * lat;
+      const z = cz + rz * lat;
+      const y = cy + ry * lat;
+      const id = sx.length;
+      sx.push(x);
+      sz.push(z);
+      sy.push(y);
+      const bk = key(Math.floor(x / CELL), Math.floor(z / CELL));
+      const arr = buckets.get(bk);
+      if (arr) arr.push(id);
+      else buckets.set(bk, [id]);
+      const m = bMin.get(bk);
+      if (m === undefined || y < m) bMin.set(bk, y);
+    }
+  }
+
+  const quadCount = Math.floor(keptIndex.length / 6);
+  const bad = new Uint8Array(quadCount);
+  for (let q = 0; q < quadCount; q++) {
+    const b = q * 6;
+    const i0 = keptIndex[b];
+    const i1 = keptIndex[b + 1];
+    const i2 = keptIndex[b + 2];
+    const i3 = keptIndex[b + 3];
+    const i4 = keptIndex[b + 4];
+    const i5 = keptIndex[b + 5];
+    // quad 4 顶点 bbox 与最高顶点 y（内插 ≤ 顶点 max ⇒ 快速剪枝）
+    let x0 = Infinity;
+    let x1 = -Infinity;
+    let z0 = Infinity;
+    let z1 = -Infinity;
+    let yMax = -Infinity;
+    for (let t = 0; t < 6; t++) {
+      const o = keptIndex[b + t] * 3;
+      const px = pos[o];
+      const pz = pos[o + 2];
+      if (px < x0) x0 = px;
+      if (px > x1) x1 = px;
+      if (pz < z0) z0 = pz;
+      if (pz > z1) z1 = pz;
+      if (pos[o + 1] > yMax) yMax = pos[o + 1];
+    }
+    const gx0 = Math.floor(x0 / CELL);
+    const gx1 = Math.floor(x1 / CELL);
+    const gz0 = Math.floor(z0 / CELL);
+    const gz1 = Math.floor(z1 / CELL);
+    let hit = false;
+    for (let gx = gx0; gx <= gx1 && !hit; gx++) {
+      for (let gz = gz0; gz <= gz1 && !hit; gz++) {
+        const bk = key(gx, gz);
+        const arr = buckets.get(bk);
+        if (!arr) continue;
+        // 快速剪枝：quad 最高顶点仍 ≤ 本桶**最低**路面+0.3 ⇒ 本桶任何点（sy≥桶 min）都不可能被盖
+        if (yMax <= bMin.get(bk)! + COVER_M) continue;
+        for (let n = 0; n < arr.length; n++) {
+          const id = arr[n];
+          const px = sx[id];
+          const pz = sz[id];
+          const lim = sy[id] + COVER_M;
+          if (triYAt(pos, i0, i1, i2, px, pz) > lim || triYAt(pos, i3, i4, i5, px, pz) > lim) {
+            hit = true;
+            break;
+          }
+        }
+      }
+    }
+    if (hit) bad[q] = 1;
+  }
+  const out: number[] = [];
+  let removedQuads = 0;
+  for (let q = 0; q < quadCount; q++) {
+    const b = q * 6;
+    if (bad[q]) {
+      removedQuads++;
+      continue;
+    }
+    out.push(
+      keptIndex[b],
+      keptIndex[b + 1],
+      keptIndex[b + 2],
+      keptIndex[b + 3],
+      keptIndex[b + 4],
+      keptIndex[b + 5]
+    );
+  }
+  return { index: out, removedQuads };
+}
+
+/** 三角 (i0,i1,i2) 在 (px,pz) 的 2D 重心内插高；不在三角形内（或退化）返回 −Infinity */
+function triYAt(pos: Float32Array, i0: number, i1: number, i2: number, px: number, pz: number): number {
+  const a = i0 * 3;
+  const b = i1 * 3;
+  const c = i2 * 3;
+  const ax = pos[a];
+  const az = pos[a + 2];
+  const v0x = pos[b] - ax;
+  const v0z = pos[b + 2] - az;
+  const v1x = pos[c] - ax;
+  const v1z = pos[c + 2] - az;
+  const v2x = px - ax;
+  const v2z = pz - az;
+  const den = v0x * v1z - v1x * v0z;
+  if (Math.abs(den) < 1e-9) return -Infinity;
+  const inv = 1 / den;
+  const u = (v2x * v1z - v1x * v2z) * inv;
+  const v = (v0x * v2z - v2x * v0z) * inv;
+  if (u < -1e-6 || v < -1e-6 || u + v > 1 + 1e-6) return -Infinity;
+  return pos[a + 1] + u * (pos[b + 1] - pos[a + 1]) + v * (pos[c + 1] - pos[a + 1]);
 }
 
 /** 草地/泥土混合贴图（1024²，偏灰绿；V116：UV 世界尺度 **64m**，texel 6.25cm）

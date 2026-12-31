@@ -320,3 +320,41 @@
 - `npx tsc --noEmit` 0 错；`npx vitest run` **31 文件 342 测试全过**（335 + 新 `tests/r7_gravel_slip_camera.test.ts` 7 项）；`npm run build` 通过（7.04 s）。
 - 真机（1280×720 low swiftshader，`/#quality=low&gpufake=software&autostart`，Playwright `r7_verify.mjs`）：13 机位截图 `audit/visual-scan-r7/`（起点 5、Karussell 3、植被/坡 3、地标 3），页面错误 0。
 - 残留（未做）：Landscape 单 mesh 75,930 tri 沿 s 分块（需重排索引，风险中）；冷杉锥缝/明暗阶跃；护栏 W 形法线；地标门楼壁柱/券脚；`step()` 中护栏 `headingOffset` 极端甩尾残差；`bankAt(s,lat)` 物理；真机 FPS 实测（本环境仅 swiftshader）。
+
+## 12. R8 地形盖路剔除 / 极端工况物理 / 护栏 W 折面记录（2026-12-31）
+
+> 依据：R7 遗留待办 + 3 个只读子 Agent 调研（物理/场景/多视角，均带 file:line 与数值影子验证）；本文件数字全部为本机实测（vite-node / vitest / 真机 Playwright）。
+
+### 12.1 地形盖路四边形剔除（`src/render/Landscape.ts`，仅北环）
+
+- 根因：地形 (s,lat) 放样，|col|>420 远列四边形（宽 380/600m）在折返处横跨到另一赛段上空。例：s≈8872–8880 的 col 800..1400 四边形成片盖住 s≈7722–7880 路面（Δs≈1000m，顶点距最近路面 lat 44–319m）。R5/R6 跨段压顶（CROSS_CAP_*，|col|≤420 且 latNear<170）够不到远列。
+- 改法：V116 剔除之后新增 `cullRoadCoveringQuads(pos, keptIndex)`（`getCurrentMode()==='nordschleife'` 门控）：沿北环每 2m × lat{0,±4,±7,±9} 取路面点（高 = `center.y+right.y·lat`，标量先拷出防 at() 覆写），32m 桶网格 + 每桶最低路面高剪枝；保留 quad（两三角同剔）任一三角在任一采样点 2D 重心内插 y > 路面高 + 0.3m ⇒ 剔该 quad；只删索引不动顶点/法线。
+- 数字（实测）：
+  - 坏点：2m×7 lat 72,912 样本 **5,819 → 0**（车道内 4,177 → 0）；RQ6 每 8m 中心线 2,604 样本 **213 → 0**。
+  - 北环：tri 68,034 → **67,950**（−42 quad×2）；`culled` 10,086 → **10,170**；被剔 quad 5,043 → **5,085**（≤ 基线 5,169×1.1=5,686）；`holes=0`、`hitFracMean=0.9991`、`orphan=0`（`landscape_cull_coverage.test.ts` 实测日志）。
+  - 南环不启用：tri 27,680 / culled 1,360 逐位不变（南环 27,118 样本中 3,416 坏点为既有遗留，未处理）。
+  - 构建耗时（本机 Node，含全部 Pass）：~250–320ms（R8 后单次调用实测 310/321ms）。
+- 新守卫 `tests/road_cover_cull.test.ts` 2 项（北环 0 坏点 + 机位/计数契约；南环不变）。
+
+### 12.2 极端工况物理（`src/core/Drive.ts`）
+
+| 项 | 改法 | 实测 |
+| --- | --- | --- |
+| 上坡压路肩「纵坡跟随速度」被误判腾空 | 判腾空由 `vy > 0.02` 改为 `vy − 1.15·max(0, v·grade) > 0.02`（`grade=f.grade`，上坡为正）。上坡贴地时 vy≈v·grade（13% 坡 100km/h≈3.5m/s）是跟随速度不是上抛初速；平路/下坡 gradeKick=0 ⇒ 原行为逐位不变 | s=12700（13% 上坡）100km/h 4°/6° 压路缘 0.9s：airborne 帧 26/14/**7/4 → 0/0/0/0**；maxYaw 0.093 → 0.136（方向校正不再被 yaw×0.2 削弱）；H 救车（finalLat 5.623）、V57 载荷转移（coast air 8 帧不变）、Pflanzgarten/crest 飞坡全部不变 |
+| 护栏 OBB `headingOffset` 钳 ±0.6 截断 | ±0.6 → ±π/2（proj=半宽·\|cos\|+半长·\|sin\| 在 [0,π/2] 单调增、π/2 取最大半长 2.7475；\|offset\|>π/2 仍 clamp π/2 保守） | s=18100 lat 9.7、60km/h 0.6s：45°/60°/75° 角点越护栏内缘残差 **0.2498/0.4377/0.4227 m → 0**；10°/20°/34° maxLat 9.44/9.03/8.57 不变；wallLocked/railKeep/软区测试全过 |
+
+- 新守卫 `tests/r8_kerb_grade_obb.test.ts` 6 项；既有测试零改动（`drive_model` V57 在原实现下仍过）。
+
+### 12.3 可见细节（0 tri / 0 DC）
+
+- 护栏 W 折面剖面（`Track.ts` `railDynX`）：4 条 strip 原在同一 lat（0.43–0.83 读作竖直平板）→ 两端 0.43/0.83 偏移 0（外轮廓/端头三角逐位不变），中间 0.63 向路内凸 0.03m（两斜面各 0.20m、斜率 ≈8.5°，法线 y ±0.148）⇒ 定向光下自带 W 肋明暗；物理 `railInner=guardrailLateral−0.10` 不动（凸点 11.17 仍留 0.07 余量）。`road_detail` 60 项全过（端头 a−b=0.40、内缘>11.106 等契约不变）。
+
+### 12.4 验证与残留
+
+- `npx tsc --noEmit` 0 错；`npx vitest run` **33 文件 350 测试全过**（R7 342 + road_cover_cull 2 + r8_kerb_grade_obb 6）；`npm run build` 通过（7.49 s）。
+- 真机（1280×720 low swiftshader，`/#quality=low&gpufake=software&autostart`，`r8_verify.mjs` + `r8_verify2.mjs`）：`audit/visual-scan-r8/` 39 张，页面错误 0。盖路验证点 11 个 chase（7050/7750/7850/8200/8850/11050/11200/12600/14100/15200/16050）+ 2 个 orbit 全部路面干净无地形盖板；多机位 hood/cabin 无黑块穿帮；Karussell side/orbit 正常。
+- 残留（未做/待查）：
+  - 南环盖路（27,118 样本 3,416 坏点，含车道内 2,436）未处理——门控禁用（南环有 `suedFoldSink` 与 V82/V84 同源断言，需单独设计）。
+  - Karussell 内板（lat≈−4.5）chase 相机（世界水平 up + 2.2m）被 20.5° 坡面遮住下半车（`ext_kar_inner_chase.png`）；需按坡面法线抬升机位，风险中。
+  - 真机 `s=18100` side 近景轮辋呈亮银圆筒观感（`beam_18100_side.png`；R7/R8 未改轮子代码，R6 的 `wheel_shell_tire` 守卫通过，待查是否壳轮顶点色/材质或自转相位）。
+  - 冷杉锥层光照阶跃（coneB n.y 0.223 vs 0.476，−15.4%）未改色（改色需按锥区分顶点，脆）；Landscape 沿 s 分块、`bankAt(s,lat)` 物理、岩石/底座分块、砾石路面系侧偏均未做。

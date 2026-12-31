@@ -1994,7 +1994,19 @@ export class Track {
     this.textures.push(beamMat.map as THREE.CanvasTexture);
     // 分段外移：梁横向 = ±guardrailLateral(s)（现代径流弯 14.5、急弯 11.2，cos² 过渡）。
     // 同拓扑（4 条 strip × 环 × 2 tri），只变横向位置 ⇒ tri 增量 ≈0。
-    const railDynX = (s: number, col: Column): number => Math.sign(col.x) * guardrailLateral(s) - col.x;
+    /* R8 · 梁 W 形折面剖面（0 tri / 0 DC）：原 4 条 strip 全在同一 lat ⇒ 0.43–0.83 读作一块
+     *   竖直平板（法线一致，明暗均匀，近景仍像「一块灰板」）。现按 y 加横向偏移：两端
+     *   0.43/0.83 贴柱（偏移 0，外轮廓/端头三角逐位不变），中间 0.63 向路内凸 0.03m
+     *   （两侧斜面各 0.20m 高、斜率 ≈8.5°）⇒ 上/下斜面法线 y 分量 ±0.148，定向光下自带
+     *   W 肋明暗；0.63 处上下两带同式 ⇒ 共享同一条折线无缝。物理 railInner=guardrailLateral
+     *   −0.10 不动（凸点在 11.17，仍留 0.07 余量，车外缘 ≤11.10 不穿）。 */
+    const RAIL_W_BULGE = 0.03;
+    const railWBulge = (y: number): number => {
+      const t = 1 - Math.abs((y - 0.63) / 0.20);
+      return -RAIL_W_BULGE * Math.min(1, Math.max(0, t)); // 负 = 向路内（|lat| 减小）
+    };
+    const railDynX = (s: number, col: Column): number =>
+      Math.sign(col.x) * (guardrailLateral(s) + railWBulge(col.y)) - col.x;
     /* V120 · 梁的 y 与立柱同源（见 railSurfY）：dynY 返回**局部 cy 增量**，使 buildRibbon 的
      * `center + right·cx + up·cy` 落到 `railSurfY(s, cx) + col.y`。互逆式：
      *   cy = (目标世界 y − center.y − right.y·cx) / up.y − col.y
