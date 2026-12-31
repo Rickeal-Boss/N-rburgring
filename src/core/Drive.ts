@@ -27,6 +27,23 @@ import { FREE_BODY_IMPACT_OSC, FREE_BODY_ROAD_VIB } from '../config/freeBodyFeel
  *  用于按**左右轮迹**路面高程定车身高度/侧倾（AC 式路缘「顶一下」拟真）。 */
 const HALF_TRACK_M = 0.87;
 
+/* ── R4 · 气动下压力 / 落地刮擦（GT3 飞坡拟真）──────────────────────────────
+ * ① 下压：GT3 前/尾翼 + 扩散器在高速产生 ~1–1.5 倍自重的下压力，垂向动力学上等效为
+ *    额外向下加速度 `a_down = DOWNFORCE_ACCEL_K · v²`（只进**垂向**自由落体/离地判据，
+ *    不进摩擦圆、不进纵向/横向标定 ⇒ 0-100、100-0、0.90g 稳态横向逐位不变）。
+ *    取值：200 km/h (55.6 m/s) ⇒ ≈10 m/s²（≈1g），140 km/h ⇒ ≈4 m/s²。
+ *    作用：①压制「过坡顶轻点一下上升速度就悬空 1.5s」的夸张跳台（真实 GT3 在
+ *    Flugplatz/Schwedenkreuz 只轻微离地 0.2~0.5s）；②缩短滞空时间、落地更实。
+ * ② 落地刮擦：触地瞬间轮胎/悬挂/底板吸收垂向动能，纵向速度按撞击垂向速度线性损失
+ *    0~6%（2 m/s 以下不损失，12 m/s 封顶 6%），读作「硬着地掉速」。 */
+const DOWNFORCE_ACCEL_K = 0.0032;
+/** 下压力只在真实腾空 ≥0.15s 后介入（滤掉路肩/路缘高频微跳，保既有路肩标定逐位不变） */
+const DOWNFORCE_MIN_AIR = 0.15;
+const LAND_SCRUB_PER_MS = 0.005;
+const LAND_SCRUB_MAX = 0.06;
+/** 仅腾空 ≥0.12s 的落地计刮擦（滤掉路肩/路缘高频微跳，防连续微落地把车拖死） */
+const LAND_SCRUB_MIN_AIR = 0.12;
+
 /* ── V54 路面激励振动（AC 式「砾石/路缘颠簸」）──────────────────────────────
  * 确定性正弦和（弧长 s 采样，固定频率可预测）→ 纯函数，可直接测；零改路径物理，
  * 只叠视觉姿态。⚠ 不能走 rollTarget：常态悬挂二阶 ω=8.5（R156）会把 ~15Hz 高频滤掉，
@@ -717,6 +734,8 @@ export class Drive {
   /** 飞坡垂直动力学（AC 式）：垂直速度 m/s、腾空标志、上一帧表面高程、落地抓地恢复计时 s */
   private vy = 0;
   private airborne = false;
+  /** R4 · 本次腾空时长 s（只有 ≥LAND_SCRUB_MIN_AIR 的落地才计刮擦掉速） */
+  private airTime = 0;
   private lastSurfaceY = 0;
   private landingTimer = 0;
   /** 首帧表面初始化标志（防 lastSurfaceY=0 导致 vGround 爆掉误腾空） */
@@ -850,6 +869,7 @@ export class Drive {
     this.impactCooldown = 0;
     this.vy = 0;
     this.airborne = false;
+    this.airTime = 0;
     this.lastSurfaceY = 0;
     this.landingTimer = 0;
     this.surfaceInit = false;
@@ -1044,7 +1064,14 @@ export class Drive {
     // V59 椭圆：横向实际使用 latUse 用椭圆修正后的 gripLatEff（纵占横削）；
     // 纵向可用 longAvail/driveAvail 仍用**原** gripLat（横轴）——纵向基线
     // （直线制动/0-100）不受椭圆影响，只受联合工况的横向占用削（AC 椭圆对称）。
-    const latUse = Math.min(gripLatEff, Math.abs(st.yawRate * v));
+    // R4 · 摩擦圆闭合修复（联合工况实测 1.27g > 预算 1.1g）：
+    //   旧口径 `latUse = min(gripLatEff, |yaw·v|)` 只算椭圆削后的 0.82×μ（≈0.78g），
+    //   而 `loadBal` 又把 yaw 上限抬 +10% ⇒ 实际横向已达 0.90g，但纵向预算只按 0.78g 扣；
+    //   再加上 `scrub`（前轮侧偏饱和耗散 ≤1.5m/s²）在预算外另加 ⇒ 综合 √(0.90²+0.92²)=1.29g。
+    //   R4：横向占用改按**真实横向加速度** `min(gripLat, |yaw·v|)`（含 loadBal 溢出），
+    //   并把 scrub 计入同一摩擦预算（制动可用 = √(brakeMax²−lat²) − scrub）⇒
+    //   √(lat² + (brake+scrub)²) ≤ brakeMax = 1.1g 恒成立；直线（lat=scrub=0）逐位不变。
+    const latUse = Math.min(gripLat, Math.abs(st.yawRate * v));
     const longAvail = Math.sqrt(Math.max(0, D.brakeDecelMs2 * D.brakeDecelMs2 - latUse * latUse));
     const driveAvail = Math.sqrt(Math.max(0, gripLat * gripLat - latUse * latUse));
     // V3 起步扭矩爬坡：0→12km/h 驱动极限从 90% 线性爬满（重车起步沉稳不窜，
@@ -1078,7 +1105,8 @@ export class Drive {
         // （占空比 0.82、深度 0.18）。直线满刹 latUse=0 ⇒ 不触发 ⇒ 100-0 基线逐位不变。
         const absActive = Math.abs(axN) > 0.92 && latUse / Math.max(gripLat, 1e-6) > 0.55;
         const absK = absActive ? absModulation(this.absPhase * 8, 0.82, 0.18) : 1;
-        brakeDecel = Math.min(D.brakeDecelMs2, longAvail) * bEff * absK;
+        // R4 · scrub 计入摩擦预算（见 latUse 注释）：制动 + 侧偏耗散合计不越 1.1g 圆
+        brakeDecel = Math.min(D.brakeDecelMs2, Math.max(0, longAvail - scrub)) * bEff * absK;
         a -= brakeDecel;
       } else a -= D.reverseAccelMs2; // 停稳后同键转倒车
     }
@@ -1203,9 +1231,14 @@ export class Drive {
       this.lastSurfaceY = surfaceY;
       this.surfaceInit = true;
     } else {
-      this.vy -= GRAVITY * dt;
+      // R4 · 气动下压等效重力：gEff = g + k·v² —— 只在**真实腾空**（airTime ≥ DOWNFORCE_MIN_AIR）生效，
+      // 缩短滞空/加大落地冲击；贴地帧与路肩/路缘高频微跳（<0.15s，属悬挂行程吸收）逐位沿用 GRAVITY
+      // ⇒ 路面/路肩/路缘既有标定（含 V79 救车、微起伏触发条件）零改动。
+      const gEff = GRAVITY + (this.airborne && this.airTime >= DOWNFORCE_MIN_AIR ? DOWNFORCE_ACCEL_K * vAvg * vAvg : 0);
+      this.vy -= gEff * dt;
       if (this.airborne) {
         // 腾空：自由落体（重力已加）
+        this.airTime += dt;
         st.y += this.vy * dt;
         if (st.y <= surfaceY) {
           // C · 落地：撞击垂直速度 |vy| 注入一次悬挂压缩（复用 pitch 通道点头/抬头余韵，
@@ -1213,6 +1246,14 @@ export class Drive {
           // （restitution 0.18），弹起后 airborne 保持、bounceUsed 置位 ⇒ 下次落地 vy 归零。
           const impactVy = Math.abs(this.vy);
           st.y = surfaceY;
+          // R4 · 落地刮擦掉速：硬着地按撞击垂向速度线性损失 0~6%（2 m/s 阈值，同步扣 vNext
+          // 使本节余下护栏分支与下一步同口径）
+          const landScrub =
+            this.airTime >= LAND_SCRUB_MIN_AIR ? Math.min(LAND_SCRUB_MAX, Math.max(0, (impactVy - 2) * LAND_SCRUB_PER_MS)) : 0;
+          if (landScrub > 0) {
+            vNext *= 1 - landScrub;
+            st.speed = vNext;
+          }
           this.landPitchKick = clamp(-this.vy * 0.02, -D.pitchLimitRad * 0.5, D.pitchLimitRad * 0.5);
           if (impactVy > 4 && !this.bounceUsed) {
             this.vy = impactVy * 0.18; // 反弹（向上）
@@ -1221,6 +1262,7 @@ export class Drive {
           } else {
             this.airborne = false;
             this.vy = 0;
+            this.airTime = 0;
             this.landingTimer = D.landingGripTime;
           }
         }
@@ -1233,6 +1275,7 @@ export class Drive {
         // 表面下降：车保留垂直惯性 —— 若仍在上抛（vy>0）则腾空，否则跟随缓坡
         if (this.vy > 0.02) {
           this.airborne = true;
+          this.airTime = 0;
           this.bounceUsed = false; // 新一次腾空 ⇒ 允许一次落地反弹
           st.y += this.vy * dt;
         } else {
@@ -1290,18 +1333,29 @@ export class Drive {
     if (outerEdge > railInner - D.wallHysteresis) {
       // ── 实体硬钳（P0-1 穿透≤0：车 OBB 角点不越护栏内缘）──
       this._railContactTime += dt;
+      // R4 · 小角度高速贴墙 = 刮擦而非顶墙：rc>0.35 旧式一视同仁按墙摩擦削停（实测 200km/h
+      // 贴墙 2–5° 0.3s 内 141→3km/h 直接停死）。现仅「明显顶墙（|headingOffset|>6.9° 或
+      // 低速<29km/h）」才进入削停/重置撞击；小角度持续贴墙走轻耗散 + 保留切向速度。
+      const sustainedGraze =
+        this._railContactTime > 0.35 && Math.abs(Math.sin(headingOffset)) <= 0.16 && av >= 8;
       const sign = lateral > 0 ? 1 : -1;
       const lat = sign * railLimit;
       st.x = f.center.x + f.right.x * lat;
       st.z = f.center.z + f.right.z * lat;
-      st.y = surfaceHeight(s, lat);
-      // V77 P1 修复：护栏推回后同步表面基准（lastSurfaceY），否则下一帧 step7 的
-      // vGround=(surfaceY−lastSurfaceY)/dt 把横向位置跳变造成的 ~0.18m 表面高差放大成
-      // ~21.6m/s 虚假垂直速度 → 车被弹飞十余米（审查报告§四）。
+      // R4 · 硬钳车高改左右轮迹平均（同 step7 / 软区口径）并归零垂直速度：
+      //   旧式 `st.y = surfaceHeight(s, lat)` 单点取值，与 step7 的轮迹均值差 ~0.02–0.15m
+      //   ⇒ 贴墙多帧后 lastSurfaceY 与 surfaceY 错位、vGround 累积虚假 vy（180km/h 贴栏 0.45s
+      //   实测 vy +6.9m/s → 离墙瞬间弹起 2.4m）。现与软区同源：轮迹均值贴地 + vy=0 + airborne=false。
+      const hLR = 0.5 * (surfaceHeight(s, lat - HALF_TRACK_M) + surfaceHeight(s, lat + HALF_TRACK_M));
+      st.y = hLR;
+      this.vy = 0;
+      this.airborne = false;
+      // V77 P1 修复：护栏推回后同步表面基准（lastSurfaceY）与垂直状态，否则下一帧 step7 的
+      // vGround=(surfaceY−lastSurfaceY)/dt 把横向位置跳变造成的表面高差放大成虚假垂直速度。
       this.lastSurfaceY = st.y;
       st.lateral = lat;
       st.slip *= 0.5;
-      if (this.impactCooldown <= 0 && av > 1.2) {
+      if (this.impactCooldown <= 0 && av > 1.2 && !sustainedGraze) {
         // ── 中撞 / 重撞（分级撞击反馈）──
         this.impactCooldown = D.impactCooldown;
         st.speed = vNext * D.railKeep; // 高速单次撞击保速（不封顶，保留 railKeep 0.9）
@@ -1321,7 +1375,8 @@ export class Drive {
         }
       } else if (av > 1.2) {
         // 冷却中高速刮擦（撞后 0.35s 内）：轻微耗散，**不封顶**（保 0.9v 衰减，单次撞击演出）
-        st.speed = vNext * Math.exp(-D.scrapeDragK * 0.5 * dt);
+        // R4：持续小角度贴墙（sustainedGraze）改 0.35× 耗散（约 −1.2% 速度/0.05s，可恢复）。
+        st.speed = vNext * Math.exp(-D.scrapeDragK * (sustainedGraze ? 0.2 : 0.5) * dt);
       } else {
         // V88.1 低速刮擦（av≤1.2）：柔化 —— 渐进摩擦 + scrapeVMax 封顶（油门不能超，
         // 修 P0-2 沿墙加速 bug「不再 101km/h」）。不硬停（替换 railContactTime>0.35⇒0）。
@@ -1385,7 +1440,7 @@ export class Drive {
     // 到达 ≈0 后保持 0 且置 wallLocked（Game 据此钳轮速 0，车停轮停）；倒车/转向离开
     // （不再贴墙，rc 复位）自动解除。单次撞击（弹离 rc<0.35）不触发 —— 保留高速单次
     // 撞击 railKeep 0.9 切向保速（断言「av>6 后 speed≈0.9v」）。
-    if (this._railContactTime > 0.35) {
+    if (this._railContactTime > 0.35 && !(Math.abs(Math.sin(headingOffset)) <= 0.16 && av >= 8)) {
       if (st.speed > 0) {
         // 前进：油门被墙摩擦**中和**（用步进前速度 v 作基线，油门不能超 scrapeVMax）——
         // 否则 V800 低速牵引 ~6m/s² 与 scrapeStopDecel=7 平衡在 ~0.3m/s，车永不真停

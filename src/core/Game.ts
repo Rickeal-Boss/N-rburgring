@@ -117,6 +117,9 @@ function bestLapKey(mode: TrackMode): string {
   return mode === 'suedschleife' ? 'nr.bestLap.suedschleife' : 'nr.bestLap.nordschleife';
 }
 
+/** R4 · 绕 Y 轴 π 旋转（用于把 body 的基准 yaw=π 从全姿态四元数里对冲掉） */
+const Q_Y_PI = new THREE.Quaternion(0, 1, 0, 0);
+
 export class Game {
   private readonly scene = new THREE.Scene();
   private readonly renderer: THREE.WebGLRenderer;
@@ -169,6 +172,8 @@ export class Game {
 
   /** HUD 用的圈时快照（10Hz 刷新，避免每帧 state() 分配） */
   private lapView: LapState = EMPTY_LAP_STATE;
+  /** R4 · 车身全姿态复用之四元数（root × body） */
+  private readonly tmpBodyQuat = new THREE.Quaternion();
   private lapViewAt = -1;
 
   private phase: Phase = 'menu';
@@ -930,7 +935,14 @@ export class Game {
     this.contactShadow.update(this.car.root, this.drive.state.s, this.drive.state.lateral);
 
     // ---- 相机 ----
-    this.rig.update(dt, focus, this.phase !== 'menu' ? absSpeed : 0, this.car.root.quaternion);
+    // R4 · 车身全姿态（root 航向 × body 的 pitch/roll）供车内系/机盖/侧拍机位跟随横倾
+    // 口径：root=航向+π、body=基准 π×俯仰×侧倾 ⇒ root·body·Ry(π) = 保留 rig 的「局部 -Z 朝前」
+    // 约定且带上真实车身横倾/俯仰的世界姿态（不加 Ry(π) 会被 body 的 π 翻成朝后）。
+    this.tmpBodyQuat
+      .copy(this.car.root.quaternion)
+      .multiply(this.car.body.quaternion)
+      .multiply(Q_Y_PI);
+    this.rig.update(dt, focus, this.phase !== 'menu' ? absSpeed : 0, this.car.root.quaternion, this.tmpBodyQuat);
     this.applyTopCam();
     this.applyFreeCam();
     this.env.update(this.rig.camera.position);

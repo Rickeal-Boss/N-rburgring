@@ -145,3 +145,42 @@
 1. 横断面函数 `bankAt(s, lateral)`：内板 30°（`lateral ∈ [−7, −1.8]`）、外沥青 0–5°，需同步：surfaceHeight 断面、`buildRibbon`/肩/路缘/护栏/terrainHeight 的 bank 项、Drive 的局部 bank（help 项按车所在 lateral 取）。
 2. 护栏缓冲区 `MODERN_CENTERS` 对齐真实缓冲区（R2 起挂起）。
 3. 最大上坡 12.9% → 18%（DEM 25–30 m 在 Caracciola→Hohe Acht 段只有 13.8%，需更高分辨率 DEM 或官方剖面数据）。
+
+
+## 8. R4 物理 / 断面 / 剔除与画面细节记录
+
+**范围**：驾驶物理拟真（摩擦圆闭合、护栏、飞坡）、道路断面（砾石/护栏梁/标线）、场景不可见几何剔除、多机位随车身姿态。
+
+### 8.1 物理（`src/core/Drive.ts`）
+| 项 | 改前 | 改后 | 备注 |
+|---|---|---|---|
+| 摩擦圆联合工况 120/150/180 km/h | 1.25–1.29 g | **1.11–1.13 g** | `latUse = min(gripLat, |yaw·v|)`，`longAvail` 扣 `scrub`；`driveAvail` 用 `gripLat` |
+| 护栏硬钳 `st.y` | `surfaceHeight(s,lat)` 单点 | **左右轮迹均值 `hLR`** + `vy=0/airborne=false/lastSurfaceY` | 180 km/h 贴栏 0.45s 虚假 vy +6.9 → 0；不再弹起 2.4 m |
+| 持续贴墙（`rc>0.35s`） | 一律削停（200 km/h 2–5° 0.3s → 3 km/h） | 小角度（`|sin(h)|≤0.16` 且 `av≥8`）改柔刮 `exp(-0.2·k·dt)`，实测 200 km/h 2°→1s 84 km/h；大角度/低速仍削停 `wallLocked` | 2° / 4° / 4°反打 → 84 / 108 / 107 km/h，`maxVy≈0` |
+| 飞坡滞空（s=2660，140/180/220 km/h） | 1.18 / 1.68 / 2.49 s（子 Agent 实测 1.23 s@180） | **0.83 / 0.94 / 1.04 s** | `gEff = g + 0.0032·v²`（200 km/h ≈ 1 g），仅 `airTime≥0.15s` 的真实腾空生效 |
+| 落地掉速 | 无（220 km/h 落地后 237 km/h） | **0~6%**（`impactVy` 2 m/s 起 0.005/m/s 封顶 6%，仅 `airTime≥0.12s`） | 180 km/h 2660 落地 184→182 km/h；220 落地 222→218；路肩微跳免疫 |
+| 新增字段 | — | `airTime`（reset/placeAt 归零）；模块常量 `DOWNFORCE_ACCEL_K / DOWNFORCE_MIN_AIR / LAND_SCRUB_*` | 不进 `DRIVE_MODEL`（R7/V800 标定表零改） |
+
+**镜头（`CameraRig.ts` / `Game.ts`）**：`update()` 增 `bodyQuat`；`hood/side/cabin*` 用 `root·body·rotY(π)` 作机位坐标系并同步 `cam.up` 随车体侧倾（Karussell 20.5°：hood/cabin/side 画面随车身横倾，实测状态 roll 0.324–0.338）；`chase/orbit` 仍只用 `root.quaternion`（仅航向）。
+
+### 8.2 断面与标线（`Track.ts` / 纹理）
+- **砾石带**（`buildGravelRunoff`）：2 列 → **3 列**（`GRAVEL_INNER / 11.6 / outer`），中间列接 `surface.shoulderY`，外列按 `terrainHeight` 落位 → 消除现代弯 11.0 处浮 6–10 cm、12.0 处下陷 ~10 cm。
+- **护栏梁 y**（`railSurfY`）：山侧 11.6→13.0 与 `terrainHeight` smoothstep 过渡，消除 11.6 处 4.6 cm 阶跃。
+- **路面标线**（`bakeRoadMarkings`）：删除中央虚线（真实北环路面只有两侧边线）；边线 ±6.5 → **±6.86**（贴路缘内侧，仍 0.12 m 宽）。
+- **护栏梁/端头**：梁 4 strip 分块合并；端头三角拆出独立 `guardrail-ends` mesh（24 tri，1 DC）。
+
+### 8.3 不可见几何剔除（`Track.ts` / `Scenery.ts` / `scene/chunkInstanced.ts`）
+| 组 | 改动 | 每帧提交 tri（容器 s=18350） |
+|---|---|---|
+| `scenery`（树/冠/干/灌木/草） | 新增 `chunkInstancedByArc(im, 1300)` 按弧长分 17 桶 InstancedMesh（共享 geo/mat） | 125,178 → **44,377** |
+| `kerb` / `road-surface` / `guardrail-beam` / `shoulder` | `splitRibbonByRings`（环分块 1.3 km，逐属性切片、按三角归属） | 62,496→23,496 / 41,664→15,664 / 41,664→15,664 / 20,832→7,832 |
+| `guardrail-reflectors` | 分块 17 块 | 24,984 → **10,272** |
+| `racing-line` | ①直道样本（`s≥0.99`，约 28%）不生成实例；②分块 17 块 | 33,328 → 23,888（总）→ **7,292**（视锥内） |
+| **非车场景合计** | — | ~527k 全提交 → **285,479**（−46%） |
+| 车模（`Group`） | 未改 | 1,562,641（`body` 966k 最大头，保留） |
+
+**未做（下轮候选）**：`landmarks` 7 个 NOCULL 合批 75k、`landscape` 单 mesh 68k 沿 s 分块、`LodSplitter` 重写减负、路缘 `DoubleSide` overdraw；护栏立柱弯道 4–5 m 加密、真 W 形梁；`MODERN_CENTERS`/`RAIL_END_CENTERS` 对齐真实缓冲区（Flugplatz 2184 / Aremberg 3736 / Brünnchen 14160,14324）；起跳点 3040/15620 补齐；Karussell `bankAt(s,lat)` 内板 30°；`sectionAt(s)` 分段路宽（G1）。
+
+### 8.4 验证
+- `npx tsc --noEmit` 0 错；`npx vitest run` **28 文件 327 测试全过**（新增 `tests/r4_flight_physics.test.ts` 3 项）；`npm run build` 通过。
+- 真实浏览器（960×540，low，swiftshader）：`r4_scene_stats.mjs` 报 2,080,489 / 视锥 1,848,120（车 1,562,641）；截图 `audit/visual-scan-r4/`（chase 12 点 + hood/cabin/side/orbit），无控制台错误；联系表 `sheet_r4_after.jpg` / `sheet_r4c_after.jpg`。

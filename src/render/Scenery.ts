@@ -29,6 +29,7 @@ import { terrainPoint, getGroundDetailTextures } from './Landscape';
 import { mountainRise, SUED_MOUNTAIN, SHOULDER_OUTER } from '../track/surface';
 import { LodSplitter } from './Track';
 import { createAshlarTexture } from './scene/ashlarTexture';
+import { chunkInstancedByArc } from './scene/chunkInstanced';
 
 /** V84 · 南环坡面/近路林带单棵布局（纯数据，无 three；供渲染与测试共用）。 */
 export interface SlopeTreePlacement {
@@ -1397,7 +1398,11 @@ export class Scenery {
       if (im.instanceColor) im.instanceColor.needsUpdate = true;
       im.computeBoundingSphere();
     }
-    group.add(trunks, canopies, blTrunks, blCanopies);
+    // R4 · 分块剔除：冷杉干/冠、阔叶干按弧长切块（阔叶冠由 LodSplitter 近/远分割，整圈保留）
+    group.add(blCanopies);
+    for (const im of [trunks, canopies, blTrunks]) {
+      for (const sub of chunkInstancedByArc(im, 1300)) group.add(sub);
+    }
 
     /* V81 · 南环山体坡面林带（裸坡读作人工坡 → 补植被打破光秃绿坡）+ V83 近路林带。
      * V84 · 生成抽成纯函数 `generateSlopeForest`（渲染与测试共用，删测试 LCG 复刻）：
@@ -1444,7 +1449,9 @@ export class Scenery {
         if (sCanopies.instanceColor) sCanopies.instanceColor.needsUpdate = true;
         sTrunks.computeBoundingSphere();
         sCanopies.computeBoundingSphere();
-        group.add(sTrunks, sCanopies);
+        for (const im of [sTrunks, sCanopies]) {
+          for (const sub of chunkInstancedByArc(im, 1300)) group.add(sub);
+        }
       }
     }
 
@@ -1847,7 +1854,7 @@ export class Scenery {
     shrubs.instanceMatrix.needsUpdate = true;
     if (shrubs.instanceColor) shrubs.instanceColor.needsUpdate = true;
     shrubs.computeBoundingSphere();
-    group.add(shrubs);
+    for (const sub of chunkInstancedByArc(shrubs, 1300)) group.add(sub);
 
     /* ── 草簇（|x|∈[12,20]，3000 株，1 DC）─────────────────────────────
      * R5：现代弯窗口内推出到护栏后 `max(12+RND2*8, guardrailLateral(s)+0.6)`
@@ -1929,7 +1936,7 @@ export class Scenery {
     grass.instanceMatrix.needsUpdate = true;
     if (grass.instanceColor) grass.instanceColor.needsUpdate = true;
     grass.computeBoundingSphere();
-    group.add(grass);
+    for (const sub of chunkInstancedByArc(grass, 1300)) group.add(sub);
 
     /* ── 里程牌（每 1000m）+ 弯道提示牌（高曲率 8 处）────────────────── */
     this.buildMarkers(group);

@@ -29,6 +29,7 @@ import {
   terrainHeight
 } from '../src/track/surface';
 import { getTrack, resetTrack, setTrackMode, selectApexes } from '../src/track/nordschleife';
+import { gravelOuter } from '../src/track/guardrail';
 import {
   KERB_WEAR_ALPHA_BASE,
   KERB_WEAR_EDGE_ALPHA,
@@ -251,7 +252,9 @@ describe('V75 细节贴图源级守卫（防重构静默删除）', () => {
 
   it('护栏梁用独立 beamMat（立柱仍用无贴图 railMat）', () => {
     expect(trackSrc).toMatch(/map: armcoTexture\(anisotropy\)/);
-    expect(trackSrc).toMatch(/new THREE\.Mesh\(beamGeo, beamMat\)/);
+    // R4 · 梁按弧长分块（splitRibbonByRings → mergeSafe → addRibbonChunkMeshes），端头三角独立 mesh
+    expect(trackSrc).toMatch(/addRibbonChunkMeshes\(this\.group, beamChunks, beamMat, 'guardrail-beam', true/);
+    expect(trackSrc).toMatch(/new THREE\.Mesh\(beamEndGeo, beamMat\)/);
     expect(trackSrc).toMatch(/new THREE\.InstancedMesh\(postGeo, railMat, postCount\)/);
   });
 
@@ -635,13 +638,17 @@ describe('V96 · S8 结构性修复 + anisotropy 提高 + 验收口径文档（�
     const rEndIdx = trackSrc.indexOf('this.group.add(mesh);', rStartIdx);
     expect(rStartIdx).toBeGreaterThanOrEqual(0);
     const runoffFn = trackSrc.slice(rStartIdx, rEndIdx);
-    // ③a 几何结构（作用域限定，防 S5/S6）：uv=totalSegs*4*2（同顶点数）+ 每 quad 6 索引
-    expect(runoffFn).toMatch(/new Float32Array\(totalSegs \* 4 \* 2\)/);
+    // ③a 几何结构（作用域限定，防 S5/S6）：R4 起横向 3 列（内缘 / 11.6 肩部折点 / 外缘），
+    //    uv 按列归一化（ci/(nCol-1)）+ 每段 (nCol-1) 个 quad × 6 索引。
+    expect(runoffFn).toMatch(/outer > 11\.6 \? \[GRAVEL_INNER, 11\.6, outer\] : \[GRAVEL_INNER, outer\]/);
+    expect(runoffFn).toMatch(/const uv = Float32Array\.from\(uvArr\)/);
+    expect(runoffFn).toMatch(/uvArr\.push\(ci \/ \(nCol - 1\), si \/ 4\)/);
     expect(runoffFn).toMatch(/geo\.setAttribute\('uv', new THREE\.BufferAttribute\(uv, 2\)\)/);
     expect(runoffFn).toMatch(/geo\.setIndex\(index\)/);
     expect((runoffFn.match(/index\.push/g) || []).length).toBe(1); // 单处 push（每 quad 6 索引）
-    expect(runoffFn).toMatch(/index\.push\(base, base \+ 2, base \+ 1, base \+ 1, base \+ 2, base \+ 3\)/);
-    // ③b 每弯段数 + index.count 复算：80m/4m=20 段；当前 sudschleife 7 apex ⇒ 140 quad / 280 tri / 560 verts
+    expect(runoffFn).toMatch(/index\.push\(a, a2, b, b, a2, b2\)/);
+    // ③b 每弯段数 + index.count 复算：80m/4m=20 段；当前 sudschleife 7 apex ⇒ 140 段；
+    //   每段列数 = 外缘 >11.6 ? 3 : 2（由 gravelOuter(s) 决定，独立调用复算）
     const gStart = Number(trackSrc.match(/const GRAVEL_START = (-?\d+)/)?.[1]);
     const gEnd = Number(trackSrc.match(/const GRAVEL_END = (-?\d+)/)?.[1]);
     const gStep = Number(trackSrc.match(/const GRAVEL_STEP = (-?\d+)/)?.[1]);
@@ -650,18 +657,27 @@ describe('V96 · S8 结构性修复 + anisotropy 提高 + 验收口径文档（�
     const segs = Math.floor((gEnd - gStart) / gStep);
     expect(segs).toBe(20);
     expect(selectApexes('nordschleife').length).toBeGreaterThan(0); // index.count 结构非空
-    const apexS = selectApexes('suedschleife').length; // 南环 0.0025 阈值实测 7 个
+    const apexList = selectApexes('suedschleife').map((p) => p.s);
+    const apexS = apexList.length; // 南环 0.0025 阈值实测 7 个
     expect(apexS).toBeGreaterThan(0);
-    // 复算 index.count（= selectApexes('suedschleife').length * 20 * 6）并锁当前实测几何：
-    //   apexS=7 ⇒ totalSegs=140 quad / idxCount=840 / tri=280 / verts=uv.count=560
-    //   （防「GRAVEL_STEP 改 8 / apex 阈值改」静默改几何计数仍绿 —— 锁绝对值，非仅结构恒等）
+    expect(apexS).toBe(7); // 改动即转红，几何计数漂移不可静默
     const totalSegs = apexS * segs;
-    const idxCount = totalSegs * 6;
-    expect(apexS).toBe(7); // 南环 0.0025 阈值实测 7 个（改动即转红，几何计数漂移不可静默）
     expect(totalSegs).toBe(140);
-    expect(idxCount).toBe(840);
-    expect(idxCount / 3).toBe(280); // tri（当前实测）
-    expect(totalSegs * 4).toBe(560); // verts = uv.count（当前实测）
+    let expVerts = 0;
+    let expIdx = 0;
+    for (const apex of apexList) {
+      for (let k = 0; k < segs; k++) {
+        const s0 = apex + gStart + k * gStep;
+        const s1 = s0 + gStep;
+        const nCol = Math.max(gravelOuter(s0) > 11.6 ? 3 : 2, gravelOuter(s1) > 11.6 ? 3 : 2);
+        expVerts += 2 * nCol;
+        expIdx += (nCol - 1) * 6;
+      }
+    }
+    // R4 三列口径实测（南环外缘全 ≤11.6 ⇒ 2 列，与旧 4 顶点/段等价）：verts=560 / idx=840 / tri=280
+    expect(expVerts).toBe(560);
+    expect(expIdx).toBe(840);
+    expect(expIdx / 3).toBe(280);
     // ③c 材质对象（非全文正则，收进 runoffFn 作用域）：color=白 + map=gravelTexture（载色同源）
     expect(runoffFn).toMatch(/color: 0xffffff,[\s\S]{0,40}?map: gravelTexture\(anisotropy\)/);
   });

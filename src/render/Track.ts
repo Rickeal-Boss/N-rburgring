@@ -33,6 +33,7 @@ import {
   shoulderTexture
 } from './scene/roadTexture';
 import { terrainPoint } from './Landscape';
+import { chunkInstancedByArc } from './scene/chunkInstanced';
 
 /** 路缘石板白（R27_PALETTE.stoneWhite：旧仓 castle 石材族同色）
  *  V113 · 去「糖果条」降纯度：0xe5dcd9 → **0xd5cfc2**（偏灰米白）。原值 (229,220,217) 接近
@@ -209,6 +210,9 @@ export function raceLineShade(ac: number): number {
  *   三个字面被 `tests/road_detail.test.ts:335-345` 源级锁住 ⇒ 只在本文件做映射，不改函数。 */
 /** 直道灰度基准（= `raceLineShade(0)`）：instanceColor 乘子的归一化分母 */
 const RACE_SHADE_STRAIGHT = 0.32;
+/** R4 · 直道跳过阈值：归一化乘子 s≥0.99（Δalbedo ≤1%，叠 opacity 0.5 后 Δ ≤0.5% ⇒ 肉眼不可辨）
+ *  的样本不生成实例（直道段约占 28% 采样 ⇒ 省 ~9.4k tri；弯道/过渡段逐实例照旧）。 */
+const RACE_SKIP_S = 0.99;
 /** 路面基色 albedo（与 `roadTexture()` 的沥青基色 `#413e3b` 同值）。`new THREE.Color(hex)`
  *  按 sRGB 解码到线性工作空间 ⇒ 与路面 `map` 的 albedo 同一空间，可直接相乘。 */
 const RACE_ALBEDO_BASE = new THREE.Color(0x413e3b);
@@ -514,7 +518,15 @@ function railSurfY(s: number, lat: number): number {
   const ry = f.right.y;
   const uy = f.up.y;
   const al = Math.abs(lat);
-  return al <= SHOULDER_OUTER ? cy + ry * lat + uy * shoulderY(al) : terrainHeight(s, lat);
+  if (al <= SHOULDER_OUTER) return cy + ry * lat + uy * shoulderY(al);
+  // R4 · 11.6→13.0 与 surface.ts 同口径 sstep 过渡到地形：旧式在 11.6 硬切到 terrainHeight
+  // （肩面 −0.35 vs 地形 ≈−0.396 ⇒ 4.6cm 阶跃）⇒ 现代径流弯护栏由 11.2 外移到 14.5 的
+  // 过程中，梁/立柱/反光片高度会在 lateral 跨 11.6 处出现 4.6cm 折角。过渡后逐点连续。
+  if (al >= SHOULDER_OUTER + 1.4) return terrainHeight(s, lat);
+  const sh = cy + ry * lat + uy * shoulderY(al);
+  const t = (al - SHOULDER_OUTER) / 1.4;
+  const sm = t * t * (3 - 2 * t);
+  return sh + (terrainHeight(s, lat) - sh) * sm;
 }
 
 /** 一个横向列：局部 x + 局部 y + 贴图 u */
@@ -587,6 +599,87 @@ function buildRibbon(
   geo.computeVertexNormals();
   geo.computeBoundingSphere();
   return geo;
+}
+
+/* ── R4 · 全环 ribbon 分块剔除 ─────────────────────────────────────────────
+ * 背景：路面/路缘/路肩/护栏梁原先各自是**一整圈**几何（5208 环共用一个包围球）⇒ 视锥
+ * 剔除永远命中整球，每帧把 20.8km 全提交（实测 road 41.7k + kerb 62.5k + shoulder 20.8k +
+ * beam 41.7k ≈ 167k tri 恒在绘制，其中 >85% 在相机身后/雾外）。分块后每块自带小包围球，
+ * three 自动按视锥剔除 ⇒ 每帧只提交摄像机前后 1–2 块（外观零变化：顶点/法线/uv 逐位复制，
+ * 相邻块共享边界环且法线取自同一整环计算结果 ⇒ 无接缝明暗）。 */
+const RIBBON_CHUNK_M = 1300;
+
+/** spacing 下每块环数（≈RIBBON_CHUNK_M 米） */
+function ribbonChunkRings(spacing: number): number {
+  const L = getTrack().length;
+  const n = Math.max(3, Math.round(L / spacing));
+  return Math.max(1, Math.round(RIBBON_CHUNK_M / (L / n)));
+}
+
+/**
+ * 把一条闭合 ribbon 几何按环拆成若干块（顶点/法线/uv/color 逐位切片，索引按三角归属分配）。
+ * 前置：输入为单条 ribbon（顶点按环优先排布，每环 vertsPerRing 个），且为 indexed。
+ */
+export function splitRibbonByRings(
+  geo: THREE.BufferGeometry,
+  vertsPerRing: number,
+  ringsPerChunk: number
+): THREE.BufferGeometry[] {
+  const pos = geo.getAttribute('position') as THREE.BufferAttribute;
+  const rings = pos.count / vertsPerRing;
+  const n = rings - 1; // 闭合：最后一环 = 第 0 环的复制环
+  const idx = geo.getIndex();
+  if (!idx) return [geo];
+  const ia = idx.array as ArrayLike<number>;
+  const out: THREE.BufferGeometry[] = [];
+  for (let r0 = 0; r0 < n; r0 += ringsPerChunk) {
+    const r1 = Math.min(n, r0 + ringsPerChunk);
+    const vStart = r0 * vertsPerRing;
+    const vEnd = (r1 + 1) * vertsPerRing;
+    const sub = new THREE.BufferGeometry();
+    for (const name of Object.keys(geo.attributes)) {
+      const src = geo.getAttribute(name) as THREE.BufferAttribute;
+      const arr = src.array as ArrayLike<number>;
+      const itemSize = src.itemSize;
+      const sliced = new Float32Array((vEnd - vStart) * itemSize);
+      for (let k = 0; k < sliced.length; k++) sliced[k] = arr[vStart * itemSize + k] as number;
+      sub.setAttribute(name, new THREE.BufferAttribute(sliced, itemSize, src.normalized));
+    }
+    const subIdx: number[] = [];
+    for (let t = 0; t < ia.length; t += 3) {
+      const a = ia[t], b = ia[t + 1], c = ia[t + 2];
+      const mn = Math.min(a, b, c);
+      const mx = Math.max(a, b, c);
+      if (mn >= vStart && mx < vEnd) subIdx.push(a - vStart, b - vStart, c - vStart);
+    }
+    sub.setIndex(subIdx);
+    sub.computeBoundingSphere();
+    out.push(sub);
+  }
+  // 保险：任何异常（非预期拓扑）回退整条几何，保证不丢面
+  if (out.length === 0) return [geo];
+  return out;
+}
+
+/** 分块 ribbon → 多个 Mesh 加入 group（同材质同 name，接收阴影），几何登记待 dispose */
+function addRibbonChunkMeshes(
+  group: THREE.Group,
+  geos: THREE.BufferGeometry[],
+  mat: THREE.Material,
+  name: string,
+  receiveShadow: boolean,
+  bucket: THREE.BufferGeometry[]
+): THREE.Mesh[] {
+  const meshes: THREE.Mesh[] = [];
+  for (const g of geos) {
+    bucket.push(g);
+    const m = new THREE.Mesh(g, mat);
+    m.name = name;
+    m.receiveShadow = receiveShadow;
+    group.add(m);
+    meshes.push(m);
+  }
+  return meshes;
 }
 
 /** 单条带（两列）—— 左右成对构件用 */
@@ -818,17 +911,14 @@ function bakeRoadMarkings(tex: THREE.CanvasTexture): void {
    *  `xToPx` 的 `+7` 是**半路宽**（u=0.5 落在中线），一并走同一常量，防将来改路宽时只改一半。 */
   const xToPx = (x: number): number => ((x + TRACK.roadWidth / 2) / TRACK.roadWidth) * W; // 局部 x（米）→ 画布 px（u 方向）
   const pxM = W / TRACK.roadWidth;
-  const pxV = H / 12;
 
-  // 中央虚线：白色 4m 实段（0..4m），其余 8m 留空
-  const cx = xToPx(0);
-  const dashW = 0.14 * pxM;
-  ctx.fillStyle = '#e8e6e0';
-  ctx.fillRect(cx - dashW / 2, 0, dashW, 4 * pxV);
+  /* R4 · 删除中央虚线：真实纽北北环（Touristenfahrten 公共赛道段）路面上**没有**中心虚线，
+   *   只有两侧白色边线（旧 V2 的「4m 实 / 8m 空」中线是通用公路臆测，与实拍不符）；
+   *   同时让出弯心视野里最抢眼的周期性白条，中央只剩轮迹磨损与赛车线磨痕。 */
 
-  // 两侧边线：白色实线 + 暗描边（对浅色边带保持可读性）
+  // 两侧边线：白色实线 + 暗描边（对浅色边带保持可读性）；R4 · 边线外移 ±6.5→±6.86（贴路缘内侧）
   for (const side of [-1, 1]) {
-    const ex = xToPx(side * 6.5);
+    const ex = xToPx(side * 6.86);
     const lw = 0.12 * pxM;
     ctx.fillStyle = 'rgba(52,50,46,0.16)';
     ctx.fillRect(ex - lw / 2 - 1, 0, lw + 2, H);
@@ -840,7 +930,7 @@ function bakeRoadMarkings(tex: THREE.CanvasTexture): void {
   //   消掉「纯色板条 + 深色包边」的轮廓感）。独立 LCG 0xb17e4a，不扰既有绘制序列。
   const wearRng = makeLcg(0xb17e4a);
   for (const side of [-1, 1]) {
-    const ex = xToPx(side * 6.5);
+    const ex = xToPx(side * 6.86);
     const lw = 0.12 * pxM;
     for (let i = 0; i < 10; i++) {
       const wy = wearRng() * H;
@@ -1689,11 +1779,9 @@ export class Track {
       }
     }
     roadGeo.setAttribute('color', new THREE.BufferAttribute(roadCol, 3));
-    this.geometries.push(roadGeo);
-    const road = new THREE.Mesh(roadGeo, this.materials[0]);
-    road.name = 'road-surface';
-    road.receiveShadow = true;
-    this.group.add(road);
+    // R4 · 分块（约 1.3km/块）⇒ 视锥剔除生效：只画相机前后 1–2 块，其余 20.8km 整圈不再恒提交
+    const roadChunks = splitRibbonByRings(roadGeo, 5, ribbonChunkRings(4));
+    addRibbonChunkMeshes(this.group, roadChunks, this.materials[0], 'road-surface', true, this.geometries);
 
     /* ── Karussell 混凝土内板带（V43，AC 式拟真；R3 收窄为内板）────────────────
      * 真实纽北 Karussell 是**左内侧混凝土板**（gut 30°，浅灰、板缝横向每 3-4m）+ **外侧沥青**
@@ -1821,12 +1909,12 @@ export class Track {
       { x: 8.34, y: KERB_LIP, u: 0.67 },
       { x: 8.4, y: -0.02, u: 1 }
     ];
-    const kerbGeo = mergeSafe([buildRibbon(kerbColsL, 4, 2), buildRibbon(kerbColsR, 4, 2)]);
-    this.geometries.push(kerbGeo);
-    const kerb = new THREE.Mesh(kerbGeo, kerbMat);
-    kerb.name = 'kerb';
-    kerb.receiveShadow = true;
-    this.group.add(kerb);
+    // R4 · 左右路缘各自分块后按块合并（同块左右成对渲染），视锥剔除生效
+    const kerbChunkR = ribbonChunkRings(4);
+    const kerbL = splitRibbonByRings(buildRibbon(kerbColsL, 4, 2), 4, kerbChunkR);
+    const kerbR = splitRibbonByRings(buildRibbon(kerbColsR, 4, 2), 4, kerbChunkR);
+    const kerbChunks = kerbL.map((g, i) => (kerbR[i] ? mergeSafe([g, kerbR[i]]) : g));
+    addRibbonChunkMeshes(this.group, kerbChunks, kerbMat, 'kerb', true, this.geometries);
 
     /* ── 土路肩（|x| ∈ [8.4, 11.6]，向外压低 0.35）──────────────────────
      * V75 细节化（用户指令「路肩细节化」）：`shoulderTexture` 取代近白噪点
@@ -1846,15 +1934,20 @@ export class Track {
       metalness: 0.02
     });
     this.materials.push(shoulderMat);
-    const shoulderGeo = mergeSafe([
+    // R4 · 左右土路肩分块后按块合并
+    const shChunkR = ribbonChunkRings(4);
+    const shoulderL = splitRibbonByRings(
       buildRibbon(strip(-SHOULDER_OUTER, SHOULDER_Y_OUTER, -8.4, -0.02, 1, 0), 4, 4),
-      buildRibbon(strip(8.4, -0.02, SHOULDER_OUTER, SHOULDER_Y_OUTER), 4, 4)
-    ]);
-    this.geometries.push(shoulderGeo);
-    const shoulder = new THREE.Mesh(shoulderGeo, shoulderMat);
-    shoulder.name = 'shoulder';
-    shoulder.receiveShadow = true;
-    this.group.add(shoulder);
+      2,
+      shChunkR
+    );
+    const shoulderR = splitRibbonByRings(
+      buildRibbon(strip(8.4, -0.02, SHOULDER_OUTER, SHOULDER_Y_OUTER), 4, 4),
+      2,
+      shChunkR
+    );
+    const shoulderChunks = shoulderL.map((g, i) => (shoulderR[i] ? mergeSafe([g, shoulderR[i]]) : g));
+    addRibbonChunkMeshes(this.group, shoulderChunks, shoulderMat, 'shoulder', true, this.geometries);
 
     /* ── 护栏（横梁 ribbon + 立柱 InstancedMesh）────────────────────────
      * 横梁：x=±11.2 的**双梁**竖直薄带 —— 下梁 y 0.43~0.53、上梁 y 0.73~0.83
@@ -1923,19 +2016,27 @@ export class Track {
     //   —— 那是**跨基准减法**（柱以路肩表面为基准、梁以路中心为基准，两者差 0.3087m），
     //   实际柱顶比梁顶低 **0.2787m**，V117 的「只高 3cm」不成立。本版把梁也接到
     //   `railSurfY`（见 railDynY）⇒ 同源后柱顶 − 梁顶 = +0.03m、梁底距路肩 = 0.43m。
-    const beamGeo = mergeSafe([
-      buildRibbon(strip(-11.2, 0.43, -11.2, 0.63), 4, 4, true, railDynY, railDynX),
-      buildRibbon(strip(11.2, 0.43, 11.2, 0.63), 4, 4, true, railDynY, railDynX),
-      buildRibbon(strip(-11.2, 0.63, -11.2, 0.83), 4, 4, true, railDynY, railDynX),
-      buildRibbon(strip(11.2, 0.63, 11.2, 0.83), 4, 4, true, railDynY, railDynX),
-      // V85 · B2 现代径流弯护栏端头下压三角（并入 beam 合并 mesh，8 端 × 3 tri = +24 tri / +0 DC）
-      buildRailEndTriangles()
-    ]);
-    this.geometries.push(beamGeo);
-    const beam = new THREE.Mesh(beamGeo, beamMat);
-    beam.name = 'guardrail-beam';
-    beam.receiveShadow = true;
-    this.group.add(beam);
+    // R4 · 护栏梁 4 条 strip 各自分块后按块合并（端头三角单独 1 个小 mesh，8 端共 24 tri）
+    const beamChunkR = ribbonChunkRings(4);
+    const beamStrips = [
+      splitRibbonByRings(buildRibbon(strip(-11.2, 0.43, -11.2, 0.63), 4, 4, true, railDynY, railDynX), 2, beamChunkR),
+      splitRibbonByRings(buildRibbon(strip(11.2, 0.43, 11.2, 0.63), 4, 4, true, railDynY, railDynX), 2, beamChunkR),
+      splitRibbonByRings(buildRibbon(strip(-11.2, 0.63, -11.2, 0.83), 4, 4, true, railDynY, railDynX), 2, beamChunkR),
+      splitRibbonByRings(buildRibbon(strip(11.2, 0.63, 11.2, 0.83), 4, 4, true, railDynY, railDynX), 2, beamChunkR)
+    ];
+    const beamChunks: THREE.BufferGeometry[] = [];
+    for (let i = 0; i < beamStrips[0].length; i++) {
+      const parts = beamStrips.map((c) => c[i]).filter(Boolean);
+      if (parts.length > 0) beamChunks.push(mergeSafe(parts));
+    }
+    addRibbonChunkMeshes(this.group, beamChunks, beamMat, 'guardrail-beam', true, this.geometries);
+    // V85 · B2 现代径流弯护栏端头下压三角（8 端 × 3 tri = 24 tri，独立小 mesh，1 DC）
+    const beamEndGeo = buildRailEndTriangles();
+    this.geometries.push(beamEndGeo);
+    const beamEnd = new THREE.Mesh(beamEndGeo, beamMat);
+    beamEnd.name = 'guardrail-ends';
+    beamEnd.receiveShadow = true;
+    this.group.add(beamEnd);
 
     /* V133 · 立柱「栅栏感」修复（MEMORY 自 V116 登记的未决项）：真机 chase 机位 12× 目检，
      *   立柱在近段读作**一道接一道的栅栏立杆**（屏幕间距 ~22px ⇒ 4~5 根/100px），盖过横梁主体感。
@@ -2104,9 +2205,9 @@ export class Track {
         refl.setMatrixAt(ridx++, m);
       }
     }
+    // R4 · 反光片按弧长分块（17 块共享 geo/mat；每块 ~122 实例 ⇒ 视锥剔除省 ~60% tri）
     refl.instanceMatrix.needsUpdate = true;
-    refl.computeBoundingSphere();
-    this.group.add(refl);
+    for (const sub of chunkInstancedByArc(refl, 1300)) this.group.add(sub);
 
     /* ── 起终线：2m 宽黑白条带 + 龙门架 ─────────────────────────────── */
     this.group.add(this.buildStartLine());
@@ -2483,6 +2584,14 @@ export class Track {
       raw[i] = off;
     }
 
+    // 1b) R4 · 预筛：直道（s≥RACE_SKIP_S，视觉不可见）不生成实例，只留弯道/过渡段
+    let kept = 0;
+    for (let i = 0; i < N; i++) {
+      const ac = Math.abs(track.at(i * RACE_STEP).curvature);
+      if (Math.min(1, raceLineShade(ac) / RACE_SHADE_STRAIGHT) < RACE_SKIP_S) kept++;
+    }
+    if (kept < 2) return;
+
     // 2) 环绕移动平均（i=0 与 i=N-1 相邻——闭环赛道），RACE_SMOOTH_PASS 遍
     let off: Float64Array = raw;
     const hw = Math.floor(RACE_SMOOTH_WIN / 2);
@@ -2499,7 +2608,7 @@ export class Track {
     }
 
     // 3) 每样本放两条带：线中心 lateral=off[i]，两条带 at off[i]±RACE_BAND_OFF
-    const total = N * 2;
+    const total = kept * 2;
     const geo = new THREE.PlaneGeometry(RACE_BAND_W, RACE_STEP);
     geo.rotateX(-Math.PI / 2);
     this.geometries.push(geo);
@@ -2560,6 +2669,7 @@ export class Track {
       //   满切入 s=0.5625、弯心 s=0.1875（深橡胶压痕）。原绝对灰度 0.32 让贴片比沥青
       //   亮 53 级（真机 86.8 vs 35），是「浅灰胶带」的第二条真因。
       const s = Math.min(1, raceLineShade(ac) / RACE_SHADE_STRAIGHT);
+      if (s >= RACE_SKIP_S) continue; // R4 · 直道不可见样本跳过（kept 已在 1b 预筛同口径）
       col.copy(RACE_ALBEDO_BASE).multiplyScalar(s * RACE_ALBEDO_MATCH);
       // V48：弯道带宽 ×(1+0.5k)（满曲率 1.5×：0.28→0.42m，沉积更宽），直道 1×
       wide.set(1 + 0.5 * k, 1, 1);
@@ -2583,8 +2693,8 @@ export class Track {
     }
     marks.instanceMatrix.needsUpdate = true;
     if (marks.instanceColor) marks.instanceColor.needsUpdate = true;
-    marks.computeBoundingSphere();
-    this.group.add(marks);
+    // R4 · 赛车线按弧长分块（直道样本已在 1b 跳过；分块后只提交相机前后几块，其余按包围球剔除）
+    for (const sub of chunkInstancedByArc(marks, 1300)) this.group.add(sub);
   }
 
   /**
@@ -2626,14 +2736,17 @@ export class Track {
     const totalSegs = apexes.length * segsPerApex;
     if (totalSegs === 0) return;
 
-    const pos = new Float32Array(totalSegs * 4 * 3);
-    const col = new Float32Array(totalSegs * 4 * 3);
-    // V101 · P1 砾石带贴图（Q2-1）：加 uv（同拓扑，+0 tri）。u = 横向归一化 0..1（内缘→外缘）、
-    // v = s/4（4m 一循环，与 gravelTexture 的 vScale 同源）。各 ribbon 专属 UV，无需 remapUVToRegion。
-    const uv = new Float32Array(totalSegs * 4 * 2);
+    // R4 · 横向 3 列（内缘 8.6 / 肩部折点 11.6 / 外缘）：旧式 2 列（8.6→13.5）直线跨过 11.6
+    // 肩部折点 ⇒ 11.0 处砾石浮于肩面 6–10cm、12.0 处远高于物理 surfaceHeight（车在砾石里
+    // 下陷约 10cm）。按物理剖面补 11.6 折点列后与 surfaceHeight 贴合（误差 ≤3cm，仅抬升量）。
+    const posArr: number[] = [];
+    const colArr: number[] = [];
+    const uvArr: number[] = [];
     const index: number[] = [];
     const random = makeLcg(0x9a9a9a); // 顶点色微抖（确定性）
-    let vi = 0;
+    let base = 0;
+    const latColsFor = (outer: number): number[] =>
+      outer > 11.6 ? [GRAVEL_INNER, 11.6, outer] : [GRAVEL_INNER, outer];
 
     for (const apex of apexes) {
       const fA = track.at(apex);
@@ -2643,47 +2756,54 @@ export class Track {
       for (let k = 0; k < segsPerApex; k++) {
         const s0 = apex + GRAVEL_START + k * GRAVEL_STEP;
         const s1 = s0 + GRAVEL_STEP;
-        const base = vi;
-        // 4 顶点：s0/s1 × 内缘(GRAVEL_INNER)/外缘(gravelOuter(s))。
-        // 现代径流弯外缘=gravelOuter(s)=13.5（宽 4.9m），其余=11.1（宽 2.5m）。
-        // 横向列按增大 signed lateral 排序（绕序朝上，左右弯一致）。
-        const quads: [number, number][] = [];
-        for (const si of [s0, s1]) {
-          const outer = gravelOuter(si);
-          quads.push(
-            [si, Math.min(outside * GRAVEL_INNER, outside * outer)],
-            [si, Math.max(outside * GRAVEL_INNER, outside * outer)]
-          );
-        }
-        for (const [si, lat] of quads) {
+        const c0raw = latColsFor(gravelOuter(s0));
+        const c1raw = latColsFor(gravelOuter(s1));
+        // 过渡段两端列数可能不同（外缘跨 11.6）⇒ 统一成 3 列（2 列侧在 11.6 补折点列）
+        const nCol = Math.max(c0raw.length, c1raw.length);
+        const c0 = c0raw.length === nCol ? c0raw : [c0raw[0], 11.6, c0raw[1]];
+        const c1 = c1raw.length === nCol ? c1raw : [c1raw[0], 11.6, c1raw[1]];
+        base = posArr.length / 3;
+        const ends: [number, number[]][] = [[s0, c0], [s1, c1]];
+        for (const [si, lats] of ends) {
           const f = track.at(si);
-          const al = Math.abs(lat);
-          // 顶点 Y：|lat|≤11.6 贴土路肩（shoulderY，与路肩 ribbon 同源）；
-          // >11.6（现代弯砾石外缘超出土带 11.6）改贴 terrainHeight——shoulderY 只到 11.6
-          // 会钳 -0.35 使外缘浮 ~0.07m。解 hy 使 世界Y=terrainHeight+LIFT（沿 f.up 反解）。
-          const hy =
-            al <= 11.6
-              ? shoulderY(al) + GRAVEL_LIFT
-              : (terrainHeight(si, lat) + GRAVEL_LIFT - f.center.y - f.right.y * lat) / f.up.y;
-          pos[vi * 3] = f.center.x + f.right.x * lat + f.up.x * hy;
-          pos[vi * 3 + 1] = f.center.y + f.right.y * lat + f.up.y * hy;
-          pos[vi * 3 + 2] = f.center.z + f.right.z * lat + f.up.z * hy;
-          // 顶点色微抖：0.85..1.0 灰度（读作砾石颗粒）
-          const g = 0.85 + random() * 0.15;
-          col[vi * 3] = g;
-          col[vi * 3 + 1] = g;
-          col[vi * 3 + 2] = g;
-          // V101 · P1 砾石带贴图（Q2-1）：u = 横向归一化（quad 内第 0/2=内缘、1/3=外缘）、
-          // v = s/4（与 gravelTexture 的 vScale 4 同口径）。±side 的 u 序镜像（内/外缘符号相反）
-          // 对随机砾石 + 对称车辙带视觉无影响。
-          uv[vi * 2] = (vi - base) % 2 === 0 ? 0 : 1;
-          uv[vi * 2 + 1] = si / 4;
-          vi++;
+          for (let ci = 0; ci < nCol; ci++) {
+            const lat = outside * lats[ci];
+            const al = Math.abs(lat);
+            // 顶点 Y：|lat|≤11.6 贴土路肩（shoulderY，与路肩 ribbon 同源）；>11.6 贴 terrainHeight
+            const hy =
+              al <= 11.6
+                ? shoulderY(al) + GRAVEL_LIFT
+                : (terrainHeight(si, lat) + GRAVEL_LIFT - f.center.y - f.right.y * lat) / f.up.y;
+            posArr.push(
+              f.center.x + f.right.x * lat + f.up.x * hy,
+              f.center.y + f.right.y * lat + f.up.y * hy,
+              f.center.z + f.right.z * lat + f.up.z * hy
+            );
+            // 顶点色微抖：0.85..1.0 灰度（读作砾石颗粒）
+            const g = 0.85 + random() * 0.15;
+            colArr.push(g, g, g);
+            // uv：u 横向归一化（内缘→外缘，按列序线性），v = s/4
+            uvArr.push(ci / (nCol - 1), si / 4);
+          }
         }
-        // 索引（buildRibbon 同源绕序朝上）：(s0,lat0),(s0,lat1),(s1,lat0),(s1,lat1)
-        index.push(base, base + 2, base + 1, base + 1, base + 2, base + 3);
+        // 索引（横向列按**增大 signed lateral** 排序，绕序与 buildRibbon 同源朝上）：
+        // s0 段顶点 = [base .. base+nCol-1]，s1 段 = [base+nCol .. base+2nCol-1]
+        const s1Base = base + nCol;
+        const asc = outside > 0; // outside>0：lats 本身递增；<0 时镜像取反序
+        for (let ci = 0; ci < nCol - 1; ci++) {
+          const ia = asc ? ci : nCol - 1 - ci;
+          const ib = asc ? ci + 1 : nCol - 2 - ci;
+          const a = base + ia;
+          const b = base + ib;
+          const a2 = s1Base + ia;
+          const b2 = s1Base + ib;
+          index.push(a, a2, b, b, a2, b2);
+        }
       }
     }
+    const pos = Float32Array.from(posArr);
+    const col = Float32Array.from(colArr);
+    const uv = Float32Array.from(uvArr);
 
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));

@@ -494,6 +494,8 @@ export class CameraRig {
   private dragging = false;
   private tmpSph = new THREE.Spherical();
   private tmpRight = new THREE.Vector3();
+  /** R4 · 车内/机盖/侧拍机位随车身姿态（roll+pitch）倾斜用的暂存上向量 */
+  private tmpUp = new THREE.Vector3();
   /** 车型视距微调（profile.cameraScale ?? 1），只作用于外部机位 */
   private viewScale = 1;
   /**
@@ -663,9 +665,22 @@ export class CameraRig {
     return this.anchor;
   }
 
-  update(dt: number, target: THREE.Vector3, speed: number, carQuat: THREE.Quaternion = IDENT): void {
+  update(
+    dt: number,
+    target: THREE.Vector3,
+    speed: number,
+    carQuat: THREE.Quaternion = IDENT,
+    bodyQuat?: THREE.Quaternion
+  ): void {
     const cam = this.camera;
     const portrait = cam.aspect < 1;
+    // R4 · 车内系 / 机盖 / 侧拍机位随**车身姿态**（root·body 含 roll+pitch）：旧式只吃 root
+    // （仅航向）⇒ 车身 20.5° 横倾时相机仍世界水平，Karussell 机盖视角被甩进座舱顶棚
+    // 读作整屏黑、车内视角顶棚压掉上半屏。chase/orbit 保持世界水平（跟随=地平线稳定）。
+    const bodyAttitude =
+      bodyQuat !== undefined &&
+      (this.mode === 'hood' || this.mode === 'side' || isInteriorMode(this.mode));
+    cam.up.set(0, 1, 0);
     this.time += dt;
     MODES[this.mode](speed, portrait, this.time);
     const pose = POSE;
@@ -713,8 +728,8 @@ export class CameraRig {
       return;
     }
 
-    // 局部视角（hood/cabin*/side）偏移随车体朝向旋转
-    const q = pose.local ? carQuat : IDENT;
+    // 局部视角（hood/cabin*/side）偏移随车体朝向旋转（R4：车内系/机盖/侧拍取车身全姿态）
+    const q = pose.local ? (bodyAttitude ? bodyQuat! : carQuat) : IDENT;
     const off = this.tmpOffset.copy(pose.offset).applyQuaternion(q);
     const look = this.tmpLook.copy(pose.look).applyQuaternion(q);
     // 车型视距微调（profile.cameraScale，默认 1）：只作用于**外部**机位的机位距离，
@@ -790,11 +805,16 @@ export class CameraRig {
         (cf.right.x * cf.right.x + cf.right.z * cf.right.z || 1);
       cam.position.y = clampCameraToSurface(cam.position.y, cs, clat);
     }
+    // R4 · 车身姿态机位：相机 up 随车身（roll 一起倾）⇒ 视角与路面横倾对齐、座舱内壁不遮镜头
+    if (bodyAttitude) this.tmpUp.set(0, 1, 0).applyQuaternion(bodyQuat!);
+    else this.tmpUp.set(0, 1, 0);
+    cam.up.copy(this.tmpUp);
     cam.lookAt(
       this.anchor.x + this.lookOffset.x + this.panOffset.x,
       this.anchor.y + this.lookOffset.y + this.panOffset.y,
       this.anchor.z + this.lookOffset.z + this.panOffset.z
     );
+    cam.up.set(0, 1, 0);
     // cabin 系 near 由 R71 提到 0.1（CABIN_NEAR，根治方向盘黑帧）；其余模式维持 0.1
     if (cam.near !== pose.near) {
       cam.near = pose.near;
