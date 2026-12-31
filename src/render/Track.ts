@@ -2117,7 +2117,11 @@ export class Track {
     }
     posts.instanceMatrix.needsUpdate = true;
     posts.computeBoundingSphere();
-    this.group.add(posts);
+    // R7 · 护栏立柱按弧长分块（R4 只切了反光片/树/草，立柱整圈 4166 根 × 12 tri = 49,992 tri
+    //   恒提交）。分块后每块（约 260 根）独立 bbox 剔除 + 独立 LOD（见下）⇒ 每帧仅相机
+    //   前后 1–2 块提交。矩阵/位置逐位不变（纯分桶复制），零碰撞/几何影响。
+    const postChunks = chunkInstancedByArc(posts, 1300);
+    for (const sub of postChunks) this.group.add(sub);
 
     /* P1-3 护栏立柱远距 LOD：近距用 12-tri 箱体（hi），>300m 换 4-tri 交叉双面片（lo）。
      * 交叉双面片（2 垂直 quad × 2 tri）任意视角读作细立线，4 tri ≪ 12 tri；
@@ -2130,8 +2134,14 @@ export class Track {
       new THREE.PlaneGeometry(0.12, 1.32).rotateY(Math.PI / 2)
     ]);
     this.geometries.push(farPostGeo);
-    const postLod = new LodSplitter(posts, farPostGeo, 300, 360);
-    this.group.add(postLod.lo);
+    for (const sub of postChunks) {
+      const lod = new LodSplitter(sub, farPostGeo, 300, 360);
+      // R7 · lo 包围球 = 分块时已算好的整块球（lo 实例 ⊂ 整块 ⇒ 保守正确），打开剔除
+      //   ⇒ 背后/雾外块的 lo 也不再提交（LodSplitter 默认把它强制为 false）。
+      if (sub.boundingSphere) lod.lo.boundingSphere = sub.boundingSphere.clone();
+      lod.lo.frustumCulled = true;
+      this.group.add(lod.lo);
+    }
 
     /* P1-4 护栏立柱底座实例化（现代弯 clip-safe 立柱；见上方 baseMats 收集注释）。
      * 独立 InstancedMesh（1 DC / 共享 railMat，+1 DC），远距不换 LOD（底座 0.24m 在

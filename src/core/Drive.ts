@@ -1128,7 +1128,14 @@ export class Drive {
       //   |lat|≤8.4 ⇒ 恒 0 ⇒ 100-0 制动 / 0-100 / 转弯半径基线逐位不变。
       // ⚠ 铁律：总纵向减速 = min(brakeDecel + shoulderDrag, ABS_MAX_DECEL) ——
       //   对 demand 单调、上限 1.1g（brakeDecel 已含 ABS 调制，此处只并入不放大）。
-      const shoulderDrag = shoulderDragDecel(latAbs, speedKmh);
+      // R7 · 侧滑砾石擦地阻力（GT3 切弯甩尾上砾石）：横向滑移角 slip 让轮胎在松散面上
+      //   侧向刮削，额外吃掉纵向速度；旧式纵向阻力只看 |lat| 与车速，甩尾上砾石反而
+      //   不掉速。Δa = 1.4·gravelDepth·|sin(slip)|·speedK（slip=0.3 @100km/h ≈ 0.41 m/s²），
+      //   并入同一 shoulderDrag 预算（制动满额时被 min(…, ABS_MAX) 吸收 ⇒ 不叠加、不放大
+      //   brakeDecel 上限；滑行时按预算外同额叠加，量级 ≤0.2 m/s²）；
+      //   gravelDepth=0（路面）或 slip=0 ⇒ 恒 0，路面/直线基线逐位不变；左右镜像恒等。
+      const gravelSlipDrag = gravelDepth * Math.abs(Math.sin(st.slip)) * 1.4 * speedK;
+      const shoulderDrag = shoulderDragDecel(latAbs, speedKmh) + gravelSlipDrag;
       a += brakeDecel - Math.min(brakeDecel + shoulderDrag, BRAKE.absMaxDecel);
     }
 

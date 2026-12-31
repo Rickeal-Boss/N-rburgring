@@ -278,3 +278,45 @@
 - 壳轮半径 ≈0.45–0.46 m 大于 `manifest.wheelRadius=0.4123`（约 +10%），视觉接地/轮拱间隙是否需按壳轮重标定 `wheelRadius` 留待下一轮实测（本轮未改物理口径）。
 - 10.3 列出的子 Agent 候选（剔除/细节/物理/镜头）均未动代码。
 
+
+## 11. R7 多视角 / 物理 / 场景细节与剔除记录（2026-12-31）
+
+> 依据：`knowledge` 契约 + 3 个只读子 Agent 调研（物理/场景/镜头，均带 file:line）；本文件 §10.3 待办清单逐项筛选后只落地低中风险项。
+
+### 11.1 多视角（`src/render/CameraRig.ts`）
+
+| 项 | 改法 | 风险控制 |
+| --- | --- | --- |
+| chase 竖直低通 | 新增 `chaseY`：`cam.position.y` 加 `chaseY − anchor.y`，`chaseY` 以 τ=0.12 s 一阶跟随 `target.y`；`snapPose` 或 \|Δy\|>1.5 m 直接吸附。注视点仍用真实 `anchor.y` | 只改 chase；x/z、offset/look、FOV、震动、`anchorView` 语义不变（稳态构图 = (1.6,2.2,8.2)，单测断言） |
+| side 贴地钳位 | side 机位同样走 `clampCamToSurfaceAt()`（相机自身 (s,lat) 的 `surfaceHeight`+0.4 m），抽成私有方法供 orbit/free/side 共用 | 默认机位高于表面 ⇒ 恒不触发；Karussell 20.5° 侧倾/贴墙侧视不再钻地 |
+| hood 切换落位 | `setMode` 的落位判据把 hood 并入「涉内」侧（hood↔chase/side/orbit 首帧直接落位） | 外部机位之间切换仍走原阻尼；`snapPose` 原语义不变 |
+
+### 11.2 物理（`src/core/Drive.ts`）
+
+- **砾石侧滑擦地阻力**：`gravelSlipDrag = gravelDepth · |sin(st.slip)| · 1.4 · speedK`，并入既有 `shoulderDrag` 预算项（`a += brakeDecel − min(brakeDecel + shoulderDrag, ABS_MAX)`）。
+  - 实测（直道 18350，30 m/s，heading=切向、steer=0，故无护栏软区干扰）：`lat=9.3` 滑行 `slip=0 → 2.5195`、`slip=0.3 → 2.7009 m/s²`（Δ=0.1814，与解析 0.3846·0.2955·1.4·1.14=0.1814 逐位吻合）；`lat=0` 注入 slip 逐位不变；满刹（brake=1）时 slip 项被 `min(…, absMaxDecel)` 完全吸收，带/不带 slip 单步均为 11.4355 m/s²（不放大制动上限）。
+  - ⚠ 口径备注：`|lat|≥9.6` 时车辆 OBB 外缘进入护栏软区（`softZone=0.3`），软区减速随 lateral 变化会淹没滑移项 ⇒ 单测口径固定在 `lat=9.3`；另实刹 + 砾石时 `curbMag·0.15 + gravelDepth·0.2·speedK` 项本就在预算外（既有行为，未改）。
+- 未做（高风险，子 Agent 亦标注勿动）：Karussell `bankAt(s,lat)` 内板 30°（G4，需重标定 roll=0.324）、护栏 `headingOffset` 去 ±0.6 钳（wallLocked/railKeep 契约敏感）、改 `kerbGripGain/kerbSlipGain/rearGrip` 窄窗。
+
+### 11.3 场景：看得见的细节（0 新增 DC）
+
+| 项 | 改法 | 验证 |
+| --- | --- | --- |
+| 地标远景砖纹摩尔纹 | `Landmarks.ts` 给 far 材质一份独立 `createAshlarTexture()`（仅 repeat 0.3→0.075，周期 4 m→16 m，单皮 2.67 m ≈ 3.4 px @780 m；+1 texture，0 tri 0 DC），near 材质仍用 4 m 细砖 | `hall_far_19400_chase.png`：主殿石墙为均匀砖面、无黑白棋盘 |
+| 起点立面收口（并入 `startParts`，~+500 tri） | 维修墙压顶石条 + 朝赛道腰线暗带；4 间车库门柱/门楣/3 道卷帘横条；2 座塔楼 8 扇窗窗台石 + 塔顶出檐压顶；看台雨棚前檐 2 根前柱（颜色沿用既有顶点色：石白/暖灰、暗缝 0.08–0.16、金属 0.07–0.22） | `start_20710_chase.png` / `crop_garage_20710.png`（门框/卷帘/腰线可见）、`start_20737_orbit.png` / `crop_stand_20737.png`（前柱/压顶可见）；均 \|lat\|≥13 或看台内无碰撞红线影响 |
+
+### 11.4 场景：看不见的负担（分块剔除）
+
+| 对象 | 改前 | 改法 | 改后 |
+| --- | --- | --- | --- |
+| 阔叶冠（989 冠，hi 120 / lo 20 tri） | 整圈 1 对 IM，`LodSplitter` 强制 `frustumCulled=false` ⇒ 恒提交 ~138k tri | `Scenery.ts`：先 `chunkInstancedByArc(blCanopies,1300)`，每块一个 `LodSplitter(750,900)`；lo 的 `boundingSphere` 取分块时的整块球（lo ⊂ 整块，保守正确）并 `frustumCulled=true` | 仅相机前后 1–2 块提交（hi≈7k + lo≈2.5k tri） |
+| 护栏立柱（4166 根 × 12 tri） | 整圈 1 个 IM + 1 个 LOD | `Track.ts`：`chunkInstancedByArc(posts,1300)` 后逐块 `LodSplitter(300,360)`，lo 同法开剔除 | 仅近 1–2 块提交（~8k tri 量级） |
+| 岩石（956）、底座（428）、Landmarks 5 mesh | 未动 | — | 岩石源码字符串被 `road_detail` 守卫锁定；Landmarks 拆分会突破 +10 DC 预算（注释 V55/D2 实测 2 DC/mesh） |
+
+- 真机帧统计（low swiftshader，autoReset=false 跨 2 rAF，s=110 chase）：R6 同口径 `calls 398 / tris 4,084,558` → R7 `calls 320 / tris 3,870,786`（−213,772 tri，−5.2%）。非目标机 FPS 结论，仅相对参考。
+
+### 11.5 验证与残留
+
+- `npx tsc --noEmit` 0 错；`npx vitest run` **31 文件 342 测试全过**（335 + 新 `tests/r7_gravel_slip_camera.test.ts` 7 项）；`npm run build` 通过（7.04 s）。
+- 真机（1280×720 low swiftshader，`/#quality=low&gpufake=software&autostart`，Playwright `r7_verify.mjs`）：13 机位截图 `audit/visual-scan-r7/`（起点 5、Karussell 3、植被/坡 3、地标 3），页面错误 0。
+- 残留（未做）：Landscape 单 mesh 75,930 tri 沿 s 分块（需重排索引，风险中）；冷杉锥缝/明暗阶跃；护栏 W 形法线；地标门楼壁柱/券脚；`step()` 中护栏 `headingOffset` 极端甩尾残差；`bankAt(s,lat)` 物理；真机 FPS 实测（本环境仅 swiftshader）。

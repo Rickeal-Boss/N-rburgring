@@ -508,6 +508,12 @@ export class CameraRig {
    * 外部↔外部切换不受影响，保留原平滑阻尼。
    */
   private snapPose = false;
+  /**
+   * R7 · chase 竖直低通状态（世界 y，NaN=未播种）。过坡顶/飞坡腾空时 anchor.y 逐帧阶跃，
+   * chase 相机 y 直接复制 ⇒ 画面上下抽动；只对 chase 相机位的 y 做 τ=0.12s 一阶低通，
+   * 注视点仍用真实 anchor.y（车始终框在画面里），x/z 与构图数值零改动。
+   */
+  private chaseY = NaN;
 
   constructor(aspect: number) {
     this.camera = new THREE.PerspectiveCamera(55, aspect, 0.1, 12000);
@@ -529,7 +535,11 @@ export class CameraRig {
 
   setMode(mode: CameraMode): void {
     // 外部↔内部（或反向）切换：首帧落位，避免相机穿越车体时的满屏黑过渡期
-    if (isInteriorMode(this.mode) !== isInteriorMode(mode)) this.snapPose = true;
+    // R7 · 机盖（hood）虽是外部可见性，但眼点位于车壳内 ⇒ 与 chase/side/orbit 互切时
+    //   同样会穿车体；把 hood 并入「涉内」一侧触发落位（外部机位之间的小切换不受影响）。
+    const crossesBody = (a: CameraMode, b: CameraMode): boolean =>
+      isInteriorMode(a) !== isInteriorMode(b) || a === 'hood' || b === 'hood';
+    if (this.mode !== mode && crossesBody(this.mode, mode)) this.snapPose = true;
     this.mode = mode;
     // 切机位（V 键 / HUD 按钮 / 结算自动机位）时自由视角归零
     this.resetLook();
@@ -656,6 +666,17 @@ export class CameraRig {
     pos.y = clampCameraToSurface(pos.y, cs, clat);
   }
 
+  /** R7 · 以当前相机位 (s,lat) 的表面钳 y（orbit/free 与 side 共用，同 clampFlyToSurface 口径）。 */
+  private clampCamToSurfaceAt(): void {
+    const p = this.camera.position;
+    const cs = getTrack().closestS(p.x, p.z);
+    const cf = getTrack().at(cs);
+    const clat =
+      ((p.x - cf.center.x) * cf.right.x + (p.z - cf.center.z) * cf.right.z) /
+      (cf.right.x * cf.right.x + cf.right.z * cf.right.z || 1);
+    p.y = clampCameraToSurface(p.y, cs, clat);
+  }
+
   get isDragging(): boolean {
     return this.dragging;
   }
@@ -760,6 +781,19 @@ export class CameraRig {
     // 却让「车距」变成速度的函数、并把任何 dt 抖动直接写进相对位移。
     // 改为刚性跟随：机位切换的平滑仍由下面的 offset/lookOffset 指数阻尼负责。
     this.anchor.copy(target);
+    // R7 · chase 竖直低通（τ=0.12s）：只平滑相机位 y（见 chaseY 字段注释）；落位/大落差
+    // （切机位、传送、>1.5m 阶跃）直接吸附，避免长距离追赶。非 chase 机位恒不触发。
+    let chaseYOff = 0;
+    if (this.mode === 'chase') {
+      if (this.snapPose || !Number.isFinite(this.chaseY) || Math.abs(target.y - this.chaseY) > 1.5) {
+        this.chaseY = target.y;
+      } else {
+        this.chaseY += (target.y - this.chaseY) * (1 - Math.exp(-dt / 0.12));
+      }
+      chaseYOff = this.chaseY - this.anchor.y;
+    } else {
+      this.chaseY = NaN;
+    }
     // 指数阻尼 → 模式切换约 0.4~0.6s 内收敛，不瞬跳；
     // 涉内机位切换（snapPose）例外：s=1 直接落位，不穿越车体（见字段注释）。
     const s = this.snapPose ? 1 : 1 - Math.exp(-dt * pose.k);
@@ -767,6 +801,7 @@ export class CameraRig {
     this.offset.lerp(off, s);
     this.lookOffset.lerp(look, Math.min(1, s * 1.5));
     cam.position.copy(this.anchor).add(this.offset);
+    cam.position.y += chaseYOff;
     // R65 · 照片模式方向键平移：把相机与其注视点一起平移 panOffset ⇒ 场景自由移动
     //   （控相机不控车，车由 FreeDrive.photoMode 冻结）。加在 anchor+offset 之后、
     //   lookAt 之前 ⇒ 平移不旋转视线；free 机位边界钳位在其后仍生效（pan 后再钳）。
@@ -798,12 +833,13 @@ export class CameraRig {
     //   拖拽到 phi 上限的通道 + V83 P0 起 free 飞航态也纳入（flyActive 分支钳 flyPos），
     //   默认机位恒不触发、构图零变化。
     if (this.mode === 'orbit' || this.mode === 'free') {
-      const cs = getTrack().closestS(cam.position.x, cam.position.z);
-      const cf = getTrack().at(cs);
-      const clat =
-        ((cam.position.x - cf.center.x) * cf.right.x + (cam.position.z - cf.center.z) * cf.right.z) /
-        (cf.right.x * cf.right.x + cf.right.z * cf.right.z || 1);
-      cam.position.y = clampCameraToSurface(cam.position.y, cs, clat);
+      this.clampCamToSurfaceAt();
+    }
+    // R7 · side 机位同样以相机自身 (s,lat) 表面钳 y：side 偏移 4.6m 随车身 20.5° 侧倾
+    // 旋转（Karussell 内板）或车贴护栏时相机可越到路面/护栏外低地以下，旧式只有相对
+    // 锚点的 +0.4m 钳位 ⇒ 相机贴地/入地、构图被整体顶起跳变。默认机位不触发、构图零变化。
+    if (this.mode === 'side') {
+      this.clampCamToSurfaceAt();
     }
     // R4 · 车身姿态机位：相机 up 随车身（roll 一起倾）⇒ 视角与路面横倾对齐、座舱内壁不遮镜头
     if (bodyAttitude) this.tmpUp.set(0, 1, 0).applyQuaternion(bodyQuat!);

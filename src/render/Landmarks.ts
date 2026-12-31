@@ -537,6 +537,16 @@ export class Landmarks {
     const ashlarFarMat = mats.ashlar.clone() as THREE.MeshStandardMaterial;
     ashlarFarMat.color.setHex(0xb9b2a8);
     ashlarFarMat.roughness = 0.9;
+    /* R7 · 远景粗砖贴图（修 V116 登记的地标远景「黑白棋盘」摩尔纹，**零 tri 零 DC**）：
+     *   病根见上段注释：ashlar 单皮 0.67m 在 780m 处只有 0.85px，越过 Nyquist 形成拍频。
+     *   解法 = 只给 far 材质一份独立贴图实例，repeat 从 0.3（4m 周期）降到 0.075（16m 周期，
+     *   单皮 2.67m ⇒ 同机位 ≈3.4px > 2px），近景大门仍用原 4m 细砖不动。
+     *   贴图内容同一套 createAshlarTexture()（256² 4×6 皮，仅 repeat 不同；+1 texture 上传）。
+     *   ⚠ 不改 createAshlarTexture 内部（anisotropy=4 / 内容逐位不变），不动 near 材质。 */
+    const ashlarFarTex = createAshlarTexture();
+    ashlarFarTex.repeat.set(1.2 / 16, 1.2 / 16);
+    ashlarFarMat.map = ashlarFarTex;
+    this.textures.push(ashlarFarTex);
     this.materials.push(ashlarFarMat);
 
     const submit = (

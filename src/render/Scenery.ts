@@ -1399,11 +1399,15 @@ export class Scenery {
       if (im.instanceColor) im.instanceColor.needsUpdate = true;
       im.computeBoundingSphere();
     }
-    // R4 · 分块剔除：冷杉干/冠、阔叶干按弧长切块（阔叶冠由 LodSplitter 近/远分割，整圈保留）
-    group.add(blCanopies);
+    // R4 · 分块剔除：冷杉干/冠、阔叶干按弧长切块；R7 起阔叶冠也按弧长切块（见下方 LodSplitter）
     for (const im of [trunks, canopies, blTrunks]) {
       for (const sub of chunkInstancedByArc(im, 1300)) group.add(sub);
     }
+    // R7 · 阔叶冠分块（每块 1300m）：旧式整圈 1 个 IM 被 LodSplitter 强制 frustumCulled=false
+    //   ⇒ 全圈 ~989 冠的 hi(120 tri)+lo(20 tri) 恒提交（~138k tri，相机身后/雾外照画）。
+    //   切块后每块各自 LOD + 包围球剔除 ⇒ 每帧只提交相机前后 1–2 块（hi 约 7k tri + lo 约 2.5k）。
+    const blCanopyChunks = chunkInstancedByArc(blCanopies, 1300);
+    for (const sub of blCanopyChunks) group.add(sub);
 
     /* V81 · 南环山体坡面林带（裸坡读作人工坡 → 补植被打破光秃绿坡）+ V83 近路林带。
      * V84 · 生成抽成纯函数 `generateSlopeForest`（渲染与测试共用，删测试 LCG 复刻）：
@@ -1463,8 +1467,16 @@ export class Scenery {
      * 冷杉树冠（14 tri/冠）本已低模，LOD 收益 <15k tri/DC 不值一档，如实留待后续。 */
     const farBlCanopyGeo = makeFarBroadleafCanopy();
     this.geometries.push(farBlCanopyGeo);
-    const blCanopyLod = new LodSplitter(blCanopies, farBlCanopyGeo, 750, 900);
-    group.add(blCanopyLod.lo);
+    // R7 · 逐块 LOD（每块一个 LodSplitter：hi=原块 IM，lo=低模实例）：
+    //   lo 的包围球取分块时已算好的整块球（lo 实例 ⊂ 整块 ⇒ 保守正确），并打开
+    //   frustumCulled ⇒ 背后/雾外块的 lo 也不提交。hi 保持 LodSplitter 的 false
+    //   （近块 hi 本就全画，远块 hi.count→0 提交空批几乎零成本）。
+    for (const sub of blCanopyChunks) {
+      const lod = new LodSplitter(sub, farBlCanopyGeo, 750, 900);
+      if (sub.boundingSphere) lod.lo.boundingSphere = sub.boundingSphere.clone();
+      lod.lo.frustumCulled = true;
+      group.add(lod.lo);
+    }
 
     /* ── 岩石：dodecahedron ~300（|x| ∈ [20,120]）+ 巨石簇 ────────────────
      * 巨石簇（B2）：4 处 × 3~5 块（|x|∈[18,60]，块径 1.2~2.6m），并入现 rocks
@@ -2019,6 +2031,44 @@ export class Scenery {
       for (const off of [-7.5, 7.5]) {
         startParts.push(paintGeo(boxAt(8.4, 0.4, 0.5, gs + off, GARAGE_LAT, 7), 0.9, 0.88, 0.84));
       }
+    }
+    /* R7 · 起点立面细节（全部并入 startParts ⇒ 0 新增 mesh/材质/DC，仅 +~500 tri）：
+     *   旧起点区是若干无收口的纯盒：维修墙 60m 顶边光秃、车库门是悬空黑板、塔窗无窗台/塔顶无压顶、
+     *   看台雨棚前檐悬挑无前柱。只做「近景可辨」的檐口/门框/窗台/压顶/檐柱，颜色沿用既有
+     *   顶点色口径（石=白/暖灰、暗缝=0.08~0.16、金属=0.07~0.22），uv 仍按米由 scaleBoxUv 生成。 */
+    // ① 维修墙：压顶石条（墙厚 0.4 → 压顶 0.62 出檐 0.11）+ 朝赛道面（lat −13.3）腰线暗带。
+    startParts.push(paintGeo(boxAt(0.62, 0.14, 60.4, SB + 70, -13.5, 1.2), 0.9, 0.88, 0.84));
+    startParts.push(paintGeo(boxAt(0.06, 0.16, 60.0, SB + 70, -13.5 + 0.23, 0.62), 0.3, 0.28, 0.26));
+    // ② 车库门框：两侧门柱（凸出前脸 0.12m）+ 门楣 + 3 道卷帘横条（门板外缘 −16.9 → 门框 −16.82）。
+    for (const gs of GARAGE_S) {
+      for (const side of [-1, 1]) {
+        startParts.push(paintGeo(boxAt(0.3, 5.7, 0.28, gs + side * 2.64, -17.06, 0), 0.86, 0.84, 0.8));
+      }
+      startParts.push(paintGeo(boxAt(0.34, 0.34, 5.56, gs, -17.07, 5.46), 0.8, 0.78, 0.74));
+      for (const sy of [1.3, 2.75, 4.2]) {
+        startParts.push(paintGeo(boxAt(0.08, 0.1, 4.7, gs, -16.86, sy), 0.18, 0.17, 0.16));
+      }
+    }
+    // ③ 塔楼：窗台石（窗 1.3×1.7 中心 y 4.6/7.8 → 窗台在窗下沿 −0.06）+ 塔顶压顶
+    //    （塔身 8×8 高 14 → 压顶 8.6×8.6 出檐 0.3，厚 0.36；锥顶随后坐在 y=14 之上，压顶露其下）。
+    for (const [ts, tlat] of [
+      [SB + 30, 27],
+      [SB + 130, -26]
+    ] as ReadonlyArray<readonly [number, number]>) {
+      const face = tlat > 0 ? tlat - 4 - 0.06 : tlat + 4 + 0.06;
+      const out = tlat > 0 ? -1 : 1; // 朝赛道面外法向（lat 减小/增大）
+      for (const ws of [ts - 1.4, ts + 1.4]) {
+        for (const wy of [4.6, 7.8]) {
+          startParts.push(
+            paintGeo(boxAt(0.2, 0.12, 1.56, ws, face + out * 0.06, wy - 0.12), 0.78, 0.76, 0.72)
+          );
+        }
+      }
+      startParts.push(paintGeo(boxAt(8.6, 0.36, 8.6, ts, tlat, 14.0), 0.88, 0.86, 0.82));
+    }
+    // ④ 看台雨棚前柱（前檐 lat 19.4，柱 0.12 见方 × 3.6m，与后柱同色；看台台阶 lat 17..21.8 无碰撞风险）
+    for (const cs of [SB + 64, SB + 76]) {
+      startParts.push(paintGeo(boxAt(0.12, 3.6, 0.12, cs, 19.4, 0), 0.22, 0.2, 0.18));
     }
     const startGeo = mergeSafe(startParts);
     this.geometries.push(startGeo);
