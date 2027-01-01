@@ -770,6 +770,8 @@ export class Drive {
   /** R4 · 本次腾空时长 s（只有 ≥LAND_SCRUB_MIN_AIR 的落地才计刮擦掉速） */
   private airTime = 0;
   private lastSurfaceY = 0;
+  /** R12 · 上一帧横向位置：bankKick 横坡跟随扣除用（latRate 差分；首帧 NaN ⇒ 0）。 */
+  private latPrev = NaN;
   private landingTimer = 0;
   /** 首帧表面初始化标志（防 lastSurfaceY=0 导致 vGround 爆掉误腾空） */
   private surfaceInit = false;
@@ -905,6 +907,7 @@ export class Drive {
     this.airborne = false;
     this.airTime = 0;
     this.lastSurfaceY = 0;
+    this.latPrev = st.lateral; // R12 · 与传送落点横向对齐（否则首帧 latRate=NaN 豁免剥离 ⇒ vy 写入横坡攀爬峰值）
     this.landingTimer = 0;
     this.surfaceInit = false;
     this.vibDist = 0; // 传送重置振动相位（连续性对感知无碍，测试可复现）
@@ -1147,9 +1150,14 @@ export class Drive {
         // brake=1 → 映射=1（制动距离 / ABS 1.1g 基线不变，见 drive_model 回归）。
         const b = clamp(input.brake, 0, 1);
         const bEff = b * b * (3 - 2 * b);
-        // D · GT3 ABS 调制：联合工况（|axN|>0.92 且 latUse/gripLat>0.55）8Hz 方波
+        // D · GT3 ABS 调制：联合工况（|axN|>0.92 且 latUse/gripLat>0.35）8Hz 方波
         // （占空比 0.82、深度 0.18）。直线满刹 latUse=0 ⇒ 不触发 ⇒ 100-0 基线逐位不变。
-        const absActive = Math.abs(axN) > 0.92 && latUse / Math.max(gripLat, 1e-6) > 0.55;
+        // R12 · 横向占用阈值 0.55→0.35：旧值与 axN>0.92 的稳态窗宽仅 (0.55, 0.567]
+        //   （解析：axN>0.92 ⇒ latUse ≤ √(10.79²−9.53²)=5.12=0.567·gripLat）⇒
+        //   trail-braking（弯中重刹）ABS 几乎不可达（160km/h 全刹+转向 sweep 仅 2~3 帧）。
+        //   0.35 后稳态窗 (0.35, 0.567]，联合重刹可持续 8Hz 调制；≤1.1g 契约由
+        //   min(brakeDecelMs2, longAvail−scrub) 钳制不变；直线（latUse=0）逐位不变。
+        const absActive = Math.abs(axN) > 0.92 && latUse / Math.max(gripLat, 1e-6) > 0.35;
         const absK = absActive ? absModulation(this.absPhase * 8, 0.82, 0.18) : 1;
         // R4 · scrub 计入摩擦预算（见 latUse 注释）：制动 + 侧偏耗散合计不越 1.1g 圆
         brakeDecel = Math.min(D.brakeDecelMs2, Math.max(0, longAvail - scrub)) * bEff * absK;
@@ -1326,7 +1334,16 @@ export class Drive {
         // 贴地且表面抬升/持平：车被托上，记录向上垂直速度（上坡惯性，供过顶腾空）
         const vGround = (surfaceY - this.lastSurfaceY) / dt;
         st.y = surfaceY;
-        this.vy = Math.max(this.vy, vGround);
+        // R12 · 横坡攀爬分量剥离（写入端）：横跨横坡（Karussell 内板 20.5°）时 vGround 含
+        //   |latRate|·tan(|bank|) 的「坡面攀爬速度」——车仍贴坡、不是上抛初速。若保留进
+        //   vy，越过横坡回平处（下降沿、当帧 bank→0）判据端 bankKick 扣不到攀爬峰值
+        //   （探针实测：攀爬期 vy/climb=0.94~0.99 稳定 ⇒ 跟随假设成立；越板下降沿 vy
+        //   保留峰值 9.58 而当帧 climb≈0 ⇒ maxVy 4.35 假起飞 + 落地抓地损失 0.26s）。
+        //   剥离后 vy 只保留台阶/纵坡跟随分量；普通弯 bank≤0.12 因子 0（逐位不变）。
+        const bankAbsW = Math.abs(f.bank ?? 0);
+        const latRateW = Number.isFinite(this.latPrev) && dt > 0 ? (st.lateral - this.latPrev) / dt : 0;
+        const climbW = smoothStep01(0.12, 0.25, bankAbsW) * Math.abs(latRateW) * Math.tan(bankAbsW);
+        this.vy = Math.max(this.vy, Math.max(0, vGround - climbW));
       } else {
         // 表面下降：车保留垂直惯性 —— 若仍在上抛（vy>0）则腾空，否则跟随缓坡
         // R8 · 扣掉纵坡跟随分量（gradeKick，上坡为正）：上坡贴地时 vy≈v·grade 是纵坡跟随
@@ -1344,7 +1361,15 @@ export class Drive {
         const kerbDescend = inKerbBand && (f.grade ?? 0) <= -0.02;
         const liftThresh = kerbDescend ? 0.9 : 0.02;
         const gradeKick = Math.max(0, v * (f.grade ?? 0)) * 1.15;
-        if (this.vy > liftThresh && this.vy - gradeKick > liftThresh) {
+        // R12 · 横坡跟随扣除（bankKick，判据端兜底）：横坡中段的局部表面下降仍需扣除
+        //   当帧攀爬分量（越板下降沿的治本在写入端剥离，见 surfaceY>=st.y 分支注释）。
+        //   混合因子沿用 bankedGripCap 的 smoothStep01(0.12,0.25,|bank|)：普通弯
+        //   bank≤5.5° 项精确为 0（逐位不变）；latRate 由上一帧 lateral 差分
+        //   （latPrev 在分支链尾统一更新；teleport/reset 后首帧 NaN ⇒ 0，不误扣）。
+        const bankAbs2 = Math.abs(f.bank ?? 0);
+        const latRate = Number.isFinite(this.latPrev) && dt > 0 ? (st.lateral - this.latPrev) / dt : 0;
+        const bankKick = smoothStep01(0.12, 0.25, bankAbs2) * Math.max(0, Math.abs(latRate) * Math.tan(bankAbs2)) * 1.15;
+        if (this.vy > liftThresh && this.vy - gradeKick - bankKick > liftThresh) {
           this.airborne = true;
           this.airTime = 0;
           this.bounceUsed = false; // 新一次腾空 ⇒ 允许一次落地反弹
@@ -1356,6 +1381,9 @@ export class Drive {
         }
       }
       this.lastSurfaceY = surfaceY;
+      // R12 · latPrev 统一更新：写入端剥离与判据端 bankKick 共用同一帧差分基准
+      //（写入/下降两分支互斥 ⇒ 在分支链尾更新保证两处读到的都是上一帧 lateral）。
+      this.latPrev = st.lateral;
     }
 
     /* ── 8. 护栏碰撞（空气墙软区 + 实体硬钳 + 分级撞击 + 柔化刮擦）────────── */

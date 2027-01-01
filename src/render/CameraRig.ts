@@ -4,8 +4,9 @@
  * - hood   机盖前视（前挡下沿上方，向前看）
  * - cabin  车内驾驶员视角（左舵目高 ~1.15m，near 降到 0.05 防内饰裁剪）
  * - orbit  环绕（菜单/结算）
- * - side   电影侧机位（车侧平行跟拍；STOPPED/CRASHED 结算段由 Game 自动切入）
- * - crash  翻滚远景（撞车慢动作段）
+ * - side   电影侧机位（车侧平行跟拍；仅 `#view=side` 直选可达）
+ * - crash  翻滚远景（R12 核实：Game views/CYCLE_VIEWS 均不含 ⇒ 不可达死代码；y 钳位
+ *   0.6 作保值代码保留，若未来恢复撞车演出需另加横向钳位）
  * hood/cabin/side 使用车体局部偏移（local=true，随车体朝向旋转）；
  * 切换通过指数阻尼做 0.4~0.6s 的位置/朝向插值，不瞬跳。
  */
@@ -514,6 +515,12 @@ export class CameraRig {
    * 注视点仍用真实 anchor.y（车始终框在画面里），x/z 与构图数值零改动。
    */
   private chaseY = NaN;
+  /** R12 · anchor.y 上一帧值：chase snap 阈值动态化用（vyEst 差分；非 chase 帧也更新，
+   *  保证回到 chase 的首帧 vyEst 反映真实落差 ⇒ 阈值放宽、吸附语义保留）。 */
+  private lastAnchorY = NaN;
+  /** R12 · vyEst 的 EMA（τ=0.3s）：持续缓降（飞坡）收敛放宽阈值；单帧瞬移脉冲被抑制
+   *  ⇒ 与 R7「>1.5m 阶跃吸附」守卫兼容（vyEst 取 min(单帧, EMA)，见 update 内注释）。 */
+  private vyEstEma = NaN;
 
   constructor(aspect: number) {
     this.camera = new THREE.PerspectiveCamera(55, aspect, 0.1, 12000);
@@ -805,9 +812,24 @@ export class CameraRig {
     this.anchor.copy(target);
     // R7 · chase 竖直低通（τ=0.12s）：只平滑相机位 y（见 chaseY 字段注释）；落位/大落差
     // （切机位、传送、>1.5m 阶跃）直接吸附，避免长距离追赶。非 chase 机位恒不触发。
+    // R12 · 吸附阈值动态化：固定 1.5m 在高速滞空（Flugplatz 180km/h 落地 vy≈−14m/s）时
+    //   会被低通稳态滞后 τ·|vy|≈1.7m>1.5 误触发 ⇒ 空中 1~2 次整帧下跳硬台阶。
+    //   阈值改 max(1.5, τ·1.6·|vyEst|)：vyEst 由 anchor.y 上一帧差分（切机位后首帧
+    //   lastAnchorY 久远 ⇒ vyEst 巨大 ⇒ 阈值放宽 ⇒ 吸附语义保留）。慢速落地
+    //   （|vy|≤7.8m/s）阈值仍 1.5 逐位不变；180km/h → 2.69、220km/h → 3.17（滞后
+    //   1.7/2.0m 均不再触发 snap，落地由低通 0.3s 自然下压 = 落地感）。
     let chaseYOff = 0;
     if (this.mode === 'chase') {
-      if (this.snapPose || !Number.isFinite(this.chaseY) || Math.abs(target.y - this.chaseY) > 1.5) {
+      // vyEst = min(单帧差分, EMA(0.3s))：持续缓降（飞坡滞空 vy≈−14 持续 0.9s ⇒ EMA
+      // 收敛 −13.8 ⇒ 阈值 2.65 放宽不 snap）；单帧瞬移脉冲（R7 守卫的 0→5m 阶跃）
+      // 被 EMA 抑制（300→16）⇒ 阈值 3.1 < gap 5 仍 snap —— 「>1.5m 阶跃吸附」语义保留。
+      const vyInst = Number.isFinite(this.lastAnchorY) && dt > 0 ? (target.y - this.lastAnchorY) / dt : 0;
+      this.vyEstEma = Number.isFinite(this.vyEstEma)
+        ? this.vyEstEma + (vyInst - this.vyEstEma) * (1 - Math.exp(-dt / 0.3))
+        : vyInst;
+      const vyEst = Math.min(Math.abs(vyInst), Math.abs(this.vyEstEma));
+      const snapTh = Math.max(1.5, vyEst * 0.12 * 1.6);
+      if (this.snapPose || !Number.isFinite(this.chaseY) || Math.abs(target.y - this.chaseY) > snapTh) {
         this.chaseY = target.y;
       } else {
         this.chaseY += (target.y - this.chaseY) * (1 - Math.exp(-dt / 0.12));
@@ -815,7 +837,9 @@ export class CameraRig {
       chaseYOff = this.chaseY - this.anchor.y;
     } else {
       this.chaseY = NaN;
+      this.vyEstEma = NaN;
     }
+    this.lastAnchorY = target.y;
     // 指数阻尼 → 模式切换约 0.4~0.6s 内收敛，不瞬跳；
     // 涉内机位切换（snapPose）例外：s=1 直接落位，不穿越车体（见字段注释）。
     const s = this.snapPose ? 1 : 1 - Math.exp(-dt * pose.k);
@@ -854,7 +878,13 @@ export class CameraRig {
     //   锚点参考不够，改按相机 (s,lat) 处 surfaceHeight 钳 y）。只影响 orbit/free 用户
     //   拖拽到 phi 上限的通道 + V83 P0 起 free 飞航态也纳入（flyActive 分支钳 flyPos），
     //   默认机位恒不触发、构图零变化。
-    if (this.mode === 'orbit' || this.mode === 'free') {
+    // R12 · orbit 钳位余量 0.4→1.1（多视角调研核算：侧下坡/内板把相机 y 钳到 surface+0.4
+    //   时视线低于护栏梁顶 ~1m ⇒ 视线被梁截断挡车；抬到梁顶+0.1 余量。护栏梁顶 = 柱顶
+    //   1.0m，见 guardrail.ts RAIL_HEIGHT）。free 保持 0.4（飞航态贴地玩法不顶起）。
+    //   默认平地机位 y=anchor+1.5 恒不触发、构图零变化。
+    if (this.mode === 'orbit') {
+      this.clampCamToSurfaceAt(1.1);
+    } else if (this.mode === 'free') {
       this.clampCamToSurfaceAt();
     }
     // R7 · side 机位同样以相机自身 (s,lat) 表面钳 y：side 偏移 4.6m 随车身 20.5° 侧倾

@@ -73,10 +73,14 @@ export function autopilotInput(state: DriveState, out: DriveInput, cruiseKmh = 6
   const targetMs = Math.max(30 / 3.6, Math.min(cruiseKmh / 3.6, vLimit));
 
   const err = targetMs - v;
+  // R12 · 刹车门限 −0.35→−0.5（软滞回）：旧 ±门限 (+0.2, −0.35) 之间无滞回 ⇒ 巡航时
+  //   thr(0.12)/brk(0.12) 在边界高频交替（探针实测 12s+ 钉在 61.3km/h 的 brk 脉冲串 =
+  //   R11 遥测「Karussell 前徘徊」观感的真因；120m 窗口实际 7.1s 正常通过、整圈 1228s
+  //   在契约内）。−0.5 后 err ∈ (−0.5, −0.2) 走中间分支小油门自然减速，刹车少介入。
   if (err > 0.2) {
     out.throttle = clamp(0.25 + err * 0.5, 0, 1);
     out.brake = 0;
-  } else if (err < -0.35) {
+  } else if (err < -0.5) {
     out.throttle = 0;
     out.brake = clamp(-err * 0.35, 0, 1);
   } else {

@@ -776,6 +776,20 @@ export function karussellConcreteDetailTexture(anisotropy: number): {
       cy += d[1];
     }
   }
+  /* ④b R12 · Karussell 砖缝网格：真实 Karussell camber bank 是**混凝土砖块铺装**（0.25m
+   *   级砖 + 凹缝），V43/V167 的「板格混凝土」读法缺最关键的砖缝结构线。叠 0.25m 网格：
+   *   512px=6m ⇒ 每砖 21.33px，24 条横缝 + 24 条竖缝均分画布（浮点步进取整，末条由
+   *   put() 9 宫格镜像 ⇒ 6m 周期无缝）；缝宽 2px ≈ 23mm、灰 128×0.72=92（凹槽暗线，
+   *   同源高度场烘法线 ⇒ 缝自然带凹槽明暗）。确定性画线 **不消耗任何 rnd 流**（位置流/
+   *   明度流记账不变）；放裂纹之后 ⇒ 缝为最强结构线（裂纹 1px 被缝覆盖段视为缝内碎裂）。
+   *   ⚠ 改此层必须重录 karussell detail fixture（road_detail md5 清单，DUMP_TEX 通道）。 */
+  const BRICK_PX = size / 24; // 21.33px = 0.25m
+  for (let i = 0; i < 24; i++) {
+    const y = Math.round(i * BRICK_PX);
+    put(0, y, size, 2, 92); // 横缝（全宽）
+    const x = Math.round(i * BRICK_PX);
+    put(x, 0, 2, size, 92); // 竖缝（全高）
+  }
   /* ⑤ 均值归一化到 **128**（防远场整体亮度漂移；抖动的域本身已以 128 为中心 ⇒ k≈1.00）。
    * ⚠ 128 不是乘子 1.0：`NoColorSpace` 下 128/255 = 0.502，由着色器 `* 2.0` 还原。 */
   let sum = 0;

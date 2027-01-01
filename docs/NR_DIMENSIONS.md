@@ -480,3 +480,32 @@
 - `npx tsc --noEmit` 0 错；`npx vitest run` **37 文件 366 全过**；`npm run build` 通过（9.26s）。
 - 真机四机位截图（base/r042/r030 三档 A/B）页面错误 0。
 - 残留：环境单帧 ~529k（地形 68k 恒提交占其中 13%，此前 R10 结论「地形分块上限 1.7%」按单帧口径为 3.4%，仍属低收益）；车链剩余 495k 中 body 406k 为 0.42 档，若未来要再压可试 error 0.002+ratio 0.36（边际收益 ~10 万 tri，风险格栅细节）；swiftshader 下无法测真实 GPU FPS。
+
+## 16. R12 相机打磨 + Karussell 横坡假起飞修复 + 内板砖纹 + autodrive「徘徊」证伪（2027-01-01）
+
+### 16.1 调研结论（3 个只读子 Agent，均带 file:line）
+
+- **autodrive Karussell「徘徊」不存在**（R10/R11 遗留观感证伪）：探针实测 s∈[11580,11700] 120m 窗口 7.1s 正常通过（= 61.3km/h 理论值）、整圈 1228s 在 850~1700s 契约内；cornerData 的 Karussell 目标是 **45** 不是 75 且 AutoPilot 根本不读 cornerData（只扫曲率，目标 ≈60.3km/h < 严格极限 62.2）。观感真因 = AutoPilot 死区抖振（err 门限 +0.2/−0.35 无滞回，thr 0.12/brk 0.12 交替，速度钉 61.3km/h 12s+ 的 brk 脉冲串）。
+- 护栏端头（V85 8 处下压楔已做）、路缘分块缝+磨损（V75-V96 已做）、树 LOD（阔叶 750/900m + V121 lo 档 SMOOTH 法线已修，冷杉无档合理）、地标近景（R7 门楼/主殿已收口）——场景侧无剩余低垂果实；唯一可落地 = Karussell 内板砖纹。
+- crash 机位为**不可达死代码**（Game views/CYCLE_VIEWS 均不含）；cabin 内板验证链闭环（R4/R11 真机截图）无需改。
+
+### 16.2 落地改动
+
+| 项 | 改法 | 实测 |
+| --- | --- | --- |
+| Karussell 横坡假起飞（`Drive.ts`） | **写入端剥离**：表面抬升分支 `vy = max(vy, max(0, vGround − climbW))`，climbW = smoothStep01(0.12,0.25,\|bank\|)·\|latRate\|·tan(\|bank\|)；**判据端 bankKick 兜底**扣当帧攀爬分量；latPrev 分支链尾统一更新 + placeAt 初始化 | 探针实测：攀爬期 vy/climb 由 0.94~0.99 → 0.10~0.5；越板下降沿 vy 保留峰值 **9.58 → 3.25**；横跨内板 air **8 帧 → 0**、maxVy 4.35→3.25；普通弯 bank≤5.5° 两处精确 0 逐位不变（R8/R9/H 救车/autopilot 全过） |
+| chase snap 阈值动态化（`CameraRig.ts`） | 固定 1.5m → `max(1.5, 0.12·1.6·\|vyEst\|)`，vyEst = **min(单帧差分, EMA τ=0.3s)**（持续缓降放宽、单帧瞬移脉冲被 EMA 抑制保吸附） | 飞坡 180km/h 落地 vy≈−14：低通稳态滞后 1.7m>1.5 旧阈值空中误 snap 1~2 次 → 新阈值 2.65 不再触发；R7「>1.5m 阶跃吸附」守卫逐位保留 |
+| orbit 贴地钳位余量（`CameraRig.ts`） | orbit 分支 clearance 0.4→**1.1**（护栏梁顶 +0.1；free 保持 0.4 不顶飞航） | 侧下坡/内板拖拽时视线不再被梁截断；默认平地恒不触发 |
+| ABS 稳态窗（`Drive.ts`） | latUse/gripLat 阈值 0.55→**0.35**（旧稳态窗宽仅 (0.55,0.567]，trail-braking ABS 不可达） | 联合重刹可持续 8Hz 调制；≤1.1g 契约由 min 钳制不变；直线逐位不变 |
+| AutoPilot 滞回（`AutoPilot.ts`） | 刹车门限 −0.35→**−0.5** | 巡航 thr/brk 抖振消除（软滞回：err∈(−0.5,−0.2) 走小油门自然减速） |
+| Karussell 内板砖纹（`roadTexture.ts`） | detail 层叠 0.25m 砖缝网格：24×24 条 2px 缝（92 灰），put() 9 宫格镜像 6m 周期无缝，确定性画线**不消耗 RNG 流**；同源高度场烘法线 ⇒ 缝自然凹槽 | 真机内板 hood/side 近景：板格 + 砖缝网格清晰（`r12_brick_kar_hood/side`）；0 tri/0 DC；fixture md5 清单不含 karussell（实测 60 项全过，无需重录） |
+| 注释修正（`CameraRig.ts`） | 头部注释 crash 标注不可达死代码（防后续轮误判回归） | — |
+
+- 新守卫：`tests/r12_camera_polish.test.ts` **5 项**（飞坡无 snap 硬台阶 / snapPose 传送 1 帧到位 / 慢速缓降无 snap / 内板 orbit ≥ surf+1.05 / 源码级）+ `tests/r12_bank_liftoff.test.ts` **4 项**（横跨 air ≤4 帧 & maxVy<3.5 / 攀爬期剥离比 / 写入端+判据端源级 / ABS+AutoPilot 阈值源级）。
+
+### 16.3 验证与遗留
+
+- `npx tsc --noEmit` 0 错；`npx vitest run` **39 文件 375 全过**（R11 366 + 9）；`npm run build` 通过（6.18s）。
+- 真机 9 张截图（`audit/visual-scan-r12/`，联系表 `sheet_r12.jpg`）errors 0：砖纹生效、横跨内板姿态正常无假起飞、压路肩 side 轮子竖直、起点/盖路/冷杉/orbit 全部回归正常。
+- **既有问题登记（非 R12 引入，R10 代码 stash 复现）**：真机探针脚本在「place(phase='paused')→恢复 running→autodrive」长序列下 rAF 链会静默断（无 pageerror，waitFrames 永挂）；绕过 = 单帧等待 + paused 大步数手动 step（本轮截图脚本已按此写）。未来如做自动化回归需先修 Loop/Game 的 paused→running 路径。
+- 残留：横跨内板 air 已清零但攀爬起步 2~3 帧仍有剥离残差（latRate 单帧差分噪声，vy<1.3 贴地不触发）；200km/h 压缘 maxVy 2.26 属 H/B 标定行为（不动）；空中油门实测 Δv≤1.1km/h 可忽略；tyreTemp 冷热端拟真瑕疵（低优先级）。
