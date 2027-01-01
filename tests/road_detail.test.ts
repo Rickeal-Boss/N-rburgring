@@ -641,10 +641,11 @@ describe('V96 · S8 结构性修复 + anisotropy 提高 + 验收口径文档（�
     expect(rStartIdx).toBeGreaterThanOrEqual(0);
     const runoffFn = trackSrc.slice(rStartIdx, rEndIdx);
     // ③a 几何结构（作用域限定，防 S5/S6）：R4 起横向 3 列（内缘 / 11.6 肩部折点 / 外缘），
-    //    uv 按列归一化（ci/(nCol-1)）+ 每段 (nCol-1) 个 quad × 6 索引。
+    //    R14 起 uv 按物理横向尺度 (|lat|−GRAVEL_INNER)/4（与 v=s/4 同为 64px/m），
+    //    + 每段 (nCol-1) 个 quad × 6 索引。
     expect(runoffFn).toMatch(/outer > 11\.6 \? \[GRAVEL_INNER, 11\.6, outer\] : \[GRAVEL_INNER, outer\]/);
     expect(runoffFn).toMatch(/const uv = Float32Array\.from\(uvArr\)/);
-    expect(runoffFn).toMatch(/uvArr\.push\(ci \/ \(nCol - 1\), si \/ 4\)/);
+    expect(runoffFn).toMatch(/uvArr\.push\(\(al - GRAVEL_INNER\) \/ 4, si \/ 4\)/);
     expect(runoffFn).toMatch(/geo\.setAttribute\('uv', new THREE\.BufferAttribute\(uv, 2\)\)/);
     expect(runoffFn).toMatch(/geo\.setIndex\(index\)/);
     expect((runoffFn.match(/index\.push/g) || []).length).toBe(1); // 单处 push（每 quad 6 索引）

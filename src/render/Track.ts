@@ -2040,12 +2040,18 @@ export class Track {
     //   实际柱顶比梁顶低 **0.2787m**，V117 的「只高 3cm」不成立。本版把梁也接到
     //   `railSurfY`（见 railDynY）⇒ 同源后柱顶 − 梁顶 = +0.03m、梁底距路肩 = 0.43m。
     // R4 · 护栏梁 4 条 strip 各自分块后按块合并（端头三角单独 1 个小 mesh，8 端共 24 tri）
+    // R14 · 护栏贴图 UV 半幅映射：armcoTexture 按**整条 0.40m 梁**设计（u=0 底缘泥带、
+    //   u=0.5 单行螺栓孔与压筋谷、u=0.32/0.68 压筋脊）。V117 把梁拼成上下两条 0.20m strip
+    //   后四条仍用默认 u=0..1 ⇒ 每条各贴满整图，泥带出现在梁中 y=0.63、螺栓孔成双排
+    //   y=0.53/0.73（4 孔/2m），真机 r14_track_armco_base.png / r13_kerb_fixed.png 可见。
+    //   下两条取 u=0..0.5、上两条取 u=0.5..1 ⇒ 泥带只在底缘 y=0.43、孔单行落在 y=0.63
+    //   接缝处（2 孔/2m 与贴图契约一致）；0 tri/0 DC，不动贴图与 fixture md5。
     const beamChunkR = ribbonChunkRings(4);
     const beamStrips = [
-      splitRibbonByRings(buildRibbon(strip(-11.2, 0.43, -11.2, 0.63), 4, 4, true, railDynY, railDynX), 2, beamChunkR),
-      splitRibbonByRings(buildRibbon(strip(11.2, 0.43, 11.2, 0.63), 4, 4, true, railDynY, railDynX), 2, beamChunkR),
-      splitRibbonByRings(buildRibbon(strip(-11.2, 0.63, -11.2, 0.83), 4, 4, true, railDynY, railDynX), 2, beamChunkR),
-      splitRibbonByRings(buildRibbon(strip(11.2, 0.63, 11.2, 0.83), 4, 4, true, railDynY, railDynX), 2, beamChunkR)
+      splitRibbonByRings(buildRibbon(strip(-11.2, 0.43, -11.2, 0.63, 0, 0.5), 4, 4, true, railDynY, railDynX), 2, beamChunkR),
+      splitRibbonByRings(buildRibbon(strip(11.2, 0.43, 11.2, 0.63, 0, 0.5), 4, 4, true, railDynY, railDynX), 2, beamChunkR),
+      splitRibbonByRings(buildRibbon(strip(-11.2, 0.63, -11.2, 0.83, 0.5, 1), 4, 4, true, railDynY, railDynX), 2, beamChunkR),
+      splitRibbonByRings(buildRibbon(strip(11.2, 0.63, 11.2, 0.83, 0.5, 1), 4, 4, true, railDynY, railDynX), 2, beamChunkR)
     ];
     const beamChunks: THREE.BufferGeometry[] = [];
     for (let i = 0; i < beamStrips[0].length; i++) {
@@ -2826,8 +2832,10 @@ export class Track {
             // 顶点色微抖：0.85..1.0 灰度（读作砾石颗粒）
             const g = 0.85 + random() * 0.15;
             colArr.push(g, g, g);
-            // uv：u 横向归一化（内缘→外缘，按列序线性），v = s/4
-            uvArr.push(ci / (nCol - 1), si / 4);
+            // R14 · uv 按物理横向尺度：旧 u=ci/(nCol−1) 按列序归一化，导致 2 列段 102.4px/m、
+            //   3 列段内 42.7px/m / 外 67.4px/m（1.6× 拉伸、11.6 折点处 2.4× 突变）。
+            //   现 u=(|lat|−GRAVEL_INNER)/4，与 v=s/4 同为 256px/4m=64px/m 等比（贴图 4m 无缝）。
+            uvArr.push((al - GRAVEL_INNER) / 4, si / 4);
           }
         }
         // 索引（横向列按**增大 signed lateral** 排序，绕序与 buildRibbon 同源朝上）：

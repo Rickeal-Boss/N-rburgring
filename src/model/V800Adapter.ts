@@ -120,8 +120,8 @@ export interface CarLike {
    */
   onHalfWidthChanged?: (w: number) => void;
   spinWheels(dist: number, dt: number): void;
-  /** R157-C 簧下轮跳（可选）：车轮不随车身侧倾/俯仰（簧下贴地）。仅 V800 实现（R7/Yangwang 无）。 */
-  applyWheelSuspension?(roll: number, pitch: number): void;
+  /** R157-C 簧下轮跳（可选）：车轮不随车身侧倾/俯仰（簧下贴地）；R14 增传路面基态 surfTilt/chordPitch。仅 V800 实现（R7/Yangwang 无）。 */
+  applyWheelSuspension?(roll: number, pitch: number, surfTilt?: number, chordPitch?: number): void;
   setBrakeLights(intensity: number): void;
   flashBrakeSnap(): void;
   setHeadlights(on: boolean): void;
@@ -6181,23 +6181,26 @@ const R48_LAMP_TONE: boolean =
         w.spin.rotation.x = THREE.MathUtils.euclideanModulo(next + Math.PI, Math.PI * 2) - Math.PI;
       }
     },
-    applyWheelSuspension(roll: number, pitch: number): void {
-      // R157-C 簧下轮跳（视觉）：车轮不随车身侧倾/俯仰（簧下质量贴地）。
-      // R158 补全位置补偿：轮心世界位置也贴地（不随车身 roll/pitch 平移）。
-      //   · 旋转补偿：pivot.rotation = (-pitch, 0, -roll) —— 车轮世界姿态贴地。
-      //   · 位置补偿（精确四元数）：pivot.position = R_body⁻¹ · R_yaw · basePos，
-      //     R_body=Euler(pitch,π,roll)（车身当前姿态）、R_yaw=Euler(0,π,0)（只基准偏航）、
-      //     basePos=轮心初始局部位置（构造记录）。R_body·pivot.position 的 y 分量
-      //     = R_yaw·basePos 的 y 分量（轮心世界高度恒定=贴地）。
-      //     ⚠ 不能只补 y（小角 y'=by+bx·roll+bz·pitch 会漏 x/z 耦合 → 2 倍漂移），
-      //     须完整四元数（x/y/z 全补）。
+    applyWheelSuspension(
+      roll: number,
+      pitch: number,
+      surfTilt = 0,
+      chordPitch = 0
+    ): void {
+      // R157-C 簧下轮跳（视觉）：车轮只补偿车身**相对路面**的动态悬挂分量。
+      // R158 补全位置补偿（完整四元数，不能只补 y 漏 x/z 耦合）。
+      // R14 · 参考基态由世界水平 Euler(0,π,0) 升级为路面贴地 Euler(chordPitch,π,surfTilt)：
+      //   · 旋转补偿：pivot.rotation = (-(pitch−chordPitch), 0, -(roll−surfTilt))
+      //     ⇒ 车轮世界姿态贴合路面基态（Karussell −20.5° 坡上轮胎随坡面倾，不再水平悬空）；
+      //   · 位置补偿：pivot.position = R_body⁻¹ · R_road · basePos
+      //     ⇒ 纯路面跟随时 pivot=basePos（轮心正落轮拱），只剥离加速/侧倾/振动动态分量。
       // 轴一致性：pivot（wheel-fl/fr/rl/rr）无初始 rotation（构造 [0,0,0]，R8 hub 只包子件）。
       for (const w of wheels) {
         if (!w.pivot) continue;
-        w.pivot.rotation.z = -roll;
-        w.pivot.rotation.x = -pitch;
+        w.pivot.rotation.z = -(roll - surfTilt);
+        w.pivot.rotation.x = -(pitch - chordPitch);
         if (w.basePos) {
-          const loc = wheelSuspensionLocal(roll, pitch, w.basePos);
+          const loc = wheelSuspensionLocal(roll, pitch, w.basePos, surfTilt, chordPitch);
           w.pivot.position.set(loc.x, loc.y, loc.z);
         }
       }

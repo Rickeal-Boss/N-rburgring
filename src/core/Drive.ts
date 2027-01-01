@@ -757,8 +757,8 @@ export class Drive {
 
   /** 撞击回调（Game 负责震屏/FOV punch/音效/火花） */
   onImpact: ((strength: number, x: number, y: number, z: number) => void) | null = null;
-  /** 车身姿态回调（Game 写 body.rotation + car.applyWheelSuspension） */
-  onBodyPose: ((roll: number, pitch: number) => void) | null = null;
+  /** 车身姿态回调（Game 写 body.rotation + car.applyWheelSuspension；R14 增传路面基态 surfTilt/chordPitch） */
+  onBodyPose: ((roll: number, pitch: number, surfTilt?: number, chordPitch?: number) => void) | null = null;
 
   private rollBody = 0;
   private rollVel = 0;
@@ -1576,6 +1576,8 @@ export class Drive {
     // 纵向 drag）保留不动（「保持我们自己的」）。
     const rollTarget =
       suspensionTarget(latAccel, D.rollMaxRad, D.rollRefMs2, 0.7, 7.0) * D.rollGain + surfTilt;
+    // R14 · 路面弦俯仰提出局部变量，与路面横坡 surfTilt 一同传给 onBodyPose 供簧下轮基态补偿。
+    const roadChordPitch = chordPitchFor(st.s, st.lateral, headingOffset);
     const pitchTarget =
       suspensionTarget(st.accel, D.pitchMaxRad, D.pitchRefMs2, 0.7, 11.0) +
       // V101 · 前后轴路面弦俯仰（鼻尾 crest 下沉修复）：替代原「中心线坡度 atan(f.grade)」。
@@ -1587,7 +1589,7 @@ export class Drive {
       //   （见 chordPitchFor 注释 2×2 口径矩阵）。
       // ⚠ 只改视觉俯仰目标（step9），**零改** st.y/vy/airborne（step7 垂直动力学）、摩擦圆/
       //   灵魂12/1.1g/路缘破坏/飞坡状态机/rollTarget —— 纯姿态，路径物理全不动。
-      chordPitchFor(st.s, st.lateral, headingOffset) +
+      roadChordPitch +
       // C · 落地悬挂压缩余韵（复用 pitch 通道；指数衰减 τ~0.25s，幅值已 ≤ pitchLimitRad·0.5）
       this.landPitchKick;
     this.landPitchKick *= Math.exp(-4 * dt);
@@ -1635,7 +1637,7 @@ export class Drive {
       Math.abs(bank) > 0.12 ? Math.min(0.45, Math.abs(surfTilt) + 0.06) : D.rollLimitRad;
     st.roll = clamp(this.rollBody + this.impactRollOsc + vib.roll, -rollLimit, rollLimit);
     st.pitch = clamp(this.pitchBody + this.impactPitchOsc + vib.pitch, -D.pitchLimitRad, D.pitchLimitRad);
-    this.onBodyPose?.(st.roll, st.pitch);
+    this.onBodyPose?.(st.roll, st.pitch, surfTilt, roadChordPitch);
   }
 
   /** HUD/遥测（复用对象） */

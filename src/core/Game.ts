@@ -351,7 +351,8 @@ export class Game {
     this.drive.onImpact = (strength, x, y, z) => this.onImpact(strength, x, y, z);
     // V88.1 · dev-phys 刮擦回调（Drive.ts:671，av≤1.2 低速贴墙刮擦触发，s=scrapeFeedback 0..1）
     this.drive.onScrape = (s) => this.onScrape(s);
-    this.drive.onBodyPose = (roll, pitch) => this.car.applyWheelSuspension?.(roll, pitch);
+    this.drive.onBodyPose = (roll, pitch, surfTilt, chordPitch) =>
+      this.car.applyWheelSuspension?.(roll, pitch, surfTilt, chordPitch);
 
     this.menu = new Menu(
       {
@@ -489,7 +490,8 @@ export class Game {
     this.bindHalfWidthChange();
     this.drive.onImpact = (strength, x, y, z) => this.onImpact(strength, x, y, z);
     this.drive.onScrape = (s) => this.onScrape(s);
-    this.drive.onBodyPose = (roll, pitch) => this.car.applyWheelSuspension?.(roll, pitch);
+    this.drive.onBodyPose = (roll, pitch, surfTilt, chordPitch) =>
+      this.car.applyWheelSuspension?.(roll, pitch, surfTilt, chordPitch);
     // ⑤ 更新 profile / 机位 / 内饰视角 / 可见性入口
     this.profile = getVehicleProfile(carId);
     this.rig.setViewScale(this.profile.cameraScale ?? 1);

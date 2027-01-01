@@ -537,3 +537,29 @@
 - 真机 11 张截图（`audit/visual-scan-r13/`，联系表 `sheet_r13.jpg`）errors 0：沥青方格消失、路缘无涂鸦、Karussell 砖纹保留、压路肩/横跨内板/起点/盖路/冷杉/orbit 回归正常。
 - CI 视觉套件全量实跑（`NODE_PATH=…playwright@1.49.1 npm run test:visual`，`.qa/r13visual-final/`）**ALL PASS**：`gravel_pairs` / `gravel_sanity` / `visual_ab 6/6` / `chord_visual 5/5` / `road_lock 3/3` 全部 ok=true；另 `road_lock` flat 判别力自证 4/4。
 - 残留：`curbTier` 8.8 处 1.6→1.0（curbLongDrag −37.5%）暂未平滑，因与 `kerbWin` 多项 GT3 极端契约耦合，风险高于本轮收益；`tyreTemp` 冷热端热源把净加速度当摩擦功（滑行也升温）属既有标定契约，留待后续。
+
+## 18. R14 极端工况视觉—物理贴合与表面尺度一致性（2027-01-01）
+
+### 18.1 调研（3 个只读子 Agent + 数值/真机探针）
+
+- **P0 轮子脱拱/悬空/埋地**：`wheelSuspension.ts:23-30` 的参考基态 `qB=Euler(0,π,0)` 把轮心锁在**世界水平面**，而 `Drive.ts:1578,1590` 的 `st.roll/st.pitch` 已含 `surfTilt`（横坡+路缘）与 `chordPitchFor`（鼻尾路面弦俯仰）——车身本来就随路面倾斜，再拉回水平面等于反向抵消路面倾斜。真机 `r14_visual_shots/r14_side_kerb101.png` 后轮拱空洞透草地、`r14_side_kar_inner.png` 后轮半埋仅露灰弧/前轮悬空、`r14_chase_brake6745.png` 后轮银盘凸出后杠。
+- **护栏 UV 半幅重复**：`Track.ts:2044-2049` 四条 strip 全用默认 `u=0..1`，而 `armcoTexture`（`roadTexture.ts:459-526`）按整条 0.40m 梁设计（u=0 底缘泥带、u=0.5 单行螺栓孔）；上下半幅各贴满整图 ⇒ 泥带出现在梁中 y=0.63、孔成双排 y=0.53/0.73（4 孔/2m）。真机 `r14_track_armco_base.png` / `r13_kerb_fixed.png` 可见。
+- **砾石 UV 按列序**：`Track.ts:2830` 的 `ci/(nCol-1)` 使 s7330（2 列）横向 102.4px/m、s14150（3 列）内 42.7 / 外 67.4px/m（1.6× 拉伸、11.6 折点 2.4× 突变），与 `v=s/4`（64px/m）不等比。
+- **探针口径纠错（团队资产）**：子 Agent 的 `r14_visual_susp.mts` 轮心 Z 取 `-h[2]*S` 且漏乘 `root Ry(heading+π)`，故其 gap 与符号扫描对产品无效。按完整世界链 `Ry(heading+π)·Euler(pitch,π,roll)·pivot.position` + 产品真实 `basePos`（`wheelSuspension.ts:11`、`V800Adapter.ts:2449`）复算（`r14_susp_real.mts`）：R14(+,+) 在 5 工况全为最优或并列最优，验证符号正确。
+
+### 18.2 落地改动（均 0 tri / 0 DC、物理路径零改）
+
+| 项 | 改法 | 实测 |
+| --- | --- | --- |
+| 轮心参考基态随路面走（`wheelSuspension.ts` / `V800Adapter.ts` / `Drive.ts` / `Game.ts`） | `wheelSuspensionLocal(roll,pitch,basePos,surfTilt=0,chordPitch=0)`：`qB=Euler(chordPitch,π,surfTilt)`；`pivot.rotation=(−(pitch−chordPitch),0,−(roll−surfTilt))`；`Drive.onBodyPose` 增传 `(surfTilt, roadChordPitch)`，`Game.ts:354,492` 透传；默认参数逐位回退 R158 | 完整世界链四轮平均贴地误差：kerb93 `0.140→0.031`、kerb101 `0.128→0.029`、jump `0.080→0.030`、brake6745 `0.174→0.028`（−77%~−84%）；Karussell 横停极端态 `0.417→0.200`（−52%）；纯路面跟随 `pivot=basePos` 精确，混合工况四元数误差 `4.97e−16`；真机 A/B `sheet_r14_ab.jpg` 轮拱空洞/后轮埋地消失 |
+| 护栏梁 UV 半幅映射（`Track.ts:2044-2049`） | 下两带 `u 0→0.5`、上两带 `0.5→1` | 泥带只在底缘 y=0.43、螺栓孔单行落在 y=0.63（2 孔/2m）；真机 `r14fix_armco_base.png` / `r14fix_armco_modern.png` 目视确认；不动贴图与 fixture md5 |
+| 砾石 UV 物理尺度（`Track.ts:2830`） | `u=(|lat|−GRAVEL_INNER)/4` 与 `v=s/4` 同为 256px/4m=64px/m 等比 | 2 列/3 列/11.6 折点均 64px/m，无 1.6× 拉伸；`r14fix_gravel_7330.png` 颗粒等比；`road_detail.test.ts:647` 源码级断言同步 |
+
+- 新守卫：`tests/r14_visual_consistency.test.ts` **7 项**（含真实世界链极端工况四轮平均贴地误差 ≤0.06m 且优于 R158 的数值回归）。
+
+### 18.3 验证与残留
+
+- `npx tsc --noEmit` 0 错；`npx vitest run` **41 文件 387 全过**；`npm run build` 通过（4.95s）。
+- CI 全量视觉套件（playwright 1.49.1，`.qa/r14visual/`）**ALL PASS**：`visual_ab 6/6`、`chord_visual 5/5`、`road_lock 3/3`，errors 0。
+- 真机 13 张截图（`audit/visual-scan-r14/`，A/B 联系表 `sheet_r14_ab.jpg`）errors 0。
+- 本轮不做（进待办）：`curbTier` 8.8m 断崖（需放宽 `gt3_extreme.test.ts` 5 条契约断言，影子实测 377/380）；`tyreTemp` 滑行生热（200km/h 滑行 10s μ 仅 +0.58%，热标定受 3 条守卫锁定）；hood 机位米白内饰遮挡（A/B `#hoodcam=1.35,-2.9,0.8` 米白 65.21%→0.0% 但机盖出画，`1.28,-2.15,0.85` →21.38%，与 R65-G8 用户确认基线冲突，需用户拍板）。
