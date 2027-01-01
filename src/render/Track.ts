@@ -28,6 +28,7 @@ import {
   SHARP_STROKE_PX,
   armcoTexture,
   getAggregateDetailTextures,
+  getKarussellBrickDetailTextures,
   karussellConcreteTexture,
   roadTexture,
   shoulderTexture
@@ -1102,24 +1103,33 @@ export function kerbTexture(anisotropy = ROAD_TEX_ANISOTROPY): THREE.CanvasTextu
     const wr = KERB_WEAR_RADIUS_BASE + wear() * 14;
     const g = Math.floor(158 + wear() * 52);
     ctx.fillStyle = `rgba(${g},${g - 6},${g - 12},${(KERB_WEAR_ALPHA_BASE + wear() * 0.14).toFixed(3)})`;
-    ctx.beginPath();
     const ry = wr * (0.5 + wear() * 0.8);
-    ctx.ellipse(wx, wy, wr, ry, 0, 0, Math.PI * 2);
+    // V118 → R13 · 闭合环 → 两段长弧 → **不规则崩缺石屑 + 短直崩边**：
+    //   真机固定机位 `#cam=18100,6.8,0.75,18103,8.0,0.15,45` 下，V118 的 0.28π~0.72π
+    //   双弧在白块上读作「手写花体涂鸦」，低 alpha 椭圆在红块上读作「浅色波点」。
+    //   改用确定性 18 边形抖动轮廓（半径由 wx/wy/k/i 的三角函数派生，**不新增 wear()
+    //   调用** ⇒ wear LCG 序列逐位不变）模拟漆面剥落露底石屑；描边只取轮廓上 1~2 条
+    //   相邻短边（单边 2π/18=0.111π ≤0.12π），保留 KERB_WEAR_EDGE_ALPHA 与
+    //   SHARP_STROKE_PX 契约（「局部单点差 >40」仍由描边承载），不再出现长弧/圆环。
+    const N = 18;
+    const pts: Array<[number, number]> = [];
+    for (let k = 0; k < N; k++) {
+      const th = (k / N) * Math.PI * 2;
+      const jag = 0.74 + 0.36 * (0.5 + 0.5 * Math.sin(k * 2.7 + i * 1.9 + wx * 0.05));
+      pts.push([wx + Math.cos(th) * wr * jag, wy + Math.sin(th) * ry * jag]);
+    }
+    ctx.beginPath();
+    ctx.moveTo(pts[0][0], pts[0][1]);
+    for (let k = 1; k < N; k++) ctx.lineTo(pts[k][0], pts[k][1]);
+    ctx.closePath();
     ctx.fill();
-    // V118 · 闭合环 → 两段弧：`#cam=` 近景（1~2m）下 2px **闭合**椭圆描边读作「咖啡渍圆环」
-    //   （真机 `.qa/nr/v116/v117b_kerb_close.png`）。真实「露底石屑锐边」是断续的局部边缘、
-    //   不是完整圆。改成两段随机弧（长 0.28π~0.72π、起始角确定性派生），保留同一
-    //   strokeStyle/lineWidth ⇒ 「局部单点差 >40」仍由描边承载；角度由 i 派生、**不新增
-    //   wear() 调用** ⇒ wear LCG 序列逐位不变。
     ctx.strokeStyle = `rgba(120,112,104,${KERB_WEAR_EDGE_ALPHA.toFixed(3)})`;
     ctx.lineWidth = SHARP_STROKE_PX; // V99 · 磨损斑锐边描边拆常量（V98 起 2px；SHARP_STROKE_PX 独立于车辙暗线）
-    const a0 = Math.PI * (0.2 + ((i * 7) % 10) * 0.06);
-    const span = Math.PI * (0.28 + ((i * 3) % 5) * 0.11);
+    const e0 = (i * 5) % N;
     ctx.beginPath();
-    ctx.ellipse(wx, wy, wr, ry, 0, a0, a0 + span);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.ellipse(wx, wy, wr * 0.97, ry * 0.97, 0, a0 + span + Math.PI * 0.2, a0 + span + Math.PI * 0.2 + span * 0.75);
+    ctx.moveTo(pts[e0][0], pts[e0][1]);
+    ctx.lineTo(pts[(e0 + 1) % N][0], pts[(e0 + 1) % N][1]);
+    if (i % 3 === 0) ctx.lineTo(pts[(e0 + 2) % N][0], pts[(e0 + 2) % N][1]);
     ctx.stroke();
   }
 
@@ -1810,8 +1820,9 @@ export class Track {
        *   「无 map 只能用 vNormalMapUv」的情形不同，这里直接用 `vMapUv`）。
        * ⚠ 反照率走 shader 注入（`vMapUv * vec2(14/6, 8/6)`），法线走 `concMat.normalMap` 自带
        *   `repeat`（两者 uv 独立，互不覆盖）。
-       * ── V168 · 改读**进程内单例** `getAggregateDetailTextures()`（沥青路面也用它 ⇒ 共用同一份
-       * 烘焙，**不再各烘一份**：70,200 枚颗粒直写 ≈5ms × 2 + 2 份 512² GPU 纹理）。
+       * ── V168 · 改读**进程内单例**（不再各烘一份：70,200 枚颗粒直写 ≈5ms × 2 + 2 份 512² GPU 纹理）。
+       * ── R13 · 混凝土用 `getKarussellBrickDetailTextures()`（含 0.25m 砖缝），沥青用
+       *   `getAggregateDetailTextures()`（纯骨料、无砖缝）—— R12 共享单例导致方格铺满全沥青。
        * ⚠ 但**必须 clone 成自己的一对视图**再入台账，不能直接持有/ push 单例本身：
        *   单例是「**无所有者**」的进程内共享资源（与 `Landscape.getGroundDetailTextures()`
        *   同口径），任何实例的 `dispose()` 都不得销毁它。若把单例本体 push 进 `this.textures`，
@@ -1820,7 +1831,7 @@ export class Track {
        *   `clone()` 共享 `TextureSource`（`Texture.copy`：`this.source = source.source`）
        *   ⇒ **同一份 GL 纹理、不重复上传**，各自只持自己的 `repeat`/`offset`（clone 的 repeat
        *   初值 = 单例的 (1,1)，故混凝土与沥青互不覆盖）。 */
-      const concDetailShared = getAggregateDetailTextures(anisotropy);
+      const concDetailShared = getKarussellBrickDetailTextures(anisotropy);
       const concDetail = {
         map: concDetailShared.map.clone(),
         normal: concDetailShared.normal.clone()

@@ -2631,14 +2631,18 @@ describe('L · GT3 压路肩/压缘 完整车速×深度包络（V93 · 用户�
      *   断言 maxYaw 均有限且 <1.0（有界），并记录 kick 符号（负=压缘削弱横摆，非放大）。
      */
     const rows: string[] = [];
-    // ⚠ 数值即契约（审查 §七.6）：把 V93 实测 kick 四值写成窄带（下次物理微调会红）。
-    // 实测（V94 重跑复现，与审查 §4.6 锚一致）：−0.0078/−0.0770/−0.0429/−0.0283。
-    // 40km/h |kick|∈[0.000,0.02]、80∈[0.05,0.10]、120∈[0.02,0.07]、160∈[0.01,0.05]，全负。
+    // ⚠ 数值即契约（审查 §七.6）：把实测 kick 四值写成窄带（下次物理微调会红）。
+    // V94 旧值（8.4m 硬阶跃时代）：−0.0078/−0.0770/−0.0429/−0.0283。
+    // R13 · 8.4→8.85 路肩入口按 surface.ts 剖面连续化后重定标：
+    //   +0.00135/−0.03254/−0.01075/−0.00228（40km/h 速度门控下压缘踢击本应≈0，
+    //   旧 −0.0078 来自 8.4m 抓地硬阶跃的人为阻尼；80/120/160 仍为负=压缘削弱横摆，
+    //   阶跃消失后幅值收敛）。窄带：40 |kick|∈[0,0.01]、80∈[0.02,0.05]、
+    //   120∈[0.005,0.02]、160∈[0,0.01]。
     for (const [v, lo, hi] of [
-      [40, 0.0, 0.02],
-      [80, 0.05, 0.1],
-      [120, 0.02, 0.07],
-      [160, 0.01, 0.05]
+      [40, 0.0, 0.01],
+      [80, 0.02, 0.05],
+      [120, 0.005, 0.02],
+      [160, 0.0, 0.01]
     ] as ReadonlyArray<readonly [number, number, number]>) {
       const road = kerbProbe(0, v, 0.5, 0.5, 0.6);
       const kerb = kerbProbe(8.4, v, 0.5, 0.5, 0.6);
@@ -2647,15 +2651,16 @@ describe('L · GT3 压路肩/压缘 完整车速×深度包络（V93 · 用户�
       expect(Number.isFinite(kick)).toBe(true);
       expect(road.maxYaw).toBeLessThan(1.0);
       expect(kerb.maxYaw).toBeLessThan(1.0);
-      // 窄带契约：全负（压缘削弱横摆）+ |kick| 在实测带内
-      expect(kick).toBeLessThan(0);
+      // 窄带契约：≥80 全负（压缘削弱横摆），40 速度门控下近 0；|kick| 在实测带内
+      if (v > 40) expect(kick).toBeLessThan(0);
+      else expect(Math.abs(kick)).toBeLessThan(0.01);
       expect(Math.abs(kick)).toBeGreaterThanOrEqual(lo);
       expect(Math.abs(kick)).toBeLessThanOrEqual(hi);
       rows.push(`  ${v}km/h: roadYaw=${road.maxYaw.toFixed(4)} kerbYaw=${kerb.maxYaw.toFixed(4)} kick=${kick.toFixed(4)}（|kick|∈[${lo},${hi}]）`);
     }
     console.log(`[L-3] kerb 车速踢击 @压缘 8.4（相对 lat0 基线，窄带契约）:\n${rows.join('\n')}`);
     console.log(
-      `[L-3] 分析发现：kick 全为负（压缘削弱横摆响应，K-1/J-3 一致）；40km/h 速度门控下 |kick|≈0.008≈0；` +
+      `[L-3] 分析发现：≥80km/h kick 为负（压缘削弱横摆响应，K-1/J-3 一致）；40km/h 速度门控下 |kick|≈0；` +
         `「高速踢击更大（>0 且随速增）」假设被数据否定 —— 交主理人裁决（只报告，未改物理）`
     );
   });

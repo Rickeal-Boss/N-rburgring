@@ -695,7 +695,10 @@ export function karussellConcreteTexture(anisotropy: number): THREE.CanvasTextur
  * @returns `map` = 反照率乘子层（半刻度，着色器 ×2）；`normal` = 由**同一份**高度场烘出的
  *          切线空间法线层（反照率与法线同频同相，不会各说各话）。
  */
-export function karussellConcreteDetailTexture(anisotropy: number): {
+export function karussellConcreteDetailTexture(
+  anisotropy: number,
+  withBrickGrid = true
+): {
   map: THREE.CanvasTexture;
   normal: THREE.CanvasTexture;
 } {
@@ -782,13 +785,19 @@ export function karussellConcreteDetailTexture(anisotropy: number): {
    *   put() 9 宫格镜像 ⇒ 6m 周期无缝）；缝宽 2px ≈ 23mm、灰 128×0.72=92（凹槽暗线，
    *   同源高度场烘法线 ⇒ 缝自然带凹槽明暗）。确定性画线 **不消耗任何 rnd 流**（位置流/
    *   明度流记账不变）；放裂纹之后 ⇒ 缝为最强结构线（裂纹 1px 被缝覆盖段视为缝内碎裂）。
-   *   ⚠ 改此层必须重录 karussell detail fixture（road_detail md5 清单，DUMP_TEX 通道）。 */
-  const BRICK_PX = size / 24; // 21.33px = 0.25m
-  for (let i = 0; i < 24; i++) {
-    const y = Math.round(i * BRICK_PX);
-    put(0, y, size, 2, 92); // 横缝（全宽）
-    const x = Math.round(i * BRICK_PX);
-    put(x, 0, 2, size, 92); // 竖缝（全高）
+   *   ⚠ R13 · 本砖缝**只属于 Karussell 混凝土内板**：R12 曾把本函数整体作为共享骨料
+   *   单例供沥青复用，导致 0.25m 方格铺满全赛道沥青（真机 r12_start_chase /
+   *   r12_conifer_1100_orbit / r12_sued_2400_chase 可见）。现以 withBrickGrid 分家：
+   *   `getAggregateDetailTextures()`（沥青）走纯骨料 false，`getKarussellBrickDetailTextures()`
+   *   （内板）走 true，两份缓存互不污染。 */
+  if (withBrickGrid) {
+    const BRICK_PX = size / 24; // 21.33px = 0.25m
+    for (let i = 0; i < 24; i++) {
+      const y = Math.round(i * BRICK_PX);
+      put(0, y, size, 2, 92); // 横缝（全宽）
+      const x = Math.round(i * BRICK_PX);
+      put(x, 0, 2, size, 92); // 竖缝（全高）
+    }
   }
   /* ⑤ 均值归一化到 **128**（防远场整体亮度漂移；抖动的域本身已以 128 为中心 ⇒ k≈1.00）。
    * ⚠ 128 不是乘子 1.0：`NoColorSpace` 下 128/255 = 0.502，由着色器 `* 2.0` 还原。 */
@@ -895,11 +904,12 @@ function karussellConcreteNormalTexture(h: Uint8Array, size: number, anisotropy:
  *   `clone()`（`Texture.copy` 共享 `source` ⇒ 同一份 GL 纹理、clone 之间不重复上传）。
  */
 let sharedAggregateDetail: { map: THREE.CanvasTexture; normal: THREE.CanvasTexture } | null = null;
+let sharedKarussellBrickDetail: { map: THREE.CanvasTexture; normal: THREE.CanvasTexture } | null = null;
 
 /**
  * V168 · 骨料细节图**进程内单例**（512² 乘子 + 512² 切线空间法线，世界 6m 见方 = 11.7mm/texel）。
- * 混凝土（`concMat`，V167）与沥青（`roadMat`，V168）共用**同一份**烘焙结果：
- * 两处需要的都是「各向同性细骨料」，没有方向性内容，语义相同。
+ * R13 · 本单例为**纯各向同性细骨料**（无砖缝/无方向性结构线），专供沥青 `roadMat`：
+ * R12 曾误把 Karussell 0.25m 砖缝网格烘进本单例，令全赛道沥青出现方格。
  * 各材质用 `normal.clone()` 各自持 repeat（clone 共享 `TextureSource` ⇒ 不重复上传 GPU）。
  * 只烘一次：70,200 枚颗粒的像素直写 ≈5ms（不是 fillRect 路径）。
  */
@@ -907,6 +917,17 @@ export function getAggregateDetailTextures(anisotropy: number): {
   map: THREE.CanvasTexture;
   normal: THREE.CanvasTexture;
 } {
-  if (sharedAggregateDetail === null) sharedAggregateDetail = karussellConcreteDetailTexture(anisotropy);
+  if (sharedAggregateDetail === null) sharedAggregateDetail = karussellConcreteDetailTexture(anisotropy, false);
   return sharedAggregateDetail;
+}
+
+/** R13 · Karussell 混凝土内板专用细节单例（在纯骨料上叠 0.25m 砖缝网格，含同源法线凹槽）。 */
+export function getKarussellBrickDetailTextures(anisotropy: number): {
+  map: THREE.CanvasTexture;
+  normal: THREE.CanvasTexture;
+} {
+  if (sharedKarussellBrickDetail === null) {
+    sharedKarussellBrickDetail = karussellConcreteDetailTexture(anisotropy, true);
+  }
+  return sharedKarussellBrickDetail;
 }

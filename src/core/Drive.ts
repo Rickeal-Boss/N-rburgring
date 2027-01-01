@@ -66,7 +66,12 @@ export function roadVibFor(s: number, latAbs: number, speedKmh: number): { roll:
   const V = FREE_BODY_ROAD_VIB;
   // 表面粗糙度包络：路缘带（7.5→8.8，硬而规则，权重 0.7）+ 砾石带（8.8→9.8，松散满幅）
   const kerbK = latAbs >= 7.5 && latAbs < 8.8 ? clamp((latAbs - 7.5) / (V.kerbFullLat - 7.5), 0, 1) * V.kerbWeight : 0;
-  const gravelK = latAbs >= 8.8 ? clamp((latAbs - 8.8) / (V.gravelFullLat - 8.8), 0, 1) : 0;
+  // R13 · 8.8m 悬挂连续性：旧式路缘 8.8⁻ roughK=0.70 → 砾石 8.8⁺=0（振动 1.02° 瞬时消失），
+  //   砾石起点接 kerbWeight 再线性爬到 1.0（gravelFullLat 9.8 锚点仍 1.0、路缘 7.5~8.8 逐位不变）。
+  const gravelK =
+    latAbs >= 8.8
+      ? V.kerbWeight + (1 - V.kerbWeight) * clamp((latAbs - 8.8) / (V.gravelFullLat - 8.8), 0, 1)
+      : 0;
   const roughK = Math.max(kerbK, gravelK);
   const vK = clamp(speedKmh / V.speedRefKmh, 0, 1); // 0→~50km/h 线性到满；静止无
   const env = roughK * vK;
@@ -958,11 +963,15 @@ export class Drive {
     // ⚠ 只降后轴抓地**目标**，不动 shoulderFactor/μ、不动 shoulderDragDecel、不动恢复 τ；
     //    既有摩擦圆 / 灵魂 12 / 路缘破坏 / 1.1g 纵向铁律逐位不变（测试 I / J 契约）。
     //    lateral 为步进前横向偏移（本步 0 段已算好，位于 8.4 判定可用作用域内）。
+    const latAbs = Math.abs(lateral);
+    // R13 · 路肩入口连续化（与 track/surface.ts:482 的 8.4→8.85 剖面过渡同窗）：
+    //   旧式 `latAbs > 8.4` 硬开关令 200km/h 满刹跨 8.399→8.401 单步 ax 骤降 2.897m/s²
+    //   (−25.2%)、gripLat −14.0%，而表面高度/滚阻在该段均连续。按 0.45m smoothstep
+    //   渐入后 ≤8.4 与 ≥8.85 两端锚点逐位不变，中间无阶跃。
+    const shoulderBlend = smoothStep01(SHOULDER_START_LAT, SHOULDER_START_LAT + 0.45, latAbs);
     const gripTarget = input.handbrake
       ? D.driftGripFloor
-      : Math.abs(lateral) > SHOULDER_START_LAT
-        ? shoulderRearGripAt(Math.abs(lateral))
-        : 1;
+      : 1 - shoulderBlend * (1 - shoulderRearGripAt(latAbs));
     // V73 漂移细化：甩尾（slip 高）时后轴抓地恢复变慢（τ 随 slip 增大至
     // gripRecoverTau·(1+slipRecoverSlowK)）——车保持甩尾姿态稍久、渐进回稳，不瞬间咬合。
     const slipAbs = Math.abs(st.slip);
@@ -971,15 +980,14 @@ export class Drive {
     st.rearGrip = damp(st.rearGrip, gripTarget, 1 / (input.handbrake ? D.gripDecayTau : recoverTau), dt);
 
     /* ── 3. 横向：yawRate = v·tan(δ)/L，摩擦圆钳 |v·yawRate| ≤ μg ─────── */
-    const latAbs = Math.abs(lateral);
-    const onShoulder = latAbs > 8.4;
     // V21 砾石抓地深度渐变：|lateral| 8.4→0.86 .. 砾石带外缘(gravelOuter(s))→0.72，路面恒 1.0。
     // 现代径流弯砾石带加宽（外缘 13.5）⇒ 抓地随深度滑到带外缘；急弯砾石带外缘 11.1。
     // 跑宽上砾石（弯道外侧跑偏区）抓地随深度线性下滑，真正付出抓地代价。
+    // R13 · 用 shoulderBlend 把 8.4→8.85 的入口渐入，≤8.4 恒 1、≥8.85 与旧式逐位相同。
     const gOuter = gravelOuter(s);
-    const shoulderFactor = onShoulder
-      ? D.shoulderGrip - (D.shoulderGrip - D.gravelGripFloor) * clamp((latAbs - 8.4) / (gOuter - 8.4), 0, 1)
-      : 1;
+    const shoulderRaw =
+      D.shoulderGrip - (D.shoulderGrip - D.gravelGripFloor) * clamp((latAbs - 8.4) / (gOuter - 8.4), 0, 1);
+    const shoulderFactor = 1 - shoulderBlend * (1 - shoulderRaw);
     const mu =
       D.tyreMu *
       shoulderFactor *
@@ -1120,7 +1128,9 @@ export class Drive {
     //   路肩/砾石带（>8.4）brakeMax = min(1.1g, μ·g)（μ 已含 shoulderFactor 砾石衰减）。
     //   手刹经 :1123 min(handbrakeDecel, longAvail) 自动同步；driveAvail 不动（横向抓地
     //   本就走砾石 μ）。R7「满刹吸收」断言口径随之更新（slip 项不再被 1.1g 预算吸收）。
-    const brakeMax = latAbs > 8.4 ? Math.min(D.brakeDecelMs2, mu * GRAVITY) : D.brakeDecelMs2;
+    // R13 · 同 shoulderBlend 渐入制动上限：≤8.4 恒 D.brakeDecelMs2、≥8.85 与旧式逐位相同。
+    const brakeMax =
+      D.brakeDecelMs2 - shoulderBlend * (D.brakeDecelMs2 - Math.min(D.brakeDecelMs2, mu * GRAVITY));
     const longAvail = Math.sqrt(Math.max(0, brakeMax * brakeMax - latUse * latUse));
     const driveAvail = Math.sqrt(Math.max(0, gripLat * gripLat - latUse * latUse));
     // V3 起步扭矩爬坡：0→12km/h 驱动极限从 90% 线性爬满（重车起步沉稳不窜，

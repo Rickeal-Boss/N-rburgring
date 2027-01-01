@@ -912,10 +912,11 @@ describe('V104 · 像素守卫基准 md5 清单（防基准被整体替换 · �
     //   fixture 都必须走 CI dump 通道重出（`DUMP_TEX=<mesh> npm run test:visual`）。
     //   ⚠ `detail_shadow_kerb.png` **未同步重出**（仓内无生成器，V103 外部沙箱产物不可复现）
     //   ⇒ A_detail 的 delta 语义从「纯细节量」变宽为「细节量 + 去饱和色差」，仍是下界判据。
-    // V118 · kerb 磨损斑「闭合环 → 两段弧」后重出（与 armco 同一处 V95 手法；近景 2px
-    //   闭合椭圆读作咖啡渍圆环）。贴图域对照（新 vs shadow）：max 108→104、gt8 99.8%
-    //   ⇒ A_detail 的 `gt8≥0.9% ∧ max≥45` 仍安全。
-    'detail_v102_base_kerb.png': ['402c48efa86b2fe6d6b5c5914da2a981', 64742],
+    // V118 → R13 · kerb 磨损斑「闭合环 → 两段弧 → 不规则崩缺石屑 + 短直崩边」后重出
+    //   （真机近景长弧读作手写花体、椭圆读作浅色波点；CI 同版 playwright 1.49.1 dump 通道）。
+    //   V95 契约常量/描边宽与 wear LCG 调用序列逐位不变 ⇒ A_detail 的
+    //   `gt8≥0.9% ∧ max≥45` 仍由去饱和红漆 + 短崩边承载。
+    'detail_v102_base_kerb.png': ['a063f7b829e8dfdfd096ee99605e77ad', 62430],
     'detail_shadow_shoulder.png': ['a6a1f73bc67ed38b52c1b0e609ea41f0', 383550],
     'detail_shadow_armco.png': ['ca7ea9b9ea3b8f1c386006ee12ada48e', 43405],
     'detail_shadow_kerb.png': ['eb3e8fb08094e5f9a3845ddff191f98b', 29105]

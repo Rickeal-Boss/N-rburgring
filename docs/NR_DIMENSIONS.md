@@ -509,3 +509,31 @@
 - 真机 9 张截图（`audit/visual-scan-r12/`，联系表 `sheet_r12.jpg`）errors 0：砖纹生效、横跨内板姿态正常无假起飞、压路肩 side 轮子竖直、起点/盖路/冷杉/orbit 全部回归正常。
 - **既有问题登记（非 R12 引入，R10 代码 stash 复现）**：真机探针脚本在「place(phase='paused')→恢复 running→autodrive」长序列下 rAF 链会静默断（无 pageerror，waitFrames 永挂）；绕过 = 单帧等待 + paused 大步数手动 step（本轮截图脚本已按此写）。未来如做自动化回归需先修 Loop/Game 的 paused→running 路径。
 - 残留：横跨内板 air 已清零但攀爬起步 2~3 帧仍有剥离残差（latRate 单帧差分噪声，vy<1.3 贴地不触发）；200km/h 压缘 maxVy 2.26 属 H/B 标定行为（不动）；空中油门实测 Δv≤1.1km/h 可忽略；tyreTemp 冷热端拟真瑕疵（低优先级）。
+
+## 17. R13 路面连续性 + 沥青方格回归修复 + 路缘去涂鸦 + CI 视觉基准重烘（2027-01-01）
+
+### 17.1 调研结论（3 个只读子 Agent + 数值/真机探针）
+
+- **§16.3「paused→running rAF 断链」证伪（探针脚本问题，产品无 bug）**：`/workspace/audit/research/r13_pause_probe.mjs` 实测 `rafCalls=rafCompletes=218`、throws/pageerror=0、`loop.running=true`、Esc 暂停 5 帧 s 不变→恢复+KeyW 10 帧 +19.9m、autodrive s +82.1m。真因 = `r12_mini.mjs:13-21` 的 5s `Promise.race` 按 60fps 假设计数 rAF（swiftshader 实测 2.12~3.18s/帧）+ `:40` `phase='running'` 被 `:41` `place()`（重置 paused）覆盖；`src/core/Loop.ts:30,40` 仅 `!running` 退出、否则无条件续排 rAF。⇒ §16.3 原「先修 Loop/Game paused→running」条目撤销，改按 renderer frame 轮询并给足超时。
+- **8.4m 路肩入口硬阶跃**：`Drive.ts` 旧 `latAbs>8.4` 开关与 `surface.ts:482` 的 8.4→8.85 连续剖面不符；200km/h 满刹跨 8.399→8.401 单步 `ax −11.482→−8.586`（Δ −2.897m/s²、−25.2%）、`gripLat −14.0%`，同期 `shoulderDrag` 0→0.003、高差 ≤0.007m 均连续。
+- **8.8m 悬挂断崖**：`roadVibFor` 路缘 8.8⁻ roughK=0.70 → 砾石 8.8⁺=0，roll 0.01777rad→0（1.02° 瞬时消失），9.8 才回 1.0。
+- **R12 引入的视觉回归**：`karussellConcreteDetailTexture()` 的 0.25m 砖缝网格经 `getAggregateDetailTextures()` 单例泄漏到全部沥青（`r12_start_chase` / `r12_conifer_1100_orbit` / `r12_sued_2400_chase` 肉眼可见方格）；另有 V118 路缘 0.28π~0.72π 双弧在近景读作「手写花体」，低 alpha 椭圆在红段读作「浅色波点」（`audit/research/r13_visual_kerb_close.png`）。
+
+### 17.2 落地改动
+
+| 项 | 改法 | 实测 |
+| --- | --- | --- |
+| 沥青方格回归修复（`roadTexture.ts` / `Track.ts`） | `karussellConcreteDetailTexture(anisotropy, withBrickGrid=true)` 以布尔分家；`getAggregateDetailTextures()` 走纯骨料 `false` 供 `roadMat`，新增 `getKarussellBrickDetailTextures()` 走 `true` 供 `concMat`（含同源法线凹槽） | 固定机位 `gy 7.911→4.125`、`hf(\|Δ\|>6) 11.41%→3.03%`（全关细节 0.542/0.006%）；Karussell 内板 hood `mean 104.75→104.68 / std 51.09→51.24` 砖纹保留；0 tri / 0 DC |
+| 路缘去涂鸦（`Track.ts:1098-1138`） | 30 处磨损斑由「光滑椭圆 + 两段 0.28π~0.72π 弧」改为确定性 18 边形崩缺石屑 + 1~2 条相邻短直崩边（单边 0.111π≤0.12π）；`wear()` 调用序列逐位不变，`KERB_WEAR_RADIUS_BASE/ALPHA_BASE/EDGE_ALPHA`、`SHARP_STROKE_PX` 契约不动 | 固定近景 `r13_kerb_fixed.png` 花体弧/波点消失；CI 同版渲染器（playwright 1.49.1）重录 `detail_v102_base_kerb.png` md5 `a063f7b8…`（62430B）；A_detail `gt8=3.7818% max=126.7`、D_v104 `=0` 全绿 |
+| 8.4m 路肩入口连续化（`Drive.ts`） | `shoulderBlend=smoothStep01(8.4,8.85,latAbs)`（与 surface 剖面同窗）渐入 `gripTarget` / `shoulderFactor` / `brakeMax`；≤8.4 与 ≥8.85 锚点逐位不变 | 满刹 Δax(8.399→8.401) **−2.897→−0.0032 m/s²**；8.849→8.851 Δax −0.0023；L-3 窄带按新实测重定标 `+0.00135/−0.03254/−0.01075/−0.00228`（40km/h 速度门控下踢击本应≈0） |
+| 8.8m 悬挂连续化（`Drive.ts:69`） | `gravelK` 起点接 `V.kerbWeight=0.70`，9.8 仍 1.0；路缘 7.5~8.8 逐位不变 | 8.7999→8.8001 roll `0.0177744→0.0177766`（Δ 2.13e−6），原 1.02° 瞬时消失清零 |
+| `road_lock` 基准重烘（`tests/visual/fixtures/road_v112_256x220.png`） | 全量 CI 视觉套件首跑暴露：基准停留在 V112，而 V169/V170 已改 `roadTexture()` 反照率（gt8=5.6676%、max=181.3 越界）。用已验证与 CI 逐位一致的 playwright 1.49.1 走官方 `ROAD_LOCK_FORCE=1` 通道重烘 | 新基准 md5 `77efd907…`（67365B）；normal 3/3（gt8=0%、max=0）、flat 判别力自证 4/4（mean=6.6854）全过；CI 常态无 bootstrap env，护栏未关闭 |
+
+- 新守卫：`tests/r13_surface_continuity.test.ts` **5 项** + `gt3_extreme.test.ts` L-3 窄带重定标；`road_detail.test.ts` kerb fixture md5 同步。
+
+### 17.3 验证与残留
+
+- `npx tsc --noEmit` 0 错；`npx vitest run` **40 文件 380 全过**；`npm run build` 通过（7.22s）。
+- 真机 11 张截图（`audit/visual-scan-r13/`，联系表 `sheet_r13.jpg`）errors 0：沥青方格消失、路缘无涂鸦、Karussell 砖纹保留、压路肩/横跨内板/起点/盖路/冷杉/orbit 回归正常。
+- CI 视觉套件全量实跑（`NODE_PATH=…playwright@1.49.1 npm run test:visual`，`.qa/r13visual-final/`）**ALL PASS**：`gravel_pairs` / `gravel_sanity` / `visual_ab 6/6` / `chord_visual 5/5` / `road_lock 3/3` 全部 ok=true；另 `road_lock` flat 判别力自证 4/4。
+- 残留：`curbTier` 8.8 处 1.6→1.0（curbLongDrag −37.5%）暂未平滑，因与 `kerbWin` 多项 GT3 极端契约耦合，风险高于本轮收益；`tyreTemp` 冷热端热源把净加速度当摩擦功（滑行也升温）属既有标定契约，留待后续。
