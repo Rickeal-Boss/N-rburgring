@@ -3,7 +3,7 @@
  *
  * 背景（R6 实测定罪）：
  *   - 外部壳轮 wheel-l/r.glb 是**整轮**（含轮毂窗 + 由 R64 顶点色染黑的外圈胎面），
- *     不是旧注释所称的「轮圈单件」。四轮各 ~4.6万顶点 / 7.5万三角，几何沿 X（轴）
+ *     不是旧注释所称的「轮圈单件」。四轮 R11 减面后 ~1.5万三角（原 7.5万级，gltf-transform simplify，外观 A/B 零损失），几何沿 X（轴）
  *     薄、沿 YZ 满 360° 完整分布。
  *   - 程序化胎「轮胎 fl..rr」是实心鼓 lathe（含两枚满盘帽面，半径 0.382）——只在
  *     外部壳未就绪时兜底。
@@ -11,9 +11,9 @@
  *     一片从胎面戳出的合金亮片（v3/v4 截图）。R6 修：tire 不再 kept。
  *
  * 本测试锁三件事：
- *   1. wheel-l/r.glb 的几何规模与完整性（>4万顶点、X 向最薄、YZ 半径覆盖满 360°）。
+ *   1. wheel-l/r.glb 的几何规模与完整性（R11 减面后 >8千顶点、X 向最薄、YZ 半径覆盖满 360°）。
  *   2. V800Adapter 的 kept 表达式不再含 `id === 'tire'`，且 tire 材质不再被改 side。
- *   3. manifest 的 wheel tri 与 GLB 顶点数口径一致（防资产被替换成空壳）。
+ *   3. manifest 的 wheel tri 与 GLB 顶点数口径一致（防资产被替换成空壳或旧高模回退）。
  */
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
@@ -68,14 +68,16 @@ describe('R6 壳轮/程序化胎可见性契约', () => {
   ];
 
   for (const [fn, idx, name] of files) {
-    it(`${name}: 整轮几何完整（>4万顶点、X 向最薄、YZ 满 360°）`, () => {
+    it(`${name}: 整轮几何完整（R11 减面后 >8千顶点、X 向最薄、YZ 满 360°）`, () => {
       const { json } = readGlbJson(resolve(CARS, fn));
       expect(json.meshes[idx].name).toBe(name);
       const tri = manifest.tri[name];
-      expect(tri).toBeGreaterThan(70000); // 7.5万级整轮，不是小轮圈
+      // R11 资产减面：壳轮 7.5万级 → 1.5万级（gltf-transform simplify ratio 0.2，四机位
+      // A/B 视觉零损失）；阈值同步收紧（整轮完整几何，不是小轮圈）。
+      expect(tri).toBeGreaterThan(10000);
       const p = positions(resolve(CARS, fn), idx);
       const n = p.length / 3;
-      expect(n).toBeGreaterThan(40000);
+      expect(n).toBeGreaterThan(8000);
       let xmin = Infinity, xmax = -Infinity, ymin = Infinity, ymax = -Infinity, zmin = Infinity, zmax = -Infinity;
       const sectors = new Array(8).fill(0);
       let rmax = 0;

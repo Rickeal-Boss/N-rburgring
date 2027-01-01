@@ -2082,20 +2082,21 @@ export const V800_MATERIAL_INSTANCE_BUDGET = 83;
  * 车模 tri **可见口径**红线（= 渲染器 `info.render.triangles` 口径）。
  * R44 授权抬高（BRIEF §一「预算红线全部可抬，唯一硬约束=运行时不掉帧」）：
  * 程序化基线实测 ~79.8k；外部壳就绪后 = 内饰可见部分 + 外部壳
- * （manifest 口径：v800 body 1,181,310 + 4 轮 ~322,838 ≈ 1.50M，
- *  外壳 5 DC 共用 1 材质）。红线 = 内饰 ~20k + 外壳 1.55M（留 5% 余量）。
+ * （manifest 口径：R11 减面后 v800 body 405,923 + glass 28,173 + 4 轮 ~61,059 +
+ *  灯组 ~42k + 程序化基线 ~100k ≈ 0.64M）。红线 = 实测可见 ~0.62M × 1.15 余量。
  */
-export const V800_VISIBLE_TRI_BUDGET = 1_650_000;
+export const V800_VISIBLE_TRI_BUDGET = 780_000;
 
 /**
  * 车模 tri **全树 #assembled 口径**（含 `visible=false` 的备选/占位几何，
  * InstancedMesh 按 count 计倍）红线。
- * R44 授权抬高：程序化基线 ~99.9k + 外部壳 ~1.50M（body 1,181,310 + 轮 322,838，
- * manifest tri 台账）≈ 1.60M，取 1.70M 留余量。外部壳未装载（回退态）时实际
- * 远低于红线 —— 红线的意义是「外壳在场时 CI 也不红」，实际数字以
- * window.__r44Shell + perfhud 台账为准。
+ * R44 授权抬高：程序化基线 ~99.9k + 外部壳（body 1,181,310 + 轮 322,838，manifest
+ * tri 台账）≈ 1.60M，取 1.70M 留余量。外部壳未装载（回退态）时实际远低于红线。
+ * R11 资产减面（gltf-transform simplify：body 966k→406k / glass 188k→28k / 轮 304k→61k，
+ * 四机位 A/B 视觉零损失）后全树 ~0.65M ⇒ 红线同步收紧到 0.85M（留 ~30% 余量，
+ * 防未来资产回退成高模而守卫仍绿）。
  */
-export const V800_ASSEMBLED_TRI_BUDGET = 1_700_000;
+export const V800_ASSEMBLED_TRI_BUDGET = 850_000;
 
 /**
  * 同参材质实例判定：**全量**渲染参数签名。

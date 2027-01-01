@@ -55,18 +55,18 @@
   "mr": "mr.png"
  },
  "tri": {
-  "body": 966484,
-  "totalSource": 1499912,
-  "wheel-fl": 76983,
-  "wheel-fr": 76500,
-  "wheel-rl": 74747,
-  "wheel-rr": 75291
+  "body": 405923,
+  "totalSource": 537224,
+  "wheel-fl": 15395,
+  "wheel-fr": 15299,
+  "wheel-rl": 15308,
+  "wheel-rr": 15057
  },
  "bridgeTriangles": 0,
  "generator": "r44_bake.py",
  "semantic": {
   "glass": {
-   "tri": 187838,
+   "tri": 28173,
    "parts": [
     9,
     5,
@@ -86,5 +86,5 @@
    ]
   }
  },
- "bodyTri": 966484
+ "bodyTri": 405923
 }

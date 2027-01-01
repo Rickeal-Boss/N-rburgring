@@ -21,7 +21,7 @@
  *     才重打包」的防御（对 master 是 no-op，见 loadWheelHubHi 内注）。
  *
  * 预算评估（为何默认 OFF）：
- *   V800_VISIBLE_TRI_BUDGET = 1,650,000（V800Adapter.ts:1928），当前递交 ~1,505,043
+ *   V800_VISIBLE_TRI_BUDGET = 780,000（R11 收紧，见 V800Adapter.ts），车辆链路减面后 ~0.62M
  *   （headroom ~8.8%）。母版 ×4 轮 = 1,500,000 × 4 = **+6,000,000 tri** ⇒ 远超预算
  *   （~455%），核显 vertex throughput ~100-300 Mtri/s 顶点饱和 ⇒ 预估 5-15 fps，**破 P0**。
  *   故：
