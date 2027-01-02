@@ -209,6 +209,29 @@ export const DRIVE_MODEL = {
   gripRecoverTau: 0.45,
   /** 手刹减速度 m/s²（受摩擦圆钳制） */
   handbrakeDecel: 9,
+  /**
+   * R20 · 手刹真实化（后轴抱死 ≠ 全车满刹）：手刹只锁后轴 ⇒ 减速度上限 = 后轴载荷占比 ×
+   * 滑动附着 μ（mu 已含路面/路肩/胎温），并沿车头方向投影 cos(slip)（车尾横甩时后轮滑动方向
+   * 偏斜、纵向制动分量下降 ⇒ 漂移中保速）。旧式固定 9 m/s²（0.92g 全车满刹）低速/砾石/漂移
+   * 均不合物量；handbrakeDecel 9 仍作硬上限键保留。
+   */
+  handbrakeRearLoadFrac: 0.45,
+  /**
+   * R20 · 飘移轮胎侧滑阻尼（用户：飘移轮胎阻尼过小）：侧滑角越大橡胶横向刮擦耗散越强。
+   * slipScrubK × μ·g × smoothStep(|sin(slip)|, 0.04, 0.25)（≈0.3g @30° 满量级）；
+   * 只在明显侧滑区生效，正常驾驶 |sin(slip)|≤0.04 ⇒ 恒 0（制动/加速/转弯半径逐位不变）。
+   */
+  slipScrubK: 0.35,
+  slipScrubStart: 0.04,
+  slipScrubFull: 0.25,
+  /**
+   * R20 · 飘移轮胎自回正横摆阻尼：车头受后轴侧向力回摆向速度方向（yawTarget += K·rearGrip²·slip，
+   * 随后被 yaw 上限 cap 钳制）。只在 |slip|>0.08 渐入且低速渐出（<30km/h）；乘 rearGrip²：
+   * 手刹锁后轴(0.32)时 ≈0.10 倍几乎不干预甩尾、松手刹抓地恢复后（0.8²=0.64）强回正不突然咬合。
+   */
+  slipAlignYawK: 1.6,
+  slipAlignStart: 0.08,
+  slipAlignFull: 0.3,
   /** 电子限速 240 km/h（VEHICLE.maxSpeedKmh=240，R16 · 注释与常量对齐，旧写 200 为笔误） */
   maxSpeedMs: VEHICLE.maxSpeedKmh / MS_TO_KMH,
   /** 倒车限速 50 km/h（V73 用户指令「R 档后退速度限制为 50」；倒车也按电子限速口径钳制） */
@@ -323,6 +346,15 @@ export const DRIVE_MODEL = {
   railBounceTau: 4,
   /** 反弹横向速度上限 m/s（防高速撞墙瞬移） */
   railBounceMax: 3.5,
+  /**
+   * R20 · 贴墙接触「车头对齐护栏切向」恢复率（1/s）：硬钳接触帧 heading 向护栏切向
+   * （headingOffset→0）指数收敛，限速 railAlignMaxRate。物理依据：车角顶住护栏后，
+   * 墙法向力经前/后角点形成回正横摆力矩，把车头挤正沿墙滑行（真实撞墙不会「斜插卡死」）。
+   * 只作用接触帧；对齐后 |headingOffset| 稳态 ≈ |yawRate| / railAlignK（≤0.15 rad）。
+   */
+  railAlignK: 6,
+  /** R20 · 贴墙对齐角速度上限 rad/s（防单帧甩头；6×0.15=0.9 常态低于此值） */
+  railAlignMaxRate: 1.4,
   /** 碰撞事件冷却 s（防 120Hz 每步触发） */
   impactCooldown: 0.35,
   /**
@@ -857,6 +889,11 @@ export class Drive {
   halfWidthM: number = CAR_HALF_WIDTH_MAX;
   /** V88 P0-2 贴墙钳停：护栏持续接触累计 s（getter 只读，Game 读：>0.35 ⇒ 停轮） */
   private _railContactTime = 0;
+  /**
+   * R20 · 上一帧是否处于护栏硬钳接触：撞击反馈只在「新接触」（或持续接触但法向撞速
+   * >1.2 m/s）触发，避免贴着墙每 0.35s 冷却到期就重复触发一次撞击/反弹（旧行为）。
+   */
+  private _railHardContact = false;
   /** 护栏持续接触累计 s（只读；Game 用 railContactTime>0.35 ⇒ wheelSpeed=0 停轮） */
   get railContactTime(): number {
     return this._railContactTime;
@@ -977,6 +1014,7 @@ export class Drive {
     this.vibDist = 0; // 传送重置振动相位（连续性对感知无碍，测试可复现）
     this.latBounce = 0; // V73 撞墙反弹复位
     this._railContactTime = 0; // V88 P0-2 贴墙钳停复位（传送/R 复位后不残留停轮）
+    this._railHardContact = false; // R20 · 硬钳接触记忆复位（传送后首次贴墙按新接触触发撞击）
     this._wallLocked = false; // V89 贴墙锁死复位（传送/R 后不残留停轮）
     this._scrapeFeedback = 0; // V88.1 刮擦反馈复位
     this._lastImpactStrength = 0; // V88.1 撞击强度复位
@@ -1160,6 +1198,14 @@ export class Drive {
     const util = Math.min(1, Math.abs(st.yawRate * v) / gripLat);
     const soften = 1 - 0.04 * clamp((util - 0.85) / 0.15, 0, 1);
     yawTarget *= soften;
+    // R20 · 飘移轮胎自回正横摆阻尼：后轴侧向力把车头向速度方向回摆（+K·rearGrip·slip），
+    // 只在明显侧滑区(|slip|>0.08)渐入且低速渐出；正常驾驶 slope=0 ⇒ 逐位不变。
+    const driftGate = smoothStep01(D.slipAlignStart, D.slipAlignFull, Math.abs(st.slip));
+    if (driftGate > 0) {
+      const alignYaw =
+        D.slipAlignYawK * st.rearGrip * st.rearGrip * st.slip * driftGate * clamp(speedKmh / 30, 0, 1);
+      yawTarget = clamp(yawTarget + alignYaw, -cap, cap);
+    }
     // H2 飞坡空中转向削弱：腾空时轮胎离地无侧向抓地，横摆权威大降（0.2×）。
     //   · 保留角动量：下方 damp（yawResponseTau≈0.07s）是一阶滞后逼近 target，
     //     故 yawRate 不瞬跳，只平滑衰减到削弱后的 target（惯性保留）。
@@ -1245,7 +1291,12 @@ export class Drive {
         a -= brakeDecel;
       } else a -= D.reverseAccelMs2; // 停稳后同键转倒车
     }
-    if (input.handbrake) a -= dir * Math.min(D.handbrakeDecel, longAvail);
+    if (input.handbrake) {
+      // R20 · 手刹真实化：只锁后轴 ⇒ 减速度受后轴载荷 × 滑动 μ 限制（mu 含路面/路肩/胎温），
+      // 并沿车头方向投影 cos(slip)（横甩时后轮滑动方向偏斜 ⇒ 纵向制动分量下降）。
+      const hbRear = mu * GRAVITY * D.handbrakeRearLoadFrac * Math.abs(Math.cos(st.slip));
+      a -= dir * Math.min(D.handbrakeDecel, hbRear, longAvail);
+    }
     const drag = 0.5 * D.airDensity * D.dragCd * D.frontalAreaM2 * v * v;
     const roll = D.rollCrr * D.massKg * GRAVITY;
     if (dir !== 0) {
@@ -1269,7 +1320,15 @@ export class Drive {
       //   brakeDecel 上限；滑行时按预算外同额叠加，量级 ≤0.2 m/s²）；
       //   gravelDepth=0（路面）或 slip=0 ⇒ 恒 0，路面/直线基线逐位不变；左右镜像恒等。
       const gravelSlipDrag = gravelDepth * Math.abs(Math.sin(st.slip)) * 1.4 * speedK;
+      // R20 · 飘移轮胎侧滑阻尼（全路面）：侧滑角越大横向刮擦耗散越强（旧式仅砾石有侧滑擦地，
+      // 沥青甩尾不掉速 = 轮胎阻尼过小/滑冰感）。仅明显侧滑区渐入，正常驾驶（slip≈0）恒 0。
+      const slipScrub =
+        D.slipScrubK *
+        mu *
+        GRAVITY *
+        smoothStep01(D.slipScrubStart, D.slipScrubFull, Math.abs(Math.sin(st.slip)));
       const shoulderDrag = shoulderDragDecel(latAbs, speedKmh) + gravelSlipDrag;
+      a -= dir * slipScrub;
       a += brakeDecel - Math.min(brakeDecel + shoulderDrag, BRAKE.absMaxDecel);
     }
 
@@ -1295,6 +1354,12 @@ export class Drive {
       vNext * dir <= 0
     ) {
       vNext = 0; // 滑行阻力不把车推过零点
+    }
+    // R20 · 手刹静态保持：手刹是制动保持，不把车推过零点（旧式把 handbrake 排除在归零钳制外，
+    // 0 速附近反复反向 ±0.1~0.2 m/s 振荡）；静止 + 手刹 ⇒ 恒 0（等同驻车制动）。
+    if (input.handbrake) {
+      if ((v > 0 && vNext < 0) || (v < 0 && vNext > 0)) vNext = 0;
+      else if (v === 0) vNext = 0;
     }
     // A · 胎温单步（生热 ∝ 摩擦功，散热 ∝ T−ambient）。
     // ⚠ 用**本步**纵向力合力 a（含电机/制动/阻力）作 longUse —— 此刻 a 已积分完毕。
@@ -1539,23 +1604,50 @@ export class Drive {
     // V91 · 先算一次 railInner，复传给 railLimitAt（innerOverride）——避免两函数各自
     // getTrack().at(s) 重复采样（审计 §3.7：每帧 3 次 → 1 次 railCurveMargin 采样）。
     const railInner = railInnerAt(s); // 护栏梁内缘（guardrailLateral − railClearance − 曲率余量）
-    const railLimit = railLimitAt(s, D.railLimit, this.halfWidthM, headingOffset, railInner);
     const airStart = railInner - D.softZone; // 空气墙软区内缘（车外缘越过即进入软区）
     // V90 · OBB 外接横向半宽（含车长投影项）：车斜置时角点才是真正贴墙点，判据/钳位同源。
     const obbHalfWidth =
       this.halfWidthM * Math.abs(Math.cos(headingOffset)) +
       CAR_HALF_LENGTH * Math.abs(Math.sin(headingOffset));
     const outerEdge = Math.abs(lateral) + obbHalfWidth; // OBB 角点横向投影（真实车外缘）
+    // R20 · 本帧「运动方向压向护栏」的法向分量比例（0=平行贴墙，1=垂直压墙）：
+    //  用于区分「压墙顶住」（持续墙摩擦/停住）与「平行贴墙滑行」（可加油沿墙驶离，不锁死）。
+    let pressIntoWall = 0;
+    /** R20 · 是否在「压墙」：运动法向压墙分量 >0.02 或方向盘打向护栏（低速停住时 yawRate→0
+     *  仍保持压墙判定，避免停下后松开墙摩擦又被油门蠕动）。平行贴墙（steer=0/离墙舵）为 false。 */
+    let pressingWall = false;
+    const wasHard = this._railHardContact;
     if (outerEdge > railInner - D.wallHysteresis) {
       // ── 实体硬钳（P0-1 穿透≤0：车 OBB 角点不越护栏内缘）──
-      this._railContactTime += dt;
+      this._railHardContact = true;
       // R4 · 小角度高速贴墙 = 刮擦而非顶墙：rc>0.35 旧式一视同仁按墙摩擦削停（实测 200km/h
       // 贴墙 2–5° 0.3s 内 141→3km/h 直接停死）。现仅「明显顶墙（|headingOffset|>6.9° 或
       // 低速<29km/h）」才进入削停/重置撞击；小角度持续贴墙走轻耗散 + 保留切向速度。
       const sustainedGraze =
         this._railContactTime > 0.35 && Math.abs(Math.sin(headingOffset)) <= 0.16 && av >= 8;
       const sign = lateral > 0 ? 1 : -1;
-      const lat = sign * railLimit;
+      // R20 · 贴墙接触力学（根治「车与护栏两个模型互卡」）：
+      //  ① 车头对齐（接触力矩）：heading 向护栏最近切向指数收敛——撞墙时车角被墙顶回、
+      //     车头被挤正沿墙滑行，不再斜插 50°~90° 卡死在护栏上。仅在「确实在压墙」时作用
+      //     （前进/倒车运动方向压墙，或方向盘打向护栏）；倒车离墙 + 反打方向时墙不产生
+      //     回正力矩（否则车永远转不出去，V92(2) 倒车脱困失效）。
+      //  ② 对齐后用**对齐后的 OBB** 重新求 railLimit 再钳位（OBB 横向投影在 66.5° 附近
+      //     取极大：>66.5° 向 0 对齐时 proj 反而变大，必须用新 heading 重算，穿透仍 ≤0）
+      const offPre = wrapAngle(st.heading + st.slip + (vNext < 0 ? Math.PI : 0) - roadHeading);
+      const pressPre = Math.max(0, sign * Math.sin(offPre));
+      const steerIntoWall = input.steer * sign > 0.05;
+      if (pressPre > 0.004 || steerIntoWall) {
+        let alignOff = wrapAngle(st.heading - roadHeading);
+        if (alignOff > Math.PI / 2) alignOff -= Math.PI;
+        else if (alignOff < -Math.PI / 2) alignOff += Math.PI;
+        st.heading = wrapAngle(
+          st.heading +
+            clamp(-alignOff * D.railAlignK * dt, -D.railAlignMaxRate * dt, D.railAlignMaxRate * dt)
+        );
+      }
+      const offAligned = clamp(wrapAngle(st.heading - roadHeading), -Math.PI / 2, Math.PI / 2);
+      const railLimitAligned = railLimitAt(s, D.railLimit, this.halfWidthM, offAligned, railInner);
+      const lat = sign * railLimitAligned;
       st.x = f.center.x + f.right.x * lat;
       st.z = f.center.z + f.right.z * lat;
       // R4 · 硬钳车高改左右轮迹平均（同 step7 / 软区口径）并归零垂直速度：
@@ -1571,10 +1663,27 @@ export class Drive {
       this.lastSurfaceY = st.y;
       st.lateral = lat;
       st.slip *= 0.5;
-      if (this.impactCooldown <= 0 && av > 1.2 && !sustainedGraze) {
+      // ③ 运动方向相对道路切向（倒车 +π）；法向压墙比例 pressIntoWall ∈[0,1]（平行=0，垂直=1）
+      const moveOff = wrapAngle(st.heading + st.slip + (vNext < 0 ? Math.PI : 0) - roadHeading);
+      const sinMove = Math.sin(moveOff);
+      const cosMove = Math.cos(moveOff);
+      pressIntoWall = Math.max(0, sign * sinMove);
+      pressingWall = pressIntoWall > 0.02 || steerIntoWall;
+      // R20 · 贴墙接触累计只统计「压墙」（压向护栏或方向盘打向护栏）；平行滑行/离墙倒车
+      //   按同速率回落（不再一贴几何边界就永久累计 ⇒ 贴墙平行滑行可加油驶离不被锁死）。
+      if (pressingWall) this._railContactTime += dt;
+      else this._railContactTime = Math.max(0, this._railContactTime - dt);
+      const vInto = Math.abs(vNext) * pressIntoWall;
+      if (
+        this.impactCooldown <= 0 &&
+        av > 1.2 &&
+        !sustainedGraze &&
+        (!wasHard || vInto > 1.2)
+      ) {
         // ── 中撞 / 重撞（分级撞击反馈）──
         this.impactCooldown = D.impactCooldown;
-        st.speed = vNext * D.railKeep; // 高速单次撞击保速（不封顶，保留 railKeep 0.9）
+        // R20 · 法向速度被墙吸收：只保留切向分量（平行撞击 cos=1 ⇒ 逐位保持 0.9v 契约）
+        st.speed = vNext * D.railKeep * Math.abs(cosMove);
         const strength = clamp(av / 25, 0.12, 1);
         this._lastImpactStrength = strength;
         this.onImpact?.(strength, st.x, st.y + 0.7, st.z);
@@ -1613,6 +1722,30 @@ export class Drive {
       // 永不执行）。仅远离护栏的 else 分支（outerEdge ≤ airStart）才清零。软区其余逻辑
       // （横向 push、纵向微减速）保持；_wallLocked 在分支外统一计算。
       const sign = lateral > 0 ? 1 : -1;
+      // R20 · 软区帧同样记录运动压墙分量（供分支外贴墙摩擦判定：远离墙/平行滑行不锁死）；
+      //   软区是贴墙接触的缓冲近似，压墙时同样给「车头对齐护栏切向」接触力矩（否则车以
+      //   10°~30° 斜角停在软区里被墙摩擦削到 0、油门永远顶不动 = 另一形态的「卡住」）。
+      const steerIntoWall2 = input.steer * sign > 0.05;
+      const off2Pre = wrapAngle(st.heading + st.slip + (st.speed < 0 ? Math.PI : 0) - roadHeading);
+      const pressPre2 = Math.max(0, sign * Math.sin(off2Pre));
+      // ⚠ 仅「运动压墙且方向盘未继续打向墙」时才给软区对齐力矩：持续打舵顶墙（steer·sign>0.05）
+      //   是驾驶者主动压墙，车辆应被墙摩擦削停（V88/V89/V90/V92 契约），软区不额外回正。
+      if (pressPre2 > 0.004 && input.steer * sign <= 0.05) {
+        let alignOff2 = wrapAngle(st.heading - roadHeading);
+        if (alignOff2 > Math.PI / 2) alignOff2 -= Math.PI;
+        else if (alignOff2 < -Math.PI / 2) alignOff2 += Math.PI;
+        st.heading = wrapAngle(
+          st.heading +
+            clamp(-alignOff2 * D.railAlignK * dt, -D.railAlignMaxRate * dt, D.railAlignMaxRate * dt)
+        );
+      }
+      const off2 = wrapAngle(st.heading + st.slip + (st.speed < 0 ? Math.PI : 0) - roadHeading);
+      pressIntoWall = Math.max(0, sign * Math.sin(off2));
+      pressingWall = pressIntoWall > 0.02 || steerIntoWall2;
+      // R20 · 软区「压墙」同样累计贴墙时间（V90 审计：真实转向顶墙需连续累计 >0.35 才锁死）；
+      //   压墙中断则同速回落（贴墙平行滑行/离墙不累计 ⇒ 可加油沿墙驶离）。
+      if (pressingWall) this._railContactTime += dt;
+      else this._railContactTime = Math.max(0, this._railContactTime - dt);
       const t = (outerEdge - airStart) / D.softZone; // 0..1 渐进（软区深度）
       // 纵向微减速（高速接近先软减速防砸硬墙；渐进 t，低速微乎其微可贴 railInner）
       st.speed *= Math.exp(-D.scrapeDragK * 0.4 * t * dt);
@@ -1645,6 +1778,7 @@ export class Drive {
       this._railContactTime = 0; // 远离护栏重置贴墙累计
       this._wallLocked = false; // 远离护栏解除贴墙锁死
       this._scrapeFeedback = 0;
+      this._railHardContact = false; // R20 · 离开硬接触（下次贴墙按新撞击触发反馈）
     }
 
     // V90 · 持续贴墙锁死（统一在硬钳/软区分支外应用）：railContactTime>0.35（持续顶墙，
@@ -1656,7 +1790,18 @@ export class Drive {
     // 到达 ≈0 后保持 0 且置 wallLocked（Game 据此钳轮速 0，车停轮停）；倒车/转向离开
     // （不再贴墙，rc 复位）自动解除。单次撞击（弹离 rc<0.35）不触发 —— 保留高速单次
     // 撞击 railKeep 0.9 切向保速（断言「av>6 后 speed≈0.9v」）。
-    if (this._railContactTime > 0.35 && !(Math.abs(Math.sin(headingOffset)) <= 0.16 && av >= 8)) {
+    // R20 · 仅「确实在压墙」（pressingWall：运动法向压墙 pressIntoWall>0.02 或方向盘打向护栏
+    //   steer·sign>0.05）才应用墙摩擦削停：
+    //   旧实现 rc>0.35 无条件中和油门 ⇒ 撞墙后即使车头已对齐护栏、只按油门想沿墙驶离，
+    //   也被永久削到 0（车与护栏「粘连/互卡」的根因）。现在平行贴墙（steer=0 直行）可
+    //   正常加油沿墙驶离（仅轻刮擦耗散）；持续压墙/打舵压墙才削停并 wallLocked
+    //   （V88/V89/V90/V92 契约：低速顶墙锁死）。高速小角度（≤9.2° 且 av≥8m/s）仍按
+    //   sustainedGraze 走轻耗散保速（R4 契约）。
+    if (
+      this._railContactTime > 0.35 &&
+      !(Math.abs(Math.sin(headingOffset)) <= 0.16 && av >= 8) &&
+      pressingWall
+    ) {
       if (st.speed > 0) {
         // 前进：油门被墙摩擦**中和**（用步进前速度 v 作基线，油门不能超 scrapeVMax）——
         // 否则 V800 低速牵引 ~6m/s² 与 scrapeStopDecel=7 平衡在 ~0.3m/s，车永不真停

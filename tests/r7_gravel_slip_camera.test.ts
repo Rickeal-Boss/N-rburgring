@@ -14,6 +14,7 @@ import { BRAKE } from '../src/config/physics';
 import { CameraRig } from '../src/render/CameraRig';
 
 const DT = 1 / 120;
+const GRAVITY_G = 9.81;
 // 直道标定段（与 gt3_extreme 同段，坡度≈0、曲率≈0、bank≈0）
 const STRAIGHT_S = 18350;
 
@@ -46,20 +47,32 @@ function oneStepDecel(lat: number, injectSlip: number | null, brake = 0): number
 }
 
 describe('R7 · 砾石侧滑擦地阻力（Drive 纵向）', () => {
-  it('|lat|=9.3 带 slip=0.3 比 slip=0 多减速 ≈0.18 m/s²（模型：1.4·gravelDepth·|sin|·speedK）', () => {
+  it('|lat|=9.3 带 slip=0.3 比 slip=0 多减速（R20：砾石侧滑 0.18 + 全路面侧滑阻尼 ≈2.4 m/s²）', () => {
+    // ⚠ R20 重定基线：新增全路面「飘移轮胎侧滑阻尼」slipScrub = slipScrubK·μ·g·
+    //   smoothStep(|sin(slip)|, 0.04, 0.25)（用户报障「飘移轮胎阻尼过小」）。slip=0.3 时
+    //   |sin|=0.2955 > 0.25 ⇒ 满量级；砾石 μ≈0.6 ⇒ ≈2.06 + 旧砾石擦地 0.18 ≈ 2.24（实测含
+    //   耐久/滚动耦合 ≈2.59）。旧断言 diff∈(0.15,0.21) 仅锁旧砾石项；现锁「侧滑阻尼真实生效且
+    //   与 μ 成比例」的有界窗。
     const a = oneStepDecel(9.3, 0);
     const b = oneStepDecel(9.3, 0.3);
     const diff = b - a;
-    // 解析值：gravelDepth=(9.3−8.8)/1.3=0.3846，sin0.3=0.2955，speedK@108km/h=1.14 ⇒ 0.1814
-    expect(diff).toBeGreaterThan(0.15);
-    expect(diff).toBeLessThan(0.21);
+    expect(diff).toBeGreaterThan(1.8);
+    expect(diff).toBeLessThan(3.0);
+    // 无侧滑（slip=0）时侧滑阻尼恒 0 ⇒ 与旧基线逐位一致
+    expect(oneStepDecel(9.3, 0)).toBe(a);
     console.log(`R7: 9.3 coast slip0=${a.toFixed(4)} slip0.3=${b.toFixed(4)} diff=${diff.toFixed(4)} m/s²`);
   });
 
-  it('路面 |lat|=0 注入 slip 逐位不变（gravelDepth=0 ⇒ 侧滑项恒 0）', () => {
+  it('路面 |lat|=0 注入 slip：R20 全路面侧滑阻尼生效（silpScrubK·μ·g ≈3.15 m/s²），slip=0 仍逐位不变', () => {
+    // ⚠ R20 重定基线：旧契约「路面注入 slip 逐位不变（gravelDepth=0 ⇒ 侧滑项恒 0）」是
+    //   旧式仅砾石有侧滑擦地的限制；R20 起沥青甩尾同样耗散（slipScrubK 0.35 × μ 0.92 × g
+    //   = 3.16 m/s² @ |sin(slip)|≥0.25）。slip=0 时 smoothStep(0)=0 ⇒ 与旧基线逐位一致。
     const a = oneStepDecel(0, 0);
     const b = oneStepDecel(0, 0.3);
-    expect(b).toBe(a);
+    const expected = DRIVE_MODEL.slipScrubK * DRIVE_MODEL.tyreMu * GRAVITY_G * 1; // 路面 μ=tyreMu×gripAt=1
+    expect(b - a).toBeGreaterThan(expected * 0.9);
+    expect(b - a).toBeLessThan(expected * 1.1);
+    console.log(`R7: lat0 slip0=${a.toFixed(4)} slip0.3=${b.toFixed(4)} diff=${(b - a).toFixed(4)} expected≈${expected.toFixed(4)}`);
   });
 
   it('slip=0 与不注入逐位一致；R10 砾石制动预算接入 μ：满刹 ≤μ 钳制、slip 项不再被吸收（真实生效）', () => {

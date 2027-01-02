@@ -710,3 +710,38 @@
 - `npx tsc --noEmit` 0 错；`npx vitest run` **46 文件 421 全过**；`npm run build` 通过。
 - CI 视觉套件五组 ALL PASS（`xvfb-run -a` + playwright 1.49.1，`.qa/r19visual/`）：road_lock 3/3（gt8=0% max=0）· gravel_sanity 3/3 · gravel_pairs 5/5 · visual_ab 6/6（d104Max=0）· chord_visual 5/5。
 - 残留（低收益/高范围，登记不修）：A 柱边缘细密微锯齿来自 `body.glb` 单层薄壳轮廓采样（非透空，非锯齿破洞）；R7 三内饰机位仍待真机目检（`roofCull.ts` 头注已登记）。
+
+## 24. R20 护栏互卡根治 + 手刹/飘移物理真实化（2027-01-03）
+
+用户报障（R20 真机截图）：占位车斜压在 Armco 护栏上「两个模型互相卡住」、油门无效、永久锁死；并要求「手刹介入的物理仿真度需要改进，飘移轮胎阻尼过小」。本轮只改 `src/core/Drive.ts`（物理，0 tri / 0 DC / 0 贴图），新增守卫 `tests/r20_guardrail_handbrake.test.ts` 10 项。
+
+### 24.1 取证（真机 A/B + 672 场景扫描 + 120Hz 探针）
+
+- **真机 A/B（占位车 r7、block glb）**：`s=1024 lat=6 hOff=-0.5 30m/s throttle=1 steer=0`（`audit/visual-scan-r20/` 修前、`audit/visual-scan-r20-after/` 修后）。
+  - 修前 t7：`s=1111.9 lat=-8.859 spd=0 yawOff=-0.499(−28.6°) rc=1.6 wallLocked=true`（orbit 截图可见占位车斜压在护栏梁上，车停死）。
+  - 修后 t7：`s=1111.9 lat=-10.014 spd=24.64 m/s yawOff=-0.013(−0.7°) rc=0.28 wallLocked=false`（orbit/side 截图：车身平行贴梁、仍在行驶；t4–t7 全程无 pageerror）。
+- **672 场景斜撞扫描**（14 个 s × 2 侧 × 8 个 hOff(−1.2..1.2) × 3 速度，throttle=1 跑 3s，只读探针已删）：
+  - 修前：`stuck=600/672`、卡死时车头相对路向 `|sin(yawOff)| max=0.994`（接近垂直斜插）、`maxPenPhys=-0.0007`（几何穿透本就 ≤0 ⇒ 不是穿模而是「斜插被永久钳住 + 锁死」）。
+  - 修后：`stuck=1/672`、残余 1 例 off=-0.020（1.1°，平行贴墙静止，回正力矩约 0.1s 后即可再起步）、`maxYawStuckSin=0.020`、`maxPenPhys=-0.0013`。
+- **根因链**：① 碰撞没有墙对车头的回正力矩（heading 不向护栏切向对齐）⇒ 车保持 50°~90° 斜插，OBB 横向投影巨大使 railLimit 极度内缩、车被钳死在路肩深处；② `railContactTime>0.35` 后**无条件**把前进速度按墙摩擦削到 0（不看车是否还在压墙），停住后油门被永久中和 + `wallLocked=true` = 「两个模型互卡」；③ 持续贴墙时冷却到期就重复触发撞击/反弹；④ 软区（air-wall 0.3m 缓冲）压墙不累积接触时间且无对齐力矩 ⇒ 车以 10°~30° 斜停在软区里被削停后油门顶不动（另一形态卡住）。
+- **手刹/飘移探针（旧）**：直线 100km/h 手刹恒 9 m/s²（0.92g，等同全车满刹）；0 速附近 ±0.1~0.2 m/s 符号反复振荡；沥青甩尾无任何侧滑耗散（`gravelSlipDrag` 只在砾石生效）；松手刹后 yaw 直接指数归零（无轮胎回正力矩）；手刹后轴锁止不随路面 μ / 侧滑角变化。
+
+### 24.2 落地改动（`src/core/Drive.ts`，0 tri / 0 DC / 0 贴图）
+
+| 项 | 改法 | 实测 / 契约 |
+| --- | --- | --- |
+| G1 车头对齐接触力矩 | 新增 `railAlignK=6 / railAlignMaxRate=1.4`；硬钳/软区「确实压墙」（`pressPre>0.004` 或 `steer·sign>0.05`）时 `heading` 向护栏切向指数收敛（限速 1.4 rad/s）；对齐后按**对齐后 OBB** 重算 `railLimitAt` 再钳位（OBB 投影在 66.5° 附近取极大，必须重算才能保穿透 ≤0）；倒车离墙 + 反打（`pressPre=0` 且不压墙）不对齐（保 V92(2) 倒车脱困） | 672 扫描 stuck 600→1、maxPen ≤0；r8 45/60/75° maxPen=0.0000；R20(1) 斜撞后 off −0.17°、33.3km/h 可驶离 |
+| G2 压墙判定 + 接触时间只计压墙 | `pressingWall = pressIntoWall>0.02 || input.steer·sign>0.05`（硬钳/软区同口径）；`_railContactTime` 仅 `pressingWall` 帧累加，否则同速率回落（仍仅远离护栏 else 清零；软区压墙也累计，解 V92(1)）；墙摩擦削停 / `wallLocked` 只对 `pressingWall` 生效 ⇒ 平行贴墙可加油沿墙驶离 | R20(2) 平行贴墙 3s 加速到 79km/h、locked=false；R20(4) 打舵压墙仍锁死；V88/V89/V90/V92 全过 |
+| G3 撞击去重 + 法向吸收 | 新增 `_railHardContact` 记忆；撞击反馈仅 `!wasHard || vInto>1.2` 触发（不再每 0.35s 重复撞）；撞击保速改 `vNext·railKeep·|cos(moveOff)|`（平行 `cos=1` ⇒ 逐位保 V88.1(2) 0.9v 契约，斜撞法向被墙吸收） | R20(3) 持续压墙 2.5s impacts=1；V88.1(2) ratio∈(0.85,0.95) 过 |
+| H1 手刹 = 后轴抱死 | 新增 `handbrakeRearLoadFrac=0.45`；手刹减速度 `min(handbrakeDecel 9, μ·g·0.45·|cos(slip)|, longAvail)`（μ 已含路面/路肩/胎温；旧式固定 9 m/s² 全车满刹），横甩时纵向分量随 cos(slip) 衰减 | 直线 100km/h 减速 4.34 m/s²（后轴限 ≈4.06）；砾石手刹增量 3.22 < 沥青 4.21 |
+| H2 手刹静态保持 | `v` 与 `vNext` 异号 ⇒ 归零；`v===0` 且手刹 ⇒ 保持 0（旧式排除 handbrake 于归零钳制 ⇒ ±jitter） | 30km/h 手刹 4s：v=0.000000、signCrossings=0；倒车手刹同样停稳 |
+| D1 飘移轮胎侧滑阻尼 | 新增 `slipScrubK=0.35`（0.04→0.25 smoothstep 渐入）：全路面 `slipScrub = 0.35·μ·g·smoothStep(|sin slip|)`（旧式仅砾石侧滑擦地） | 沥青 slip=0.3 单步多减速 3.28 m/s²（解析 3.16）；normal 驾驶 slip≈0 恒 0 |
+| D2 飘移自回正横摆阻尼 | 新增 `slipAlignYawK=1.6`（0.08→0.30 渐入、30km/h 速度门）：`yawTarget += 1.6·rearGrip²·slip·gate` 后再被 cap 钳制（乘 rearGrip²：手刹锁后轴 0.32 时 ≈0.10 不干预甩尾，松手刹抓地恢复后强回正） | R20 DRIFT(5)：maxSlip 0.481 / maxYaw 0.700 / 松手刹后出现反向回正 yaw、slip→−0.019、rearGrip→0.966；B4/L-4/E 全过 |
+| 既有契约重定标（2 处，因果入注释） | ① `r8_kerb_grade_obb` 小角度 10/20/34° maxLat `[9.44,9.03,8.57]`→`[9.46,9.87,9.82]`：旧值是首帧按初始角静态钳位值；R20 对齐后 20°/34° 车头被挤正滑到真正平行极限（≈railInner−半宽=9.90），穿透仍 0；② `r7_gravel_slip_camera`：旧「路面注 slip 逐位不变 / 砾石 diff≈0.18」是仅砾石有侧滑擦地的旧限制，R20 全路面侧滑阻尼生效 ⇒ 砾石 diff 实测 2.59（窗 1.8~3.0）、路面 3.154≈0.35×0.92×g=3.159（±10%），slip=0 逐位不变 | 2 处断言更新均带 R20 重定基注释，其余 429 测试零改动 |
+
+### 24.3 验证与残留
+
+- `npx tsc --noEmit` 0 错；`npx vitest run` **47 文件 431 全过**（含新守卫 r20_guardrail_handbrake 10 项）；`npm run build` 通过。
+- CI 视觉套件五组（`xvfb-run -a` + playwright 1.49.1，`.qa/r20visual/`）：road_lock **3/3**（gt8=0% max=0）· gravel_sanity **3/3**（首跑 1 次瞬态 errors=3：15min 连续套件中资源加载抖动；单独复跑 errors=0、blackMax=10.69/whiteMax=12.75）· gravel_pairs **5/5** · visual_ab **6/6**（d104Max=0）· chord_visual **5/5**。本轮零渲染改动，贴图逐位一致。
+- 真机 A/B 复拍（`audit/visual-scan-r20-after/`，r20_repro_after.mjs）：撞栏后平行贴墙滑行、无 pageerror；时间线/三机位拼图目检通过。
+- 残留/说明：① 残余 stuck 1/672 为 1.1° 平行贴墙静止→回正约 0.1s 后可再起步（有限等待，非锁死）；② 浏览器 SwiftShader 下物理步进受低帧率 dt 钳制，手刹数值以 120Hz 单测为准；③ 手刹未做「后轴锁死 → 前轴载荷转移」耦合（后续如需更硬核漂移可单独一轮评估）。

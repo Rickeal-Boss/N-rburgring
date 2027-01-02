@@ -102,7 +102,13 @@ describe('R8 · 护栏 OBB 大角度甩尾不被 headingOffset 钳截断', () =>
     });
   }
 
-  it('小角度（10/20/34°）贴墙行为与原口径一致（遮挡残差 0、maxLat 9.44/9.03/8.57）', () => {
+  it('小角度（10/20/34°）贴墙行为重定基线（R20 车头对齐后，遮挡残差 0；maxLat 9.46/9.87/9.82）', () => {
+    // ⚠ R20 重定基线：旧契约 [9.44, 9.03, 8.57] 是「首帧直接钳到 railInner−proj(初始角)」的
+    //   静态值（无接触回正力矩 ⇒ 车保持 10/20/34° 斜插，OBB 投影恒定偏大、被钳得更靠内）。
+    //   R20 贴墙接触力学（Drive.ts §8 railAlignK/railAlignMaxRate）：斜贴墙时车头被墙挤正
+    //   沿墙滑行，headingOffset→0、OBB 投影随之减小 ⇒ 车可贴到真正的平行极限（≈railInner−半宽
+    //   =11.10−1.20=9.90）：10° 基本不变（9.46），20°/34° 对齐后滑到 9.87/9.82。
+    //   物理方向正确（真实撞墙不斜插卡死）；穿透 ≤1e-3 仍由上方循环内断言锁定（实测 maxPen=0）。
     setTrackMode('nordschleife');
     const out: number[] = [];
     for (const deg of [10, 20, 34]) {
@@ -131,6 +137,6 @@ describe('R8 · 护栏 OBB 大角度甩尾不被 headingOffset 钳截断', () =>
       out.push(Number(maxLat.toFixed(2)));
     }
     console.log(`R8: OBB 小角度 maxLat=${out.join('/')}`);
-    expect(out).toEqual([9.44, 9.03, 8.57]);
+    expect(out).toEqual([9.46, 9.87, 9.82]);
   });
 });
