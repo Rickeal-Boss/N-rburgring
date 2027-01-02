@@ -2496,7 +2496,6 @@ export class Scenery {
 
     // 顶梁中心（悬空横跨赛道，center.y=7.2 ⇒ 顶梁中心 y≈12.4、底 y≈12.2、净空 ~3.8m）
     const beamC = new THREE.Vector3(cx + ux * BEAM_UP, cy + uy * BEAM_UP, cz + uz * BEAM_UP);
-    const beamBottomY = beamC.y - uy * (BEAM_T / 2); // 顶梁底面世界 y（≈ cy+5.0）
 
     // ① 顶梁（24 宽 × 0.4 厚 × 20 长）：悬空横跨，手动放置（非 boxAt —— boxAt 落地）
     const beam = new THREE.BoxGeometry(BEAM_W, BEAM_T, BEAM_L);
@@ -2505,12 +2504,16 @@ export class Scenery {
     ruinParts.push(paintGeo(beam, STONE[0], STONE[1], STONE[2]));
 
     // ② 侧墙 ×2（lateral ±11.5、厚 0.4 ⇒ 内缘 11.3 > 11.100）：terrainPoint 落地 + up*(H/2)
-    //    H = 顶梁底 y − 地形 y（bank≈0° ⇒ uy≈1，侧墙顶对齐顶梁底）
+    //    R19 · H 必须按**沿 up 的投影**算到顶梁底平面：墙体沿倾斜 up（0.992° bank）挤出，
+    //    旧 `beamBottomY − wallBase.y` 是世界 y 差 ⇒ s=13525 实测 lat=−11.5 侧墙顶
+    //    u=4.7910 vs 梁底 u=5.0（沿 up 净缝 0.209m，只在正侧视读作顶棚下一道浅蓝亮缝），
+    //    lat=+11.5 侧反穿梁 0.190m。改用 up 投影后两侧墙顶严格 u=5.0，朝向/bank 全不动。
     const wallBase = new THREE.Vector3();
     for (const side of [-1, 1]) {
       const lat = side * WALL_LAT;
       terrainPoint(S, lat, wallBase);
-      const wallH = beamBottomY - wallBase.y;
+      const wallH =
+        BEAM_UP - BEAM_T / 2 - ((wallBase.x - cx) * ux + (wallBase.y - cy) * uy + (wallBase.z - cz) * uz);
       const wallC = new THREE.Vector3(
         wallBase.x + ux * (wallH / 2),
         wallBase.y + uy * (wallH / 2),
@@ -2580,7 +2583,10 @@ export class Scenery {
         const jLat = side * (WALL_LAT - WALL_T / 2 - 0.025);
         const jBase = new THREE.Vector3();
         terrainPoint(S + end * 5, jLat, jBase);
-        const jH = (beamBottomY - 0.85) - jBase.y; // 踢脚带顶(0.8)之上 0.05 到梁底
+        // R19 · 同 wallH：踢脚带也沿倾斜 up 挤出，高度按沿 up 投影到梁底（旧世界 y 差错位 ~0.2m）
+        const jH =
+          BEAM_UP - BEAM_T / 2 - 0.85 -
+          ((jBase.x - cx) * ux + (jBase.y - cy) * uy + (jBase.z - cz) * uz);
         const jC = new THREE.Vector3(
           jBase.x + ux * (0.85 + jH / 2),
           jBase.y + uy * (0.85 + jH / 2),

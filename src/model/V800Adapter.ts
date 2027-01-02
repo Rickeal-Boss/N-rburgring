@@ -5332,7 +5332,10 @@ const R48_LAMP_TONE: boolean =
   /** R80 车顶剔除阈值（世界 y）——见上方注释。
    *  R81 P0-3 二轮 **不调整**：车顶区仍沿用 R80 的 maxY 口径（roofLocal=0.305263），
    *  误伤源是「无差别剔全部车顶区」而非阈值本身；改阈值会引入第二变量、不利 A/B 定罪。 */
-  const V800_ROOF_CLIP_WORLD_Y = 1.45;
+  /** R19 · 1.45→1.60：R81 判据下 A 柱顶角（世界 y 1.433..1.576）跨 1.45 被整三角误剔
+   *  ⇒ cabin 视角 A 柱上段蓝天破洞；抬到 1.60 后 A 柱 1,127 个朝上三角全保留，
+   *  仍剔除 44,640/48,728 tri（91.6% 车顶外表面），黑亮顶棚面板不复发。 */
+  const V800_ROOF_CLIP_WORLD_Y = 1.60;
   /** R81 P0-3 二轮：判据模式 A/B。`#r81roofcull=off` ⇒ 逐位回 R80 的 maxY 判据。
    *  默认 'r81' = 「车顶区(maxY) && ny>0.5 朝上外表面」：剔 73,262 tri、保回
    *  59,824 竖直骨架 + 9,196 朝下内壁。R7Adapter 两处 3 参数调用取默认 ⇒ 两车同改
@@ -5803,7 +5806,12 @@ const R48_LAMP_TONE: boolean =
   const R44_INTERIOR_MATERIAL_IDS = new Set<string>([
     // 座舱内饰白名单：dash/屏/方向盘/座椅/地毯/headliner/水晶旋钮/窗帘/氛围
     'carpet', 'curtain', 'crystal', 'gauge-ui', 'headliner-suede', 'leather-dark',
-    'leather-ivory', 'leather-warm', 'pillar-trim', 'screen-ui', 'starlight', 'wood'
+    'leather-ivory', 'leather-warm', 'pillar-trim', 'screen-ui', 'starlight', 'wood',
+    // R19 · A 柱 DLO 镀铬窗框 + 玻璃带（r22-trim-chrome / r22-glass-band）：此前不在白名单
+    // ⇒ 外部壳就绪后 pass1 每帧把它们 mat.visible=false，A 柱只剩 body.glb 单层薄壳，
+    //   DLO 玻璃带 x=0.9695 与 glass.glb 侧窗 max x=0.9356 差 34mm 未收边 ⇒ cabin 视角
+    //   A 柱边缘锯齿、中段大三角暗缺口；列入 kept 后座舱/外景均补回包边（同 r22-arch-liner 先例）。
+    'r22-trim-chrome', 'r22-glass-band'
   ]);
   // id-less 材质 mesh 的名字白名单（集成层内饰件：踏板/舱内衬毯/地面光毯/顶棚补片）
   // ⚠ 建表按 `R44_KEEP_MESH_NAMES.has(mesh.name)` **精确名**匹配（非前缀），新增件须显式列入。

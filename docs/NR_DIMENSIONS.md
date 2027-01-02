@@ -680,3 +680,33 @@
 - `npx tsc --noEmit` 0 错；`npx vitest run` **45 文件 417 全过**；`npm run build` 通过。
 - CI 全量视觉套件（`xvfb-run -a` + playwright 1.49.1，`.qa/r18visual/`）：road_lock 3/3（gt8=0% max=0）· gravel_sanity 3/3 · gravel_pairs 5/5 · visual_ab 6/6（D_v104 零差）· chord_visual 5/5，ALL PASS（本轮零渲染改动，贴图逐位一致）。
 - **待办清零**：R13–R17 累积的全部待拍板项已逐项裁决并关闭（2 项落地、4 项以契约/基线/零收益为依据明确不采纳），不再挂起。
+
+## 23. R19 真机多视角视觉审查实测（17 机位 + 两处真缺陷 A/B 修复）（2027-01-03）
+
+### 23.1 审查范围与排除误报
+
+真机 dev server + playwright 1.49.1 SwiftShader（`xvfb-run -a`），17 机位零 pageerror（`audit/visual-scan-r19/`）：
+- **A 组首次目检的视角**：`cabin` / `cabinDriver` / `cabinPassenger` / `cabinRear` / `hood` / `side`（R13–R18 未专项目检）。
+- **B 组关键地标**：隧道 13525、跨路石桥 18000、Karussell 11957、Wehrseifen 发夹 7328、Fuchsröhre 陡坡 4272。
+- **C 组极端工况**：R18 物理过渡带 lat 8.4/8.8/9.5 斜穿、砾石弯 5248、大脚起步。
+
+四项经只读取证**判定为误报/既有基线，不动**：
+1. `cabinRear` 单次全黑（dark%=99.7）：26 帧连续采样 GO! 前后 mean≈77 / dark≈4.6%，无黑帧 ⇒ SwiftShader 截图竞态（同 R10/Kerb101 已知问题），非 cabinRear 模式缺陷；V800 不提供 `interiorViews`（`V800Adapter.ts:139-143`），三内饰槽按设计回退内置 `CABIN_EYE`。
+2. 侧窗纯黑 + 零星白点：`windowTrim.ts:467-481`（`0x0a0c10`/rough 0.06/opacity 0.86）与 `V800Adapter.ts:2269-2307` 隐私玻璃基线，非 R17 V4 的 Landmarks dark。
+3. 车底前方暖黄椭圆：`ContactShadow.ts:45-49` 纯黑径向 + 低角暖阳/PMREM 经沥青的软边漏光，无车灯地面贴花实现，随车向夹角变化。
+4. 前轮拱橙线 + 车头白三角：`createV800Model.ts:1704` `chrome-brow` 掠射暖 rim + `headLamp.ts:284-286` DRL 发光侧缘，R18 side_s2900 同款。
+
+### 23.2 两处真实缺陷与 A/B 修复（0 tri 新增 / 0 DC / 0 新贴图）
+
+| 缺陷 | 根因（实测） | 最小修复 | 真机 A/B |
+| --- | --- | --- | --- |
+| A · cabin A 柱锯齿 / 中段透出车外 / 上段蓝天破洞 | ① `V800Adapter.ts:5803` `R44_INTERIOR_MATERIAL_IDS` 漏 `'r22-trim-chrome'`/`'r22-glass-band'`，壳就绪后 pass1 隐藏，DLO 玻璃带 x=0.9695 与侧窗 max x=0.9356 差 34mm 未收边；② `V800_ROOF_CLIP_WORLD_Y=1.45` 误剔 A 柱顶角（世界 y 1.433..1.576） | 白名单补 two ids；阈值 1.45→1.60（仍剔 44,640/48,728 tri = 91.6% 车顶外表面，黑亮顶棚不复发）；`CABIN_EYE` / hood 机位不动 | `AB_A_pillar_3way.jpg`：透空→黑色玻璃带、蓝天破洞完全消失、A 柱边缘连续；`after2` 全图顶棚无黑亮面板 |
+| B · 隧道 s=13525 顶棚与砖墙顶部浅蓝亮缝 | `Scenery.ts:2513` `wallH=beamBottomY−wallBase.y` 与 `:2583` `jH` 用世界 y 差，而墙沿倾斜 `up`（0.992° bank）挤出 ⇒ lat=−11.5 侧墙顶 u=4.7910 vs 梁底 5.0（净缝 0.209m）、+11.5 侧穿梁 0.190m | `wallH`/`jH` 改用 `(wallBase−C)·up` 投影到梁底 u=5.0；两侧得 5.3952/5.3937m；朝向/BEAM_UP/DECK_UP/1° bank 全不动（R18 裁决不推翻） | `AB_B_tunnel.jpg`：墙顶浅蓝细亮缝消失，砖墙严丝合缝接顶棚 |
+
+- 新守卫 `tests/r19_visual_audit.test.ts` **4 项**：材质白名单与 `TRIM_MATERIAL_ID` 单源、roofCull 阈值锚、隧道墙顶 up 投影几何级（新公式误差 <1e-9、旧公式 >0.18m）、Scenery 源码级。
+
+### 23.3 验证与残留
+
+- `npx tsc --noEmit` 0 错；`npx vitest run` **46 文件 421 全过**；`npm run build` 通过。
+- CI 视觉套件五组 ALL PASS（`xvfb-run -a` + playwright 1.49.1，`.qa/r19visual/`）：road_lock 3/3（gt8=0% max=0）· gravel_sanity 3/3 · gravel_pairs 5/5 · visual_ab 6/6（d104Max=0）· chord_visual 5/5。
+- 残留（低收益/高范围，登记不修）：A 柱边缘细密微锯齿来自 `body.glb` 单层薄壳轮廓采样（非透空，非锯齿破洞）；R7 三内饰机位仍待真机目检（`roofCull.ts` 头注已登记）。
