@@ -186,7 +186,10 @@ export const WHEEL_HUB_MATERIAL_IDS = {
   emblem: 'r22-hub-emblem'
 } as const;
 
-/** 轮心世界坐标（供接线定位；side = sign(x)） */
+/** 轮心世界坐标（供接线定位；side = sign(x)）
+ *  R15 核验（r15_arch_ray.mts）：V800 轮胎实测 bbox 中心 fl/fr z=±1.715（root 系
+ *  z=∓1.715），与本表一致，保持不变。pivot 节点 basePos（fl 1.333 / rl −2.097）只是
+ *  节点原点，胎/轮 mesh 在节点内偏置 0.382 —— 勿按 pivot.position 改表。 */
 export const WHEEL_HUB_CENTERS = {
   fl: { x: 0.855, y: 0.382, z: 1.715, side: 1 },
   fr: { x: -0.855, y: 0.382, z: 1.715, side: -1 },

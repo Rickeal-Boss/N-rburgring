@@ -1994,10 +1994,15 @@ export class Track {
       //   ⚠ 回退/微调杠杆 = 这一个 `color`（0xb0b5bb → 0xc2c7cd 更亮 / 0x9aa0a7 更暗）。
       //   ⚠ `armcoTexture` 与几何一个字节不动 ⇒ armco fixture md5 / D_v104 /
       //     `road_detail.test.ts:324` 的梁高 0.40 断言均不受影响。
+      // R15 · 近景「上银下黑双色圆管」修复：R8 的两折面（±8.5°）+ 高 metalness 0.62 /
+      //   低 roughness 0.52 使上斜面掠射反天光（亮度 115~139）、下斜面只吃环境光
+      //   （8~50），接缝 117→8 硬切（真机 r15fix_armco_base.png / r15_rail_along.png）。
+      //   折面深度 0.03→0.012（斜率 8.5°→3.4°）+ 材质改漫反射主导（roughness 0.66 /
+      //   metalness 0.35）⇒ 上/下亮度比 3.5×→≈1.5×、接缝 <35，同时保留镀锌钢带灰色。
       color: 0xb0b5bb,
       map: armcoTexture(anisotropy),
-      roughness: 0.52,
-      metalness: 0.62,
+      roughness: 0.66,
+      metalness: 0.35,
       side: THREE.DoubleSide
     });
     // V99 · 法线通道已移除（见 road 材质注释）；保留 albedo。
@@ -2011,7 +2016,10 @@ export class Track {
      *   （两侧斜面各 0.20m 高、斜率 ≈8.5°）⇒ 上/下斜面法线 y 分量 ±0.148，定向光下自带
      *   W 肋明暗；0.63 处上下两带同式 ⇒ 共享同一条折线无缝。物理 railInner=guardrailLateral
      *   −0.10 不动（凸点在 11.17，仍留 0.07 余量，车外缘 ≤11.10 不穿）。 */
-    const RAIL_W_BULGE = 0.03;
+    // R15 · 折面深度 0.03→0.012（近景双色管修复，见 beamMat 注释）：两折面斜率 8.5°→3.4°，
+    //   上/下法线 y 分量 ±0.148→±0.060，明暗硬切减弱；凸点仍在 11.188（≤ 梁内缘 11.2，
+    //   物理 railInner 仍按 guardrailLateral−0.10，车外缘 ≤11.10 余量不变）。
+    const RAIL_W_BULGE = 0.012;
     const railWBulge = (y: number): number => {
       const t = 1 - Math.abs((y - 0.63) / 0.20);
       return -RAIL_W_BULGE * Math.min(1, Math.max(0, t)); // 负 = 向路内（|lat| 减小）
@@ -2115,8 +2123,13 @@ export class Track {
         //   路肩表面 Y = center.y + right.y·(side·railLat) + up.y·shoulderY(|railLat|)
         //   立柱中心 Y = 表面Y + (半高 1.32/2 − 埋深 0.15)，横向不再叠加 f.up 漂移。
         //   现代径流弯立柱（|railLat|>11.6，砾石带外）改贴 terrainHeight（shoulderY 只到 11.6）。
-        const lat = side * railLat;
-        const al = Math.abs(lat);
+        // R15 · 立柱后移 0.10m（POST_BACK_OFFSET）：旧柱心 = ±railLat ⇒ 柱内缘 11.14
+        //   穿出梁面 11.188~11.20（近景立柱整根压在梁前，真机 r15_post_front.png /
+        //   r15fix_armco_base.png）。后移后柱内缘 11.24 > 梁背 11.20，梁在前遮住柱身、
+        //   只露柱顶 3cm。立柱纯视觉（碰撞用 railInnerAt/railLimitAt，与柱位无关）；
+        //   railSurfY 在 11.6→13.0 连续过渡 ⇒ 后移不产生高度台阶；底座跟柱走。
+        const POST_BACK_OFFSET = 0.10;
+        const lat = side * (railLat + POST_BACK_OFFSET);
         // V120 · 与梁/反光片/横幅**同源**（railSurfY 即原式的抽函数，逐位等价）
         const surfY = railSurfY(s, lat);
         // V117 · 立柱下沉 0.31m（埋深 0.15→0.46）：真机近景里立柱**明显高出梁顶 0.34m**
@@ -2134,7 +2147,10 @@ export class Track {
         posts.setMatrixAt(idx++, m);
         // P1-4 底座：clip-safe（内缘=al−0.12>11.115，同反光片 9mm 余量）才加，
         // 地面点 = 立柱表面 Y（surfY 已含 terrainHeight 现代弯分支），底座底微埋防浮。
-        if (al - 0.12 > 11.115) {
+        // R15 · 条件仍按 railLat 判定（= 原 al）：立柱外移后 al=railLat+0.10，若改用 al
+        //   会把急弯（11.2）也纳入底座，底座实例集合/视觉变化；按 railLat 保持原契约
+        //   （仅现代径流弯，且外移后底座内缘 11.18 > 11.10 红线更安全）。
+        if (railLat - 0.12 > 11.115) {
           const bp = new THREE.Vector3(
             f.center.x + f.right.x * lat,
             surfY + 0.02,
@@ -2235,10 +2251,12 @@ export class Track {
       // V90 · −0.05 用 REFLECTOR_LAT_OFFSET 单一真源（guardrail.ts 导出，测试共用）。
       const reflLat = guardrailLateral(s) - REFLECTOR_LAT_OFFSET;
       for (const side of [-1, 1]) {
-        // V120 · 反光片贴**上梁**（y=0.78 相对路肩表面，与梁同源）——
+        // V120 · 反光片贴**上梁**（y=0.75 相对路肩表面，与梁同源）——
         //   梁降 0.31m 后若不同步，反光片会浮在梁顶上方 0.31m。
+        // R15 · y 0.78→0.75：Box 高 0.13 ⇒ 顶 0.815 < 梁顶 0.83（旧 0.845 越梁顶 15mm，
+        //   真机 r15_gravel_inner.png 反光片顶白块浮出梁上缘）；底 0.685 仍压在梁面内。
         const latR = side * reflLat;
-        const lyR = (railSurfY(s, latR) + 0.78 - f.center.y - f.right.y * latR) / f.up.y;
+        const lyR = (railSurfY(s, latR) + 0.75 - f.center.y - f.right.y * latR) / f.up.y;
         p.set(
           f.center.x + f.right.x * latR + f.up.x * lyR,
           f.center.y + f.right.y * latR + f.up.y * lyR,

@@ -66,11 +66,13 @@ describe('R9 · 下坡压路缘台阶不误判腾空（gradeKick 之外的路缘
     expect(Number.isFinite(d.state.speed + d.state.lateral)).toBe(true);
   });
 
-  it('平路 H 救车基线逐位保持（18100 lat 9.5 180km/h 反打 −0.35 → 回正）：finalLat 5.623', () => {
+  it('平路 H 救车基线逐位保持（18100 lat 9.5 180km/h 反打 −0.35 → 回正）：finalLat 5.629', () => {
     const d = place(18100, 9.5, 180);
     for (let i = 0; i < Math.round(0.35 / DT); i++) d.step(DT, { ...IDLE_INPUT, steer: -0.35 });
     for (let i = 0; i < Math.round(3.5 / DT); i++) d.step(DT, { ...IDLE_INPUT, steer: 0 });
-    expect(d.state.lateral).toBeCloseTo(5.623, 2);
+    // R15 · 胎温热源剥离空气阻力/重力后本工况温升略降（51.6→47.6°C）⇒ μ 略高 0.002，
+    //   回正后 finalLat 5.6215→5.6293（实测），按新实测重定标；|lat|<8 契约不变。
+    expect(d.state.lateral).toBeCloseTo(5.629, 2);
     expect(Math.abs(d.state.lateral)).toBeLessThan(8);
   });
 

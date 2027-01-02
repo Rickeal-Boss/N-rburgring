@@ -563,3 +563,30 @@
 - CI 全量视觉套件（playwright 1.49.1，`.qa/r14visual/`）**ALL PASS**：`visual_ab 6/6`、`chord_visual 5/5`、`road_lock 3/3`，errors 0。
 - 真机 13 张截图（`audit/visual-scan-r14/`，A/B 联系表 `sheet_r14_ab.jpg`）errors 0。
 - 本轮不做（进待办）：`curbTier` 8.8m 断崖（需放宽 `gt3_extreme.test.ts` 5 条契约断言，影子实测 377/380）；`tyreTemp` 滑行生热（200km/h 滑行 10s μ 仅 +0.58%，热标定受 3 条守卫锁定）；hood 机位米白内饰遮挡（A/B `#hoodcam=1.35,-2.9,0.8` 米白 65.21%→0.0% 但机盖出画，`1.28,-2.15,0.85` →21.38%，与 R65-G8 用户确认基线冲突，需用户拍板）。
+
+## 19. R15 胎温热源物理纠偏 + 护栏近景细节修复 + 四轮拱内衬补齐（2027-01-02）
+
+### 19.1 调研（3 个只读子 Agent + 数值/真机/射线探针）
+
+- **tyreTemp 生热源违背物理**：`Drive.ts:1227-1231` 旧式把**净纵向加速度 a**（含空气阻力与重力沿坡分量）直接当摩擦功传 `stepTyreTemp` ⇒ 200km/h 纯滑行 10s 胎温 35→45.4°C（空气阻力不做功于轮胎、重力不加热轮胎；滑行减速度 ~1.2 m/s² 中 90%+ 是风阻）。既有 3 条热标定守卫（gt3 胎温窗）实际都只约束制动/驱动工况，滑行分支从未被守卫。
+- **护栏近景三缺陷**（真机 `r15_track_shots/` + `r15_visual_shots/r15fix_armco_base.png`）：① 立柱柱心 = ±railLat ⇒ 柱内缘 11.14 穿出梁面（柱身整根压在梁前，`r15_post_front.png`）；② W 梁折面 0.03（±8.5°）+ metalness 0.62/roughness 0.52 ⇒ 上斜面掠射反天光 115~139、下斜面环境光 8~50，接缝 117→8 硬切（「上银下黑双色圆管」，`r15_rail_along.png`）；③ 反光片 y 0.78 + Box 高 0.13 ⇒ 顶 0.845 越梁顶 0.83 达 15mm（`r15_gravel_inner.png` 白块浮出）。
+- **四轮拱透背景**：真机侧视 `r15_side_gravel14150.png` 后拱透草地/路面、`r15_side_kar.png` 后拱透天空、`r15_side_kerb101.png` 前拱透红白路缘石。根因链（三步，均经探针证实）：① R36-C1 只铺 fl/fr，rl/rr 无内衬；② `WHEEL_HUB_CENTERS` 曾被误判 0.382m 偏移——`r15_arch_ray.mts` 实测轮胎 bbox z 中心 = ±1.715（root 系），旧表正确，pivot basePos（1.333/−2.097）只是节点原点、胎 mesh 在节点内偏置 0.382，误改后立即回退并写注释防复发；③ **真根因**：`r22-arch-liner` 材质不在壳 W1 可见性表 `kept` 名单 ⇒ 外部壳就绪后 pass 1 每帧 `mat.visible=false`，**R36-C1/R143 的内衬在外部壳态从未渲染过**（相机像素射线 `r15_gap_probe.mjs`：拱口上缘像素无任何可见网格命中）。
+- **物理另查**：`curbTier` 8.8m 断崖维持 R14 结论（需放宽 gt3_extreme 5 条契约断言，本轮不动）；未发现其它新的未登记物理突变。
+
+### 19.2 落地改动
+
+| 项 | 改法 | 实测 |
+| --- | --- | --- |
+| 胎温热源只计轮胎摩擦功（`Drive.ts:1230-1237`） | `longTyre = a + aeroComp + gradeComp`（剥离风阻 `dir·drag/m` 与重力 `g·grade·sign(v)`；滚动阻力=轮胎滞回保留；制动/驱动/拖拽逐位不变） | 200km/h 滑行 10s 45.4→36.2°C（仅滚动阻力 ~+1.2°C）；200km/h 满刹峰值 >90°C 契约保留；R9 救车基线 finalLat 5.623→5.629（温升 51.6→47.6°C ⇒ μ +0.002）按实测重定标 |
+| 立柱后移 0.10m（`Track.ts` POST_BACK_OFFSET） | 柱内缘 11.14→11.24 > 梁背 11.20，梁在前遮柱只露柱顶 3cm；底座条件仍按 railLat（原集合不变）；碰撞 railInnerAt/raillimitAt 与柱位无关 | `r15fix_post_front.png` 立柱不再穿梁前；railSurfY 11.6→13.0 连续 ⇒ 无高度台阶 |
+| W 梁折面 0.03→0.012 + 材质漫反射主导（`Track.ts`） | 斜率 8.5°→3.4°（法线 y ±0.148→±0.060）；roughness 0.52→0.66、metalness 0.62→0.35；凸点 11.188 仍在车走廊 11.106 外（余 82mm，物理不动） | `r15fix_armco_base.png`/`r15fix_rail_along.png` 上下明暗比 3.5×→≈1.5×、接缝硬切消除；梁高 0.40 与 armcoTexture 逐位不动（fixture md5 不变） |
+| 反光片 y 0.78→0.75（`Track.ts`） | Box 0.13 高 ⇒ 顶 0.815 < 梁顶 0.83（留 15mm）；底 0.685 仍压梁面 | `r15fix_gravel_inner.png` 白块不再浮出梁顶 |
+| 四轮拱内衬补齐 + 挡板 + kept 登记（`V800Adapter.ts` / `wheelHub.ts` 注释） | rl/rr 用 R143-C 覆盖（270°/90°、rIn 0.383/rOut 0.449、轴向宽 0.335 ⇒ 外缘 1.150 不越 V90 带域 1.20）；四轮统一挡板 `baffleRadius 0.5`（x=±0.03 圆盘封拱口，下沿 y 0.028>0）；`r22-arch-liner` 列入 W1 `kept`（同 hood-seam/wiper 先例） | `r15fix2_side_gravel14150/kar/kerb101` 后/前拱透背景全部封闭；碰撞半宽 1.15 不变；轮胎 bbox 与轮心表核实无偏移 |
+| 新守卫 `tests/r15_extreme_detail.test.ts` **10 项** | 胎温滑行 ≤38°C / 满刹 >90°C / stepTyreTemp 纯函数契约 / 热源源码级；柱内缘>梁背 / 折面 0.012+材质 / 反光片不越顶；四角内衬源码级 / 轮心表 ±1.715 防复发 / 挡板几何不穿地不越半宽 | R9 finalLat 同步重定标；r14_visual_consistency 数值回归不受影响（内衬/挡板均不参与 Drive 物理链） |
+
+### 19.3 验证与残留
+
+- `npx tsc --noEmit` 0 错；`npx vitest run` **42 文件 397 全过**；`npm run build` 通过（9.96s）。
+- CI 全量视觉套件（playwright 1.49.1，`.qa/r15visual/`）结果见 R15-round-report.md 附录。
+- 真机 A/B 联系表 `audit/visual-scan-r15/sheet_r15_ab.jpg`（12 格 6 组）：6 组对照全部达标（拱口封闭 ×3、立柱让位、双色管消除 ×2）；kerb101 一次黑屏系外部壳加载竞态（重拍 r15fix3 正常，同 R10 既有现象）。
+- 残留（进待办）：`curbTier` 8.8m 断崖（同 R14 结论）；hood 机位米白内饰（需用户拍板）；`tyreTemp` 已闭环移出待办。

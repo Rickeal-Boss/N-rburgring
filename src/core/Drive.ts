@@ -1227,7 +1227,15 @@ export class Drive {
     }
     // A · 胎温单步（生热 ∝ 摩擦功，散热 ∝ T−ambient）。
     // ⚠ 用**本步**纵向力合力 a（含电机/制动/阻力）作 longUse —— 此刻 a 已积分完毕。
-    this.tyreTempC = clamp(stepTyreTemp(this.tyreTempC, latUse, a, v, dt), TIRE.tempAmbientC, 260);
+    // R15 · 生热源只计**轮胎摩擦功**：旧式把净加速度 a 直接当 longUse，滑行时 a 里含
+    //   空气阻力（200km/h ≈1.1 m/s²，占滑行减速度 90%+）与重力沿坡分量 ⇒ 200km/h 纯
+    //   滑行 10s 胎温 35→45.4°C（空气阻力不做功于轮胎，重力也不加热轮胎，违背物理）。
+    //   现从 a 中剥离空气阻力与重力项（滚动阻力 = 轮胎滞回损耗，仍计生热；制动/驱动/
+    //   路肩拖拽/侧滑擦地逐位不变）。直线滑行 10s/30s 温升 → 仅滚动阻力的 ~1°C 量级。
+    const gradeComp = GRAVITY * f.grade * (v < 0 ? 1 : Math.sign(v));
+    const aeroComp = dir !== 0 ? (dir * drag) / D.massKg : 0;
+    const longTyre = a + aeroComp + gradeComp;
+    this.tyreTempC = clamp(stepTyreTemp(this.tyreTempC, latUse, longTyre, v, dt), TIRE.tempAmbientC, 260);
     st.accel = (vNext - v) / dt;
     st.speed = vNext;
 

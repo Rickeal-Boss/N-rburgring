@@ -4324,9 +4324,19 @@ const R48_LAMP_TONE: boolean =
     if (wired > 0) console.info(`[V800Adapter] R22-B 涡轮盘轮毂接线完成：${wired} 轮`);
   }
 
-  // —— R36-C1 前轮拱内衬（哑光黑衬板；遮拱内顶「橙褐色块」两轮残留）——
+  // —— R36-C1 四轮拱内衬（哑光黑衬板；前轮遮拱内顶「橙褐色块」）——
   // 病灶与修法见 parts/wheelArchLiner.ts 头注（材质归属 = 哑光黑轮拱语义）。
   // 落在轮胎(0.382)与拱(0.452)之间 70mm 余量带，不碰轮/拱几何本体。
+  // R15 · 补齐后轮 rl/rr（R36-C1 只铺 fl/fr）：真机侧视 r15_side_gravel14150.png 后拱
+  //   透草地/路面、r15_side_kar.png 后拱露背景（后拱 ROI 亮度 40-115 占 77.8%，前拱
+  //   13.9%）。几何核验（r15_arch_ray.mts + 相机像素射线 r15_gap_probe.mjs）：轮胎
+  //   bbox 半径 0.439、内衬默认环带 0.415~0.437 全在胎廓之内；即使对齐轮心（旧表正确）
+  //   + 后轮 270°/0.449，拱口上缘（像素 82,222 射线无任何可见网格命中）仍漏背景。
+  //   后轮用 R143-C 覆盖（270°/90°，rIn 0.383 / rOut 0.449），四轮统一加 R143 轮胎
+  //   内侧挡板 baffleRadius 0.5（x=±0.03 平面圆盘，半径 0.5 封住拱口透空、下沿
+  //   y=0.382−0.354=0.028>0 不穿地）。**轴向宽保持 0.335**（与默认一致）：宽度加到
+  //   0.40 会把最外缘推到 |x|=1.215 ⇒ halfWidthM 1.15→1.215 越过 V90 带域上限 1.20
+  //   且改碰撞走廊；挡板在 x=±0.03 平面内，不增外轮廓。
   {
     const linerMat = new THREE.MeshStandardMaterial({
       color: 0x101114,
@@ -4336,9 +4346,25 @@ const R48_LAMP_TONE: boolean =
     });
     linerMat.userData.sculptMaterial = { id: WHEEL_ARCH_LINER_MATERIAL_ID };
     linerMat.name = WHEEL_ARCH_LINER_MATERIAL_ID;
-    for (const corner of ['fl', 'fr'] as const) {
+    for (const corner of ['fl', 'fr', 'rl', 'rr'] as const) {
       const c = WHEEL_HUB_CENTERS[corner];
-      const mesh = new THREE.Mesh(createWheelArchLiner(c.side), linerMat);
+      const isRear = corner === 'rl' || corner === 'rr';
+      const mesh = new THREE.Mesh(
+        createWheelArchLiner(
+          c.side,
+          isRear
+            ? {
+                spanDeg: 270,
+                centerDeg: 90,
+                width: 0.335,
+                rIn: 0.383,
+                rOut: 0.449,
+                baffleRadius: 0.5
+              }
+            : { baffleRadius: 0.5 }
+        ),
+        linerMat
+      );
       mesh.name = `r22-arch-liner-${corner}`;
       mesh.position.set(c.x, c.y, c.z);
       mesh.castShadow = false;
@@ -4346,7 +4372,7 @@ const R48_LAMP_TONE: boolean =
       model.add(mesh);
       r22Exclude.push(mesh);
     }
-    console.info('[V800Adapter] R36-C1 前轮拱内衬接线完成（fl/fr ×哑光黑）');
+    console.info('[V800Adapter] R36-C1 轮拱内衬接线完成（fl/fr/rl/rr ×哑光黑）');
   }
 
   // —— R36-V5 roof-spoiler 浮刃缝隙：贴合（下沉 8mm 咬进 roof-panel 顶面）——
@@ -5509,7 +5535,11 @@ const R48_LAMP_TONE: boolean =
           // 壳就绪后程序化胎（实心鼓 lathe，含满盘帽面）若 kept 会盖住壳轮，侧视只剩
           // 一块从胎面戳出的亮片（R6 定罪）。⇒ tire 不再 kept：壳就绪即隐藏程序化胎，
           // 壳未就绪/回滚时 exteriorShellReady=false 自动显回（兜底语义不变）。
-          kept: id != null && (R44_INTERIOR_MATERIAL_IDS.has(id) || id === 'hood-seam' || id === 'wiper'),
+          // R15 · 轮拱内衬（r22-arch-liner）列入 kept：否则外部壳就绪后 pass 1 每帧把它
+          //   mat.visible=false（与 hood-seam/wiper 同款例外）⇒ 内衬/挡板零光栅化，
+          //   壳 body 拱口直通背景（真机 r15_side_gravel14150.png 后/前拱顶透草地/路缘）。
+          //   R15 之前 R36-C1/R143 的内衬在外部壳态从未生效，本轮补登记后才真正遮拱。
+          kept: id != null && (R44_INTERIOR_MATERIAL_IDS.has(id) || id === 'hood-seam' || id === 'wiper' || id === WHEEL_ARCH_LINER_MATERIAL_ID),
         });
       }
       // —— 网格级 tag ——
