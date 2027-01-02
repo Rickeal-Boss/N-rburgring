@@ -72,7 +72,10 @@ describe('R9 · 下坡压路缘台阶不误判腾空（gradeKick 之外的路缘
     for (let i = 0; i < Math.round(3.5 / DT); i++) d.step(DT, { ...IDLE_INPUT, steer: 0 });
     // R15 · 胎温热源剥离空气阻力/重力后本工况温升略降（51.6→47.6°C）⇒ μ 略高 0.002，
     //   回正后 finalLat 5.6215→5.6293（实测），按新实测重定标；|lat|<8 契约不变。
-    expect(d.state.lateral).toBeCloseTo(5.629, 2);
+    // R18 · curbTier 8.8→9.0 连续衰减（消除 1.6→1.0 断崖）后本工况回正 finalLat
+    //   5.6293→6.0454（实测；压缘外缘阻力衰减更平滑、回正后残留横移略增），按新实测重定标；
+    //   |lat|<8 救车契约不变（6.045<8），GT3 镜像/对称契约全绿。
+    expect(d.state.lateral).toBeCloseTo(6.045, 2);
     expect(Math.abs(d.state.lateral)).toBeLessThan(8);
   });
 

@@ -653,3 +653,30 @@
 - CI 全量视觉套件（playwright 1.49.1 + xvfb，`.qa/r17visual/`）：**road_lock 3/3**（gt8=0% max=0 逐位）· **gravel_sanity 3/3** · **gravel_pairs 5/5** · **visual_ab 6/6**（D_v104 真同帧零差——V2/V3 只动光照/背景不动贴图）· **chord_visual 5/5**，ALL PASS。
 - **环境教训**：无 X 环境下 Chromium SwiftShader WebGL 会因 Xvfb 僵死而 context 创建失败（loading 永不 done ⇒ 套件假卡死 90min+）；本沙箱跑像素守卫必须 `xvfb-run -a` 包裹（活跃前台 road_lock 24s / chord_visual 2.5min）。
 - 残留（进待办）：跨路桥/隧道 1° bank 横倾（牵动 DECK_UP/净空计算，需单独一轮评估）；腾空横摆角动量守恒（R16 遗留，需拍板）；curbTier 8.8m 断崖（需拍板）；hood 米白内饰（需拍板）；油门响应 τ≈0.1s 一阶滞后（drive_model 0-100 基线慢 ~0.1s，需核对容差）；松油动能回收（与 r15 滑行契约直接冲突，需拍板）。
+
+## 22. R18 待拍板项制作人裁决（2 做 / 4 不做，待办清零）（2027-01-02）
+
+用户授权「按建议处理」R17 残留 6 项。由 2 个只读侦察代理逐项取证（代码 file:line + 受影响测试 + 量化影响），制作人裁决如下：
+
+### 22.1 裁决表
+
+| 项 | 裁决 | 依据（实测/契约） |
+| --- | --- | --- |
+| curbTier 8.8m 断崖 | **做** | `Drive.ts` 旧 `latAbs>7.5&&latAbs<8.8?1.6:1.0` 且 `kerbWin` 同硬窗，8.8 处 depth=(8.8−7.5)/2=0.65 非零却 −37.5% 阶跃；R15 影子已证 8.8→9.0 窄窗 fade 使 GT3 契约全绿，仅 1 处重定标 |
+| 油门一阶滞后 τ≈0.1s | **做（限大负荷）** | 输入→`motorForce`（`Drive.ts:1184-1186`）全链无节气门滤波；采用不对称+开度权重后仅影响大脚加速瞬态，0-100 慢 ~0.1s 仍落 (4.5,6.5)s 容差 |
+| 腾空横摆角动量守恒 | **不做（关闭）** | 改 `airborneYawFactor=0.2`（`Drive.ts:1148`）需推翻 H2 契约 `tests/fix_h2_h3_regression.test.ts:65 air>0.002`（影子 4 失败/393 过，含 r9 救车 5.629→9.4516 破 `|lat|<8`），且落地帧无 yawRate 钳制 ⇒ 守恒后落地横摆过大次生风险；玩法「空中权威」语义优先 |
+| 松油动能回收 | **不做（关闭）** | `physics.ts:85 regenSplitRatio:0.25` 全库仅定义零引用（旧 Vehicle.ts 死配置）；启用后负加速度落入 `longTyre=a+aeroComp+gradeComp` 生热（R15 刚剥离风阻/重力），200km/h 滑行 10s 胎温破 `tests/r15_extreme_detail.test.ts:38` 38°C 契约 |
+| 跨路桥/隧道 1° bank 横倾 | **不做（关闭）** | 实测桥 s=18000 `right.y=0.000000`（0° 无影响）；隧道 s=13525 `right.y=−0.017283`（0.992°）随 bank 路缘倾斜本就合理，改水平反与路面错开 ~0.2m 并牵动 `DECK_UP/BEAM_UP` 净空与墙高重算；且无 CI 像素锁兜底 |
+| hood 米白内饰 | **不做（关闭）** | R65-G8 用户 11-10 真机截图确认 `(0,1.45,−1.45)` 为唯一基线（`CameraRig.ts:209-217,225-242,334-353`，`NR_DIMENSIONS.md` §18.3/§20.3/§21.3 连续登记）；消除米白（§18.3 实测 65.21%）须后移机位导致机盖出画，直接违背「机盖正确入画」契约 |
+
+### 22.2 落地改动（0 tri / 0 DC / 0 贴图）
+
+- **A · curbTier 连续化（`Drive.ts`）**：导出 `curbTierAt(latAbs)` 与 `kerbWinAt(latAbs)`，8.8→9.0 窄窗 smoothstep 连续衰减；`curbTier`、`tierL/R`、`kerbWin` 三处统一调用。≤7.5、[7.5,8.8]、≥9.0 全部逐位保旧值；0.01m 步差上限 0.045 / 0.075（旧实现 8.799→8.801 跳变 0.6 / 1.0）。`r9_kerb_descend_grade.test.ts:75` 救车基线按实测 5.629→6.045 重定标（`|lat|<8` 契约不变）。
+- **B · 大负荷油门滞后（`Drive.ts`）**：新增状态 `throttleEff`（teleport/复位归零）与常量 `throttleTau=0.1` / `throttleReleaseTau=0.02`；`throttleEff = damp(throttleEff, thCmd, 1/tau, dt)`，其中 `tau = (thCmd>throttleEff ? 0.1 : 0.02) × smoothStep01(0.2, 0.6, thCmd)`。物理依据：节气门小开度/松油位置闭环响应快，大负荷时涡轮增压与进气填充建立慢。稳态满油收敛到 1；小开度（≤0.2）与松油（0）tau=0 逐位保基线（巡航/滑行/刹车/r12 攀爬 vy 比值零变化）；仅大脚加速瞬态慢 ~0.1s。`gt3_extreme.test.ts:493` 100-0 逐位基线 35.3322755585783→35.27630313266541（−0.056m/−0.16%，解析对照 0.5m 容差内），本条核心（shoulderDrag |lat|≤8.4 为 0）不变。
+- **新守卫 `tests/r18_pending_decisions.test.ts`（2 项）**：curbTierAt/kerbWinAt 分段逐位不变 + 8.8→9.0 连续性 + 理论步差上界；throttleEff 行为级（满油首帧 <0.3 非瞬时、0.5s 收敛 >0.99、松油立即 0、小开度逐位跟随、teleport 复位）。
+
+### 22.3 验证与待办状态
+
+- `npx tsc --noEmit` 0 错；`npx vitest run` **45 文件 417 全过**；`npm run build` 通过。
+- CI 全量视觉套件（`xvfb-run -a` + playwright 1.49.1，`.qa/r18visual/`）：road_lock 3/3（gt8=0% max=0）· gravel_sanity 3/3 · gravel_pairs 5/5 · visual_ab 6/6（D_v104 零差）· chord_visual 5/5，ALL PASS（本轮零渲染改动，贴图逐位一致）。
+- **待办清零**：R13–R17 累积的全部待拍板项已逐项裁决并关闭（2 项落地、4 项以契约/基线/零收益为依据明确不采纳），不再挂起。

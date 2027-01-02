@@ -194,6 +194,10 @@ export const DRIVE_MODEL = {
    * 高频抖动由转向输入自身的一阶 τ（0.07/0.14）+ 摩擦圆钳制兜住，不靠这里。
    */
   yawResponseTau: 0.07,
+  /** R18 · 油门一阶滞后时间常数 s（踩下：电子节气门 + 涡轮增压建立，真实车辆非瞬时满扭矩；
+   *  松开：ECU 断油回位远快于建立，故 τ_release 更短；刹车优先直接切断，保住 100-0 制动基线） */
+  throttleTau: 0.1,
+  throttleReleaseTau: 0.02,
   /** H2 飞坡空中转向削弱系数：腾空（airborne）时轮胎离地、无侧向抓地 ⇒ 横摆权威降到
    *  0.2×（保留角动量，由下方 damp 一阶滞后提供惯性 → 落地平滑恢复）。
    *  只削 yawTarget，**不动**地面抓地/摩擦圆/灵魂 12 数值（地面 airborne=false ⇒ 恒 1）。 */
@@ -515,6 +519,20 @@ function smoothStep01(edge0: number, edge1: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
+/** R18 · 路缘凸起强度 / 单侧不对称窗的连续衰减（导出纯函数，物理与守卫单源）。
+ *  旧实现在 latAbs=8.8 处硬切 tier 1.6→1.0（−37.5% 纵向阻力断崖）与 kerbWin 1→0，
+ *  但此处 depth=(8.8−7.5)/2=0.65 非零 ⇒ 车压过 kerb 外缘瞬间阻力突降，非物理。
+ *  窄窗 8.8→9.0（kerb 外缘到砾石带 8.8/8.45 的衔接过渡带）smoothstep 平滑衰减：
+ *  [7.5,8.8] 恒 1.6 / 1（V25b / V84 主场逐位不变），≥9.0 恒 1.0 / 0（砾石带逐位不变）。 */
+const CURB_TIER_FADE_START = 8.8;
+const CURB_TIER_FADE_END = 9.0;
+export function curbTierAt(latAbs: number): number {
+  return latAbs <= 7.5 ? 1.0 : 1.6 - 0.6 * smoothStep01(CURB_TIER_FADE_START, CURB_TIER_FADE_END, latAbs);
+}
+export function kerbWinAt(latAbs: number): number {
+  return latAbs > 7.5 ? 1 - smoothStep01(CURB_TIER_FADE_START, CURB_TIER_FADE_END, latAbs) : 0;
+}
+
 /**
  * R10 · 高横坡**严格斜面**横向极限（导出纯函数，物理与守卫测试单源）。
  *
@@ -816,6 +834,8 @@ export class Drive {
   private kerbHopCooldown = 0;
   /** R17 · 减震冲击期计时 s（>0 时按压缩/回弹相位取不对称 ζ；常态 ζ 逐位不变）。 */
   private suspShockTimer = 0;
+  /** R18 · 有效节气门开度 0..1（对 input.throttle 做一阶滞后；teleport/reset 归零） */
+  private throttleEff = 0;
   private landingTimer = 0;
   /** 首帧表面初始化标志（防 lastSurfaceY=0 导致 vGround 爆掉误腾空） */
   private surfaceInit = false;
@@ -968,6 +988,7 @@ export class Drive {
     this.lastDH = NaN; // R17 · kerb hop 横向差分状态复位
     this.kerbHopCooldown = 0; // R17 · kerb hop 注入冷却复位
     this.suspShockTimer = 0; // R17 · 减震冲击期复位
+    this.throttleEff = 0; // R18 · 油门滞后状态复位（传送后不残留上一位置节气门）
     this.onBodyPose?.(0, 0);
   }
 
@@ -1069,7 +1090,7 @@ export class Drive {
     const speedK =
       speedKmh <= 60 ? 0 : speedKmh >= 160 ? 1.4 : clamp((speedKmh - 60) / 20, 0, 1) * (1 + 0.4 * clamp((speedKmh - 80) / 80, 0, 1));
     const depth = latAbs > 7.5 ? clamp((latAbs - 7.5) / 2, 0, 1) : 0; // 7.5→0 .. 9.5→1
-    const curbTier = latAbs > 7.5 && latAbs < 8.8 ? 1.6 : 1.0; // 路缘凸起很强（V25b：1.2→1.6）
+    const curbTier = curbTierAt(latAbs); // 路缘凸起很强（V25b：1.2→1.6；R18 8.8→9.0 连续衰减，消除断崖）
     const curbMag = depth * curbTier * speedK; // 0..2.24（速度/分带增强）
     // B · 单侧路缘双轮独立冲击：按左右轮各自 |lateral| 分别算 curbMag，横摆取差值
     // （单轮压缘 ⇒ 更强的不对称推头/甩尾）；双侧对称压缘时 diff≈0，退回旧「向路内」量级。
@@ -1080,8 +1101,8 @@ export class Drive {
     const absR = Math.abs(latR);
     const depthL = absL > 7.5 ? clamp((absL - 7.5) / 2, 0, 1) : 0;
     const depthR = absR > 7.5 ? clamp((absR - 7.5) / 2, 0, 1) : 0;
-    const tierL = absL > 7.5 && absL < 8.8 ? 1.6 : 1.0;
-    const tierR = absR > 7.5 && absR < 8.8 ? 1.6 : 1.0;
+    const tierL = curbTierAt(absL);
+    const tierR = curbTierAt(absR);
     const curbMagL = depthL * tierL * speedK;
     const curbMagR = depthR * tierR * speedK;
     const curbYaw = curbMag > 0 || curbMagL > 0 || curbMagR > 0 ? kerbAsymYaw(curbMagL, curbMagR, lateral) : 0;
@@ -1091,7 +1112,7 @@ export class Drive {
     // 只作用于**压缘凸起带** [7.5,8.8]（kerbWin=1；路缘凸起带 tier 1.6 的主场）。
     //   ⚠ 窗口外：路面 |lat|≤7.5 或路肩 ≥8.8（9.5/10.1）⇒ kerbWin=0 ⇒ 逐位不变
     //   （0-100 / 100-0 / 18km/h 定半径 / K-2 后轴失附 / I 发飘 / F(c) 镜像恒等契约）。
-    const kerbWin = latAbs > 7.5 && latAbs < 8.8 ? 1 : 0;
+    const kerbWin = kerbWinAt(latAbs);
     const kerbAsymEff = (curbMagR - curbMagL) * kerbWin;
     const kin = (v * Math.tan(st.steer)) / D.wheelbaseM + curbYaw;
     // 手刹时后轴抓地下降 ⇒ 允许比前轮附着略大的横摆（甩尾的「转」分量）
@@ -1181,9 +1202,16 @@ export class Drive {
     // 幅度 10%（±5% 内保守微调）——起步初段略柔、不窜，12km/h 后与 V2 一致。
     const launchK = speedKmh <= 12 ? 0.9 + 0.1 * (speedKmh / 12) : 1;
     const driveLimit = D.driveLimitN * launchK;
+    // R18 · 大负荷电子节气门/涡轮一阶滞后：踩下 τ=0.1s（涡轮增压与进气填充建立，
+    //   消除「0→1 瞬时满扭矩窜出去」），松开 τ=0.02s（ECU 断油回位快）；
+    //   再乘开度权重 smoothStep01(0.2,0.6,thCmd) ⇒ 小开度巡航/滑行/刹车零滞后逐位保基线，
+    //   仅大脚加速瞬态有可感迟滞（0-100 慢 ~0.1s，落在 (4.5,6.5)s 容差内）。
+    const thCmd = clamp(input.throttle, 0, 1);
+    const tauBase = thCmd > this.throttleEff ? D.throttleTau : D.throttleReleaseTau;
+    const tau = tauBase * smoothStep01(0.2, 0.6, thCmd);
+    this.throttleEff = tau > 1e-6 ? damp(this.throttleEff, thCmd, 1 / tau, dt) : thCmd;
     const motorForce =
-      Math.min((D.powerW * D.driveEfficiency) / Math.max(av, 1), driveLimit) *
-      clamp(input.throttle, 0, 1);
+      Math.min((D.powerW * D.driveEfficiency) / Math.max(av, 1), driveLimit) * this.throttleEff;
 
     // D · ABS 调制相位累加（**秒**；⚠ 勿改回 |v|·dt 弧长 —— 那是 8 cycles/m，
     // 频率 = 8·v Hz 会被 120Hz 步长混叠掉，实测 30m/s 时调制完全消失）。
