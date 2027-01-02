@@ -310,8 +310,12 @@ const GRAVEL_START = -30;
 const GRAVEL_END = 50;
 /** 弧长采样步长（m）：每 4m 一段横向 quad，前后衔接成连续砾石带 */
 const GRAVEL_STEP = 4;
-/** 砾石带内缘 |lateral|（m）：路缘 8.4 之外留 0.2m 土肩边 */
-const GRAVEL_INNER = 8.6;
+/** 砾石带内缘 |lateral|（m）：路缘 8.4 之外留 0.05m 土肩边
+ *  R16 · 8.6→8.45：旧 0.2m 土条正好落在 shoulderTexture 路侧最亮段（roadTexture.ts:294），
+ *  真机读作「贴了条白线」（r15fix_gravel_inner.png / r16_gravel_kerb_strip.png，Brünnchen
+ *  s=14148 kerb 外 8.4–8.6 露浅色土线）。收窄到 0.05m 只剩暗缝（0.05<kerb 外缘亮段宽度），
+ *  砾石抬升 0.03（GRAVEL_LIFT）保留防 z-fighting；等比 UV（(|lat|−INNER)/4）不受影响。 */
+const GRAVEL_INNER = 8.45;
 /* 砾石带外缘 = guardrail.ts gravelOuter(s)：基准 11.1（急弯 2.5m）/ 现代径流弯 13.5（4.9m） */
 /** 贴土路肩抬升（m）：沿 up 抬 3cm 防与土路肩 ribbon z-fighting */
 const GRAVEL_LIFT = 0.03;

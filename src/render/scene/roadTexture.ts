@@ -567,6 +567,24 @@ export function armcoTexture(anisotropy: number): THREE.CanvasTexture {
     ctx.stroke();
   }
 
+  // ── R16 · 竖向板缝（Armco 板端接缝）：旧贴图无竖缝元素 ⇒ 近景 30m 梁面无一条接缝，
+  //   读作「无限长圆管」而非 4m 铰接板（真机 r16_beam_close.png / sheet_r15_ab 第 4/5 行）。
+  //   真实护栏波形梁每 4m 一段对接：段端 2px 暗缝（凹缝，板端间隙）+ 1px 亮搭接缘（镀锌
+  //   亮边）。画布 y=0~3 跨全宽 W（u 全梁高）⇒ 梁竖缝垂直于梁轴；v=s/4、贴图 wrapT=
+  //   RepeatWrapping 周期恰 4m（Track.ts buildGuardrailBeam strip uv v=s/4）与 RAIL_SEG=4
+  //   （guardrail.ts）天然对齐 ⇒ 每 4m 一条缝，无缝循环（同款先例：Karussell 混凝土贴图
+  //   「v=0 与 v=0.5 ⇒ 4m 一道，RepeatWrapping 无缝」）。确定性 fillRect **不消耗任何
+  //   LCG 流**（锈斑/划痕/螺栓孔/锈描边序列逐位不变）；放最后画 ⇒ 缝为最强结构线，
+  //   不被锈斑/泥带弱化（真实板缝处锈蚀更重，缝上残留锈色属正确语义）。
+  //   R16 · 首版 2px 实拍被稀释（真机 r16fix_beam_close diff 仅 89px：2px/512px=1.6cm，
+  //   mip+各向异性采样把弱对比缝平均掉；与 V127 Karussell 板缝「屏上只有 1~2px 看不见」
+  //   同根因）。按 V127 手法加强：缝宽 2→**6**（6/512×4m=4.7cm，真实板缝 2~5cm 带内）、
+  //   alpha 0.88→**0.95**、色 52→**46**（更深）；搭接亮缘 1→**2**px / alpha 0.42→**0.55**。
+  ctx.fillStyle = 'rgba(46,48,52,0.95)'; // 板端间隙暗缝（比压筋谷 #54585e 更深）
+  ctx.fillRect(0, 0, W, 6);
+  ctx.fillStyle = 'rgba(198,204,212,0.55)'; // 板端搭接亮缘（镀锌亮边，读作对接凸缘）
+  ctx.fillRect(0, 6, W, 2);
+
   const tex = canvasTexture(canvas);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;

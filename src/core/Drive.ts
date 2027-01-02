@@ -200,7 +200,7 @@ export const DRIVE_MODEL = {
   gripRecoverTau: 0.45,
   /** 手刹减速度 m/s²（受摩擦圆钳制） */
   handbrakeDecel: 9,
-  /** 电子限速 200 km/h */
+  /** 电子限速 240 km/h（VEHICLE.maxSpeedKmh=240，R16 · 注释与常量对齐，旧写 200 为笔误） */
   maxSpeedMs: VEHICLE.maxSpeedKmh / MS_TO_KMH,
   /** 倒车限速 50 km/h（V73 用户指令「R 档后退速度限制为 50」；倒车也按电子限速口径钳制） */
   reverseMaxMs: 50 / MS_TO_KMH,

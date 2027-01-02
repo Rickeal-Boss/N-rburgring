@@ -6,7 +6,8 @@
  * 2) 护栏：立柱后移 0.10m（柱内缘 11.24 > 梁背 11.20）；W 梁折面 0.03→0.012 + 漫反射
  *    主导材质（roughness 0.66 / metalness 0.35）；反光片 y 0.78→0.75（顶 0.815 < 梁顶 0.83）。
  * 3) 后轮拱内衬：V800 四角全铺（rl/rr 用 270°/90° + rIn 0.383 / rOut 0.449），轴向宽
- *    保持 0.335 ⇒ 最外缘 1.150 不超 V90 halfWidth 带域（不改碰撞半宽）。
+ *    保持 0.335 ⇒ 最外缘 1.150 不超 V90 halfWidth 带域（不改碰撞半宽）。R16：挡板
+ *    半径 0.5→0.485（0.5 超出拱缘 ≈0.49 头注约束 10mm ⇒ 侧视胎外露 0.118m 黑弧）。
  */
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
@@ -111,10 +112,10 @@ describe('R15 · 护栏近景细节：立柱后移 / W梁折面与材质 / 反�
 describe('R15 · 后轮拱内衬补齐（rl/rr）不越 halfWidth 带域', () => {
   const adapterSrc = readSrc('src/model/V800Adapter.ts');
 
-  it('源码级：四角循环 + 内衬后轮覆盖参数 + 轮胎内侧挡板半径 0.5', () => {
+  it('源码级：四角循环 + 内衬后轮覆盖参数 + 轮胎内侧挡板半径 0.485（R16 · 0.5 超拱缘约束改小）', () => {
     expect(adapterSrc).toMatch(/for \(const corner of \['fl', 'fr', 'rl', 'rr'\] as const\)/);
-    expect(adapterSrc).toMatch(/spanDeg: 270,\s*centerDeg: 90,\s*width: 0\.335,\s*rIn: 0\.383,\s*rOut: 0\.449,\s*baffleRadius: 0\.5/);
-    expect(adapterSrc).toMatch(/:\s*\{ baffleRadius: 0\.5 \}/);
+    expect(adapterSrc).toMatch(/spanDeg: 270,\s*centerDeg: 90,\s*width: 0\.335,\s*rIn: 0\.383,\s*rOut: 0\.449,\s*baffleRadius: 0\.485/);
+    expect(adapterSrc).toMatch(/:\s*\{ baffleRadius: 0\.485 \}/);
     // 根因：内衬材质必须列入 W1 可见性表 kept，否则壳就绪后 pass1 隐藏 ⇒ 零渲染
     expect(adapterSrc).toMatch(/id === WHEEL_ARCH_LINER_MATERIAL_ID/);
   });
@@ -131,7 +132,7 @@ describe('R15 · 后轮拱内衬补齐（rl/rr）不越 halfWidth 带域', () =>
   });
 
   it('几何：后拱内衬最外缘 1.150（=前拱）≤ V90 halfWidth 上限 1.20；挡板封口不穿地', () => {
-    const ov = { spanDeg: 270, centerDeg: 90, width: 0.335, rIn: 0.383, rOut: 0.449, baffleRadius: 0.5 };
+    const ov = { spanDeg: 270, centerDeg: 90, width: 0.335, rIn: 0.383, rOut: 0.449, baffleRadius: 0.485 };
     const g = createWheelArchLiner(1, ov);
     g.computeBoundingBox();
     const bb = g.boundingBox as THREE.Box3;
@@ -140,11 +141,12 @@ describe('R15 · 后轮拱内衬补齐（rl/rr）不越 halfWidth 带域', () =>
     expect(outerX).toBeCloseTo(1.15, 5);
     expect(outerX).toBeLessThanOrEqual(1.2);
     // 与前拱内衬（含挡板）外缘同值（halfWidth 1.15 不变）
-    const gf = createWheelArchLiner(1, { baffleRadius: 0.5 });
+    const gf = createWheelArchLiner(1, { baffleRadius: 0.485 });
     gf.computeBoundingBox();
     expect(hubX + (gf.boundingBox as THREE.Box3).max.x).toBeCloseTo(outerX, 6);
-    // 挡板半径 0.5 封拱口：max.y = 0.5，且下沿端点 sin(−45°)·0.5 ⇒ 轮心 y 0.382 + min y > 0
-    expect(bb.max.y).toBeCloseTo(0.5, 5);
+    // 挡板半径 0.485 封拱口（R16 · 0.5→0.485，<拱缘 0.49 不外凸）：max.y = 0.485，
+    //   下沿端点 −0.485·sin45° ⇒ 轮心 y 0.382 + min y = 0.039 > 0
+    expect(bb.max.y).toBeCloseTo(0.485, 5);
     expect(WHEEL_HUB_CENTERS.rl.y + bb.min.y).toBeGreaterThan(0);
     // 无挡板时壳面外半径 0.449（壳仍落胎/拱之间）
     const gs = createWheelArchLiner(1, { spanDeg: 270, centerDeg: 90, width: 0.335, rIn: 0.383, rOut: 0.449 });

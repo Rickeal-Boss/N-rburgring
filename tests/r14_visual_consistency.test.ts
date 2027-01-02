@@ -163,15 +163,16 @@ describe('R14 · 护栏与砾石 UV 物理尺度一致性（0 tri / 0 DC）', ()
     const start = TRACK_SRC.indexOf('private buildGravelRunoff(');
     const fn = TRACK_SRC.slice(start, TRACK_SRC.indexOf('this.group.add(mesh);', start));
     expect(fn).toMatch(/uvArr\.push\(\(al - GRAVEL_INNER\) \/ 4, si \/ 4\)/);
-    expect(TRACK_SRC).toMatch(/const GRAVEL_INNER = 8\.6;/);
-    // 横向等比核算：2 列段 8.6→11.1 与 3 列段 8.6→11.6→13.5 均 64px/m，无 1.6× 拉伸
+    expect(TRACK_SRC).toMatch(/const GRAVEL_INNER = 8\.45;/);
+    // 横向等比核算：2 列段 8.45→11.1 与 3 列段 8.45→11.6→13.5 均 64px/m，无 1.6× 拉伸
+    // （R16 · GRAVEL_INNER 8.6→8.45：消除 kerb 外 0.2m 亮土条，等比性质不变）
     const pxPerM = 256 / 4;
     for (const [a, b] of [
-      [8.6, 11.1],
-      [8.6, 11.6],
+      [8.45, 11.1],
+      [8.45, 11.6],
       [11.6, 13.5]
     ] as ReadonlyArray<readonly [number, number]>) {
-      const duPx = ((b - 8.6) / 4 - (a - 8.6) / 4) * 256;
+      const duPx = ((b - 8.45) / 4 - (a - 8.45) / 4) * 256;
       expect(duPx / (b - a)).toBeCloseTo(pxPerM, 9);
     }
   });

@@ -590,3 +590,31 @@
 - CI 全量视觉套件（playwright 1.49.1，`.qa/r15visual/`）结果见 R15-round-report.md 附录。
 - 真机 A/B 联系表 `audit/visual-scan-r15/sheet_r15_ab.jpg`（12 格 6 组）：6 组对照全部达标（拱口封闭 ×3、立柱让位、双色管消除 ×2）；kerb101 一次黑屏系外部壳加载竞态（重拍 r15fix3 正常，同 R10 既有现象）。
 - 残留（进待办）：`curbTier` 8.8m 断崖（同 R14 结论）；hood 机位米白内饰（需用户拍板）；`tyreTemp` 已闭环移出待办。
+
+## 20. R16 轮拱挡板收敛 + 砾石内缘亮土条消除 + Armco 板缝（2027-01-02）
+
+### 20.1 调研（3 个只读子 Agent + 影子 vitest + 真机探针）
+
+- **P0 · R15 引入的挡板黑弧回归**：`V800Adapter.ts:4362,4364` 的 `baffleRadius: 0.5` 超出 `wheelArchLiner.ts:44` 头注约束「> 轮胎 0.383、< 拱缘实测 ≈0.49（留 5mm）」达 10mm ⇒ 正侧视胎面（r0.382）遮不住盘缘外环 0.118m（真机 `r16_visual_shots/zoom_kerb_rear.png` 黑弧 17~20px @157px/m），腾空悬架下垂加宽到 ~30px≈0.19m 且后下象限黑扇**伸出车身侧裙白缘线以外**（`r16_side_jump_air.png`），读作「轮胎后悬一块悬空黑扇」。
+- **P1 · Armco 板缝缺失**：`armcoTexture` 画布无竖缝元素 ⇒ 近景 30m 梁面无一条接缝（`r16_track_shots/r16_beam_close.png`），读作「无限长圆管」而非 4m 铰接板；梁 uv `v=s/4` 贴图周期恰 4m（`Track.ts:1978-1981`）与 `RAIL_SEG=4`（`guardrail.ts:144`）天然对齐。
+- **P2 · 砾石带内缘亮土条**：`GRAVEL_INNER=8.6` 与 kerb 外缘 8.4 间 0.2m 土条正好落在 `shoulderTexture` 路侧最亮段（`roadTexture.ts:294` grad stop 0.0 = rgb(160,147,121)），真机读作「贴了条白线」（`r16_gravel_kerb_strip.png`，Brünnchen s=14148）。
+- **物理（进待办需拍板）· 腾空横摆角动量被 damp 主动消耗**：`Drive.ts:1108` 的 `damp(st.yawRate, yawTarget, 1/yawTau, dt)` 在 airborne 时仍把 yawRate 拉向 0.2×target——滞空 0.45s yawRate −78%、H 救车 12 腾空帧内 −60%，违背空中角动量守恒（轮胎离地无力矩）。影子 vitest（内存补丁 `if (!this.airborne)`，`audit/research/r16_phys_vitest_air_yaw.mts`）实测 **4 失败/393 过**：`gt3_extreme.test.ts:1136` finalLat 9.4516（>8 契约）、`r9_kerb_descend_grade.test.ts:75` 9.4516 vs 5.629、`fix_h2_h3_regression.test.ts:65` air=0（`>0.002` 失败——H2「空中保留少量权威」契约与「完全冻结」物理正确方案**语义冲突**）、`drive_model.test.ts:267` yBrake 0.38106。前 3 条可数值/反打量重定标（steer −0.35→−0.45 恢复救车 6.166、|lat|<8 契约不放宽），但 H2 语义变更需用户拍板 ⇒ 按 curbTier 先例**进待办**，影子探针与数据已存档。
+- **已核实无缺口**：反光片双侧 20m 间距贴梁不越顶、现代弯→标准弯 cos² 过渡连续、端头 8 处下压楔、标线/起终线/发车格/灯架/刹车痕齐全；R14/R15 无新回归（内衬 kept 全程 visible、柱梁搭接正常、砾石 UV 等比）。
+
+### 20.2 落地改动（均 0 tri / 0 DC）
+
+| 项 | 改法 | 实测 |
+| --- | --- | --- |
+| 挡板半径收敛（`V800Adapter.ts`） | `baffleRadius 0.5→0.485`（四角统一）= R143-C4 设计值，仍 > rOut 0.449 封住拱口透空环带 | 外环 0.118→0.103m 且盘缘藏进拱腔（0.485<0.49）；`r15_extreme_detail` 3 处断言同步；下沿 y=0.039>0 不穿地 |
+| 砾石内缘收窄（`Track.ts:314`） | `GRAVEL_INNER 8.6→8.45`（土条 0.2→0.05m 暗缝）；GRAVEL_LIFT 0.03 保留防 z-fight；等比 UV 不受影响；Drive 物理分带（shoulderBlend 8.4/8.85、gravelK 8.8）不动 | `r14_visual_consistency` 源级锁与等比核算同步（8.45→11.1/11.6→13.5 均 64px/m） |
+| Armco 板缝（`roadTexture.ts`） | 画布 y=0~5 加 **6px** 暗缝（rgba(46,48,52,0.95)，4.7cm 真实板缝带内）+ y=6~7 加 **2px** 亮搭接缘（rgba(198,204,212,0.55)），跨全宽 W；确定性 fillRect **不消耗任何 LCG 流**（锈斑/划痕/螺栓孔/锈描边序列逐位不变）；放最后画（缝为最强结构线）。⚠ 首版 2px 真机 diff 仅 89px——被 mip+各向异性采样稀释（与 V127 Karussell 板缝「屏上 1~2px 看不见」同根因），按 V127 手法加强后近景 diff 413px 且竖缝肉眼可辨 | 每 4m 一条缝与 RAIL_SEG=4 对齐、RepeatWrapping 无缝循环；真机二分实验（canvas 涂红+needsUpdate）确认渲染链路通（红条 912px）；CI 同版渲染器（playwright 1.49.1）`DUMP_TEX=guardrail-beam` 重录 `detail_v102_base_armco.png`（64×512、38452B、md5 `67b72e08…`）；`detail_shadow_armco` 同 kerb 先例未重出（A_detail 语义变宽登记）；`road_detail.test.ts:910` md5 同步 |
+| 顺手项（`Drive.ts:203`） | 注释「电子限速 200」→ 240（VEHICLE.maxSpeedKmh=240，旧注释笔误） | 代码与行为零改动 |
+| 新守卫 `tests/r16_extreme_detail.test.ts` **7 项** | 挡板源码级+几何（0.485<0.49 不外凸、>0.449 封环带、外环 ≤0.11、不穿地）；GRAVEL_INNER 源级+土条宽度+亮段证据；板缝源码级（暗缝/亮缘/最后画/RepeatWrapping）+RAIL_SEG 对齐+fixture md5 | — |
+
+### 20.3 验证与残留
+
+- `npx tsc --noEmit` 0 错；`npx vitest run` **43 文件 404 全过**（新增 r16_extreme_detail 7 项）；`npm run build` 通过（5.26s）。
+- CI 全量视觉套件（playwright 1.49.1，`.qa/r16visual/`）结果见 R16-round-report.md 附录。
+- 真机 A/B 联系表 `audit/visual-scan-r16/sheet_r16_ab.jpg`（8 格 4 组：黑弧贴地/腾空、板缝近景/沿梁、砾石内缘 ×2）。
+- **验收机位教训**：砾石内缘用子 Agent 给的 `14148,8.35` 掠射机位 diff 仅 13px（变化带被 kerb 侧壁遮挡）；改用 R15 病灶同款机位 `7330,8.6,1.4` 近景俯视 diff **29130px**、目检土条消失——验收机位必须与病灶机位同口径。腾空工况为混沌系统（0.45s 姿态发散，diff 全屏 49388px），不能做同帧 diff，只可目检。
+- 残留（进待办）：**腾空横摆角动量守恒**（4 断言影响面 + H2 语义变更，影子数据已存档，需拍板）；`curbTier` 8.8m 断崖（同 R14/R15 结论）；hood 机位米白内饰（需拍板）。

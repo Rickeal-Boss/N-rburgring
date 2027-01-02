@@ -902,7 +902,12 @@ describe('V104 · 像素守卫基准 md5 清单（防基准被整体替换 · �
     'detail_v102_base_shoulder.png': ['da44706cb69224e07565615173a6af16', 377808],
     // V118 · armco 锈斑「闭合环 → 断续弧段」后重出（近景 2px 闭合椭圆描边读作「咖啡渍圆环」）。
     //   ⚠ 同样必须由 **CI 渲染器**产出（`texture-dump` artifact），理由见下方 kerb 条目。
-    'detail_v102_base_armco.png': ['cbd379d211392b4799221746c567d40a', 38680],
+    // R16 · Armco 板缝（armcoTexture 画布 y=0~3 加 2px 暗缝 + 1px 亮搭接缘，确定性 fillRect
+    //   不扰 LCG 流）后重出：`DUMP_TEX=guardrail-beam`（CI 同版 playwright 1.49.1），
+    //   64×512、38452B（首版 2px 实拍被 mip/各向异性稀释 → V127 手法加强 6px/0.95）。⚠ `detail_shadow_armco.png` 同 `detail_shadow_kerb` 先例**未同步
+    //   重出**（仓内无生成器）⇒ A_detail 的 delta 语义同款变宽（细节量 + 去饱和色差），
+    //   仍是下界判据；板缝让 delta 增大只会更易过下界，守卫方向安全。
+    'detail_v102_base_armco.png': ['67b72e081202df3e91b5c224e1a91317', 38452],
     // V113 · kerb 去「糖果条」后重出（红漆 #c0392b→#9d4a3d、白漆降纯、横向 u 明暗、
     //   低频污渍斑、逐段老化；细节层只叠加不削弱）。贴图域实测：红半 mean (190,67,53)/sat 122
     //   → (139,73,62)/sat 66；与旧基准 diff mean 28.0 / gt8 99.5% / max 78。
