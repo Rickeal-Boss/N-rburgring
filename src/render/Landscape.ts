@@ -491,8 +491,12 @@ export function buildLandscapeGeometryData(): {
       );
       rockMixArr[idx] = rockMix;
       if (rockMix > 0) vc.lerp(ROCK_NORM, rockMix);
-      // 近路鲜草：路肩外 8..24m 草色更鲜更密（只调色），24→60m 渐隐回常态。
-      const freshMix = sstep(9, 13, ax) * (1 - sstep(24, 40, ax));
+      // 近路鲜草：路肩外 8..24m 草色更鲜更密（只调色），24→40m 渐隐回常态。
+      // R17 · 修窗口方向反置：旧 sstep(9,13,·) 在 col8（±8m 列）处 freshMix=0、col24 处
+      //  ≈1 —— 「近路更鲜」实际**峰值被推到 24m 外缘、8m 近路侧顶点色为零**，与设计意图
+      //  相反。新窗 sstep(6,9,·)：col8 → smoothstep(0.667)≈0.74（近路侧鲜）、col24 →
+      //  1−sstep(22,40,24)≈0.94（渐出端起点，24→40 渐隐）。确定性、无随机。
+      const freshMix = sstep(6, 9, ax) * (1 - sstep(22, 40, ax));
       if (freshMix > 0) vc.lerp(FRESH_NORM, freshMix * 0.5);
       // V114 · 中尺度草甸起伏（20~40m 空档，参数/波长依据见 midBandMod 上方长注释）：
       //   乘性调制（均值 0 ⇒ 平均亮度不变）；岩石区（rockMix 高）幅度减半，防石头读成斑块。

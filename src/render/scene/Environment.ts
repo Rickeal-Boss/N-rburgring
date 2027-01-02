@@ -558,9 +558,10 @@ export class Environment {
     this.scene.environment = bakeEnvironment(renderer, sunDir, envMapSize, preset);
     this.scene.fog = new Fog(preset.fog.color, preset.fog.near, preset.fog.far);
     // R87：游戏场景设背景色，根治 cabin 风挡/车顶玻璃区域露出纯黑清屏（渲染器默认清屏为黑）。
-    // 取值与雾色(0x9c9384)/地平线暖晕(0xd8c9b2)同族暖灰，内外协调；天空球(半径5000)仍覆盖
-    // 直接视野，背景色主要兜住透射 pass 与任何几何缺口，确保风挡开口透出天空/道路而非黑底。
-    this.scene.background = new THREE.Color(0xa89c8e);
+    // R17：背景色改 **preset.fog.color 单源**（此前字面量 0xa89c8e 与雾色 0x9c9384 差
+    // (12,9,10)/255 —— FarHills.ts:139 同类"字面量副本必漂移"教训；透射 pass/几何缺口
+    // 兜底色应与雾完全融合，风挡开口才不会读出一条不接雾的暖灰）。天空球仍覆盖直接视野。
+    this.scene.background = new THREE.Color(preset.fog.color);
   }
 
   /** 天空球跟着相机平移（避免走到球边缘） */

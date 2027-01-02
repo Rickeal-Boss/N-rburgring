@@ -573,6 +573,34 @@ function createGroundAdTexture(): THREE.CanvasTexture {
 }
 
 /**
+ * R17 · 轨道**水平正交基**（横幅/招牌/灯架竖直摆放）。
+ *
+ * 口径（最小变更）：局部 +X/+Z **沿用原 track.right/tangent 的朝向语义**
+ * （贴图左右/前后关系不变，不引入镜像/倒置翻转），两步修正：
+ *   1. right 取**水平分量**归一（板不随路面 bank 倾斜，与 Landmarks 建筑"永远竖直"
+ *      语义一致 —— 广告牌/灯架是人造物，不跟着横坡歪）；
+ *   2. 强制正交于切线 + 右手系重建 up = t × right（严格单位竖直）。
+ *      ⚠ 实测（R17 密集探针 1521 点）：at() 插值后 max|t·u|≈8.8e-4（0.05°）、max|r·u|≈9.7e-4
+ *      —— frame.up 本身**没有历史歪斜 bug**（Landmarks.ts:822 注释描述的缺项早在
+ *      nordschleife.ts:648 修复，`uy=dz·rxv−dx·rzv` 完整）；本 helper 的正交化消除的是
+ *      **插值残余** + bank 跟随，属语义统一而非 bug 修复。
+ */
+function trackBasisH(f: { right: { x: number; y: number; z: number }; tangent: { x: number; y: number; z: number } }): {
+  right: THREE.Vector3;
+  up: THREE.Vector3;
+  tangent: THREE.Vector3;
+} {
+  const tangent = new THREE.Vector3(f.tangent.x, f.tangent.y, f.tangent.z).normalize();
+  let right = new THREE.Vector3(f.right.x, 0, f.right.z);
+  // 退化兜底：right 几乎沿切线（水平分量≈0）时用 Landmarks 公式 (t.z,0,−t.x)
+  if (right.lengthSq() < 1e-8) right = new THREE.Vector3(tangent.z, 0, -tangent.x);
+  right.normalize();
+  right.addScaledVector(tangent, -right.dot(tangent)).normalize();
+  const up = new THREE.Vector3().crossVectors(tangent, right);
+  return { right, up, tangent };
+}
+
+/**
  * 横幅面板专用摆放：BoxGeometry 保留**默认 UV**（0..1/面，横幅贴图整幅映射），
  * 不做 ashlar 米制缩放（boxAt 的 scaleBoxUv 按砖缝尺度会把横幅裁出字条、只露上半）。
  * 其余与 boxAt 同源（赛道局部系 + terrainPoint 落地）。
@@ -588,9 +616,7 @@ function panelAt(
   const track = getTrack();
   const f = track.at(s);
   const geo = new THREE.BoxGeometry(w, h, d);
-  const right = new THREE.Vector3(f.right.x, f.right.y, f.right.z);
-  const up = new THREE.Vector3(f.up.x, f.up.y, f.up.z);
-  const tangent = new THREE.Vector3(f.tangent.x, f.tangent.y, f.tangent.z);
+  const { right, up, tangent } = trackBasisH(f);
   const q = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(right, up, tangent));
   const p = terrainPoint(s, lateral, new THREE.Vector3());
   p.y += yOff + h / 2;
@@ -640,9 +666,8 @@ function boxAt(
   const f = track.at(s);
   const geo = new THREE.BoxGeometry(w, h, d);
   scaleBoxUv(geo, w, h, d);
-  const right = new THREE.Vector3(f.right.x, f.right.y, f.right.z);
-  const up = new THREE.Vector3(f.up.x, f.up.y, f.up.z);
-  const tangent = new THREE.Vector3(f.tangent.x, f.tangent.y, f.tangent.z);
+  // R17 · 同 panelAt：水平正交基（插值残余正交化 + 板竖直不随 bank，语义统一，见 trackBasisH 注释）
+  const { right, up, tangent } = trackBasisH(f);
   const q = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(right, up, tangent));
   const p = terrainPoint(s, lateral, new THREE.Vector3());
   p.y += yOff + h / 2;
@@ -2190,13 +2215,12 @@ export class Scenery {
     scene.add(group);
   }
 
-  /** 塔顶锥：底面对齐塔身顶面（towerH 高） */
+  /** 塔顶锥：底面对齐塔身顶面（towerH 高）。R17 · 与 boxAt 同步用水平正交基
+   *  （塔身已竖直，锥仍随 bank 会与塔身错位 ~1°） */
   private placeRoof(geo: THREE.BufferGeometry, s: number, lateral: number, towerH: number): THREE.BufferGeometry {
     const track = getTrack();
     const f = track.at(s);
-    const right = new THREE.Vector3(f.right.x, f.right.y, f.right.z);
-    const up = new THREE.Vector3(f.up.x, f.up.y, f.up.z);
-    const tangent = new THREE.Vector3(f.tangent.x, f.tangent.y, f.tangent.z);
+    const { right, up, tangent } = trackBasisH(f);
     const q = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(right, up, tangent));
     const p = terrainPoint(s, lateral, new THREE.Vector3());
     p.y += towerH + 2.1;
@@ -3150,7 +3174,10 @@ export class Scenery {
     this.geometries.push(bannerGeo);
     const bannerMesh = new THREE.Mesh(bannerGeo, bannerMat);
     bannerMesh.name = 'start-boards';
-    bannerMesh.castShadow = true; // 与起点建筑群同投影（小板，阴影开销可忽略）
+    // R17 · castShadow=false：4 块板 lateral 13.5/15 恒在 shadow 相机 ortho ±10m 横截面外
+    //  （Lighting.ts 跟车 ortho）⇒ 每帧提交深度 pass 却永不投影 = 白烧。同 Landmarks V55
+    //  先例（拱门 35×55m 同机理关闭）。receiveShadow 保留（护栏/塔影仍可落板上）。
+    bannerMesh.castShadow = false;
     bannerMesh.receiveShadow = true;
     group.add(bannerMesh);
   }

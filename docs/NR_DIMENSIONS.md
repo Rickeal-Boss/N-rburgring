@@ -618,3 +618,38 @@
 - 真机 A/B 联系表 `audit/visual-scan-r16/sheet_r16_ab.jpg`（8 格 4 组：黑弧贴地/腾空、板缝近景/沿梁、砾石内缘 ×2）。
 - **验收机位教训**：砾石内缘用子 Agent 给的 `14148,8.35` 掠射机位 diff 仅 13px（变化带被 kerb 侧壁遮挡）；改用 R15 病灶同款机位 `7330,8.6,1.4` 近景俯视 diff **29130px**、目检土条消失——验收机位必须与病灶机位同口径。腾空工况为混沌系统（0.45s 姿态发散，diff 全屏 49388px），不能做同帧 diff，只可目检。
 - 残留（进待办）：**腾空横摆角动量守恒**（4 断言影响面 + H2 语义变更，影子数据已存档，需拍板）；`curbTier` 8.8m 断崖（同 R14/R15 结论）；hood 机位米白内饰（需拍板）。
+
+## 21. R17 环境外场统一修正 + 压路缘「石条冲击体感」（2027-01-02）
+
+### 21.1 调研（2 个只读子 Agent + 密集探针证伪一个"历史结论"）
+
+- **V1 · Scenery 横幅/招牌/塔顶锥用 frame.up（Landmarks 已弃用口径）**：`Scenery.ts` `boxAt`/`panelAt`/`placeRoof` 三处 `makeBasis(right, up, tangent)` 直接吃 `f.up`，而 `Landmarks.ts:822` 头注记载"up 缺 `−dx·rzv` 项、s=13200 处 `t·u=0.607` 拧歪 37.8°"——**密集探针证伪该历史结论**：`nordschleife.ts:648` `uy=dz·rxv−dx·rzv` 早已完整（R2/R3/R5 数据重做时修复），1521 点密集实测 `max|t·u|=8.8e-4`（0.05°）、`max|r·u|=9.7e-4`、`|u|` 逐位 1。真实残差只有 ①at() 插值残余 0.05°（不可见）②板随路面 bank 倾斜（right.y 实测 0.0173≈1°）。改动定位从"修 bug"修正为**竖直语义统一**（广告牌/灯架是人造物，不随横坡歪，与 Landmarks 建筑"永远竖直"口径一致）+ 插值残余正交化。**跨路桥/隧道**（`buildBrunnchenBridge`/`buildNorthTunnel`，lat 24/全宽结构）按同判据评估为 1° 横倾、且牵动 DECK_UP 沿 up 抬升与净空计算 ⇒ 本轮不动（登记待办）。
+- **V2 · scene.background 字面量漂移**：`Environment.ts:563` 硬编码 `0xa89c8e`，与雾色 `preset.fog.color`(0x9c9384) 差 (12,9,10)/255——`FarHills.ts:139` "字面量副本必漂移"教训同款；透射 pass/几何缺口兜底色应与雾完全融合，风挡开口才不读出一条不接雾的暖灰。
+- **V3 · Lighting 硬编码黄昏 tint 语义失效**：`Lighting.ts:112-114` 三行 `.lerp(new THREE.Color(0xffd9a8), 0.07)` 等（V2/V3 时代"低角度暖阳"），但 R26 起 ACTIVE_ENV 是云量 0.85 逆光**暴风天**——暖 tint 在阴天读作轻微脏色偏，且违反本文件头注"颜色全部来自 preset"的单源纪律。
+- **V4 · Landmarks dark 纯黑剪影**：V128 把 glass/wood/door/roof 并入 `dark: 0x1a1714`（线性反照率 ≈0.011）后，阴天 12° 漫射下 780m 外主殿窗龛/瓦顶读作镂空贴纸；真实深色凹龛/湿瓦顶仍有 0.05~0.12 环境反照。
+- **V5 · Landscape 近路鲜草带方向反置**：`Landscape.ts:495` `freshMix = sstep(9,13,ax)·(1−sstep(24,40,ax))`，而草地色列只有 ±8/±24 两排——col8 处 sstep(9,13,8)=**0**、col24 处 ≈**1**：注释"路肩外 8..24m 更鲜"实际峰值被推到 24m 外缘、8m 近路侧顶点色为零，方向感反了。
+- **V6 · start-boards 投影白烧**：`Scenery.ts:3153`（现 3177）`castShadow=true`，但 4 块板 lateral 13.5/15 恒在 shadow 相机 ortho ±10m 横截面外（Lighting.ts 跟车 ortho）⇒ 每帧提交深度 pass 却永不投影；Landmarks V55 拱门（35×55m）同机理先例已关闭。
+- **P1-P3 · 压路缘"石条冲击体感"缺口**：旧实现压 kerb 只有 ①`roadVibFor` 12/20/28Hz 常频高频嗡嗡（连续噪声，无离散事件感）②准静态 `surfTilt`（经 ω=8.5 常态悬挂二阶滤成平滑侧倾）。真实压 0.15m 石条（KERB_LIP）是**离散"咚-咚"**：前后轮时序压上/离开石条段产生 2~6Hz 低频点头 + 横向一次晃动 + 减震"快吸慢放"。挂点复用三条既有通道，**零新增采样**：`chordPitchFor`（V101 车长臂前后弦，弦角率尖峰=前后时序信号）、`landPitchKick`（C 落地余韵通道，τ 0.25s）、`impactRollOscVel/impactPitchOscVel`（R126 撞墙晃动通道，ω=8/ζ=0.5）。
+
+### 21.2 落地改动（0 tri / 0 DC / 0 新贴图）
+
+| 项 | 改法 | 实测 |
+| --- | --- | --- |
+| V1 水平正交基（`Scenery.ts`） | 新增 `trackBasisH(f)`：right 取水平分量归一 + 强制正交于切线 + up=t×right 右手系重建；`boxAt`/`panelAt`/`placeRoof` 三处换用（局部 +X/+Z 朝向语义不变 ⇒ 贴图无镜像/倒置翻转）；退化兜底 right≈沿切线时用 Landmarks 公式 (t.z,0,−t.x) | 板不随 bank 倾斜（1°→0）、插值残余正交化；真机 `r17_board_front.png` 板面竖直、顶边水平、朝向来车 |
+| V2 背景色单源（`Environment.ts`） | `new THREE.Color(0xa89c8e)` → `new THREE.Color(preset.fog.color)` | 兜底色与雾完全融合；贴图内容零改动 ⇒ D_v104 真同帧零差不受影响 |
+| V3 删黄昏 tint（`Lighting.ts`） | 删 3 行 lerp（≤7% 幅度），灯光色回 preset 纯源；注释登记"如需昼夜氛围走 EnvPreset 字段勿再硬编码" | 全局色温 ≈7% 内变化，真机全景无脏色偏 |
+| V4 dark 提亮（`Landmarks.ts`） | `0x1a1714`→`0x2a2620`（线性 ≈0.011→0.025，保 V128"屋顶深色"方向） | 真机 `r17_castle_far.png` 门楼窗龛/砖塔纹理可辨，不再纯黑剪影 |
+| V5 鲜草带窗口（`Landscape.ts`） | `sstep(9,13,·)·(1−sstep(24,40,·))` → `sstep(6,9,·)·(1−sstep(22,40,·))`；确定性无随机 | col8 处 freshMix 0→0.74（近路侧鲜）、col24 处 0.94（渐出端起点）、40m 外回常态；守卫含窗口数值锚 |
+| V6 关起点板投影（`Scenery.ts`） | `bannerMesh.castShadow=false`（receiveShadow 保留），注释同 V55 机理 | 每帧白烧消除；起点建筑群其余投影不变 |
+| P1 kerb hop 点头（`Drive.ts` step9） | 弦角率 `(roadChordPitch−last)/dt` 尖峰 >0.4 rad/s 且 !airborne 且 \|lat\|>6.0 ⇒ `landPitchKick += clamp(0.035·rate, ±0.1)` + R126 pitch 晃动注入 `clamp(pitchGain·rate·CAR_HALF_LENGTH·0.35, ±0.1)`；普通纵坡弦角率 ≈0.012 rad/s 低于阈值 33× 不触发 | 探针（120fps，S=18100 斜穿 0.25rad/33m/s）maxKick=**0.0376 rad≈2.2°** 可感点头；平地直行 3s 零触发 |
+| P2 kerb hop 横向冲击（`Drive.ts` step7） | dH=(hR−hL) 帧间率尖峰 >0.4 m/s ⇒ `impactRollOscVel += clamp(rollGain·rate·0.35, ±0.1)` + 冲击期置位；**冷却 0.15s**（KERB_HOP_COOLDOWN_S）防 kerb 平台/路肩剖面上 dH 连续缓变帧反复叠加（无冷却探针实测累积 0.957 rad/s 过猛） | 冷却后累积 1.013 rad/s（幅值 ~5.7° 晃动，真实斜穿路肩带的持续颠簸量级）；step9 与 step7 冷却**不共享**（kick 有自衰减+钳制+阈值三重保险，kerb 分段 gap 离散重复注入正是期望节律） |
+| P3 冲击期减震不对称（`Drive.ts` step9） | `suspShockTimer`（落地帧/kerb 注入帧置 0.35s）>0 时按相位 `vel·(target−body)>0`（压缩）取 `susZetaComp=0.35`、回弹取 `susZetaReb=0.7`（真实筒特性）；常态（timer≤0）单值 `susZeta=0.45` **逐位沿用** | 既有 404 测试零改动全过（常态手感零变化）；落地帧激活断言（r4 飞坡口径）+ pickZeta 源级锁 |
+| 新守卫 `tests/r17_extreme_detail.test.ts` **11 项** | V1-V6 源码级（trackBasisH 三调用点/背景单源/无 lerp 字面量/dark 色值/窗口数值锚/castShadow=false）；P1-P3 行为级（斜穿过程极值 maxKick∈[0.01,0.1]、maxRollOscVel∈(0.2,2.0)、平地直行零误触、常量锚、落地激活、pickZeta 常态分支） | — |
+
+### 21.3 验证与残留
+
+- `npx tsc --noEmit` 0 错；`npx vitest run` **44 文件 415 全过**（新增 r17_extreme_detail 11 项）；`npm run build` 通过。
+- 真机多机位（dev server + playwright 1.49.1 SwiftShader，`audit/visual-scan-r17/`）：起点广告牌正面竖直/顶边水平、门楼窗龛纹理可辨、kerb 斜穿三连帧车身姿态自然（右轮压石条、左高右低侧倾）、全景无色温异常。
+- CI 全量视觉套件（playwright 1.49.1 + xvfb，`.qa/r17visual/`）：**road_lock 3/3**（gt8=0% max=0 逐位）· **gravel_sanity 3/3** · **gravel_pairs 5/5** · **visual_ab 6/6**（D_v104 真同帧零差——V2/V3 只动光照/背景不动贴图）· **chord_visual 5/5**，ALL PASS。
+- **环境教训**：无 X 环境下 Chromium SwiftShader WebGL 会因 Xvfb 僵死而 context 创建失败（loading 永不 done ⇒ 套件假卡死 90min+）；本沙箱跑像素守卫必须 `xvfb-run -a` 包裹（活跃前台 road_lock 24s / chord_visual 2.5min）。
+- 残留（进待办）：跨路桥/隧道 1° bank 横倾（牵动 DECK_UP/净空计算，需单独一轮评估）；腾空横摆角动量守恒（R16 遗留，需拍板）；curbTier 8.8m 断崖（需拍板）；hood 米白内饰（需拍板）；油门响应 τ≈0.1s 一阶滞后（drive_model 0-100 基线慢 ~0.1s，需核对容差）；松油动能回收（与 r15 滑行契约直接冲突，需拍板）。

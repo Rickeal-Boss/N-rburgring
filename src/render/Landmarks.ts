@@ -521,7 +521,11 @@ export class Landmarks {
         metalness: 0.95,
         envMapIntensity: 1.0
       }),
-      dark: new THREE.MeshStandardMaterial({ color: 0x1a1714, roughness: 1, metalness: 0 }),
+      // R17 · dark 0x1a1714 → 0x2a2620：线性反照率 ≈0.011 → ≈0.025（+~2.3 档）。V128 把
+      //  glass/wood/door/roof 全并入 dark 后，阴天 12° 漫射下窗龛/瓦顶读作**纯黑剪影**——
+      //  真实深色凹龛/湿瓦顶在阴天仍有 0.05~0.12 环境反照（0x2a2620 线性 ≈0.025 偏保守，
+      //  保住 V128"屋顶深色"方向，只除"黑洞"感）。780m 外主殿窗龛不再读作镂空贴纸。
+      dark: new THREE.MeshStandardMaterial({ color: 0x2a2620, roughness: 1, metalness: 0 }),
       // 火焰：UnrealBloom threshold .72 只吃线性亮度 > .72 的像素，0xffb020 单独用线性
       // 亮度 ≈ .52 不出辉光 ⇒ 按旧仓口径（brake-v800 castle.ts 的 ×2.4）乘 2.2
       flame: new THREE.MeshBasicMaterial({ color: new THREE.Color(0xffb020).multiplyScalar(2.2) })

@@ -104,14 +104,12 @@ export class Lighting {
     scene.add(this.rimTarget);
     this.rim.target = this.rimTarget;
 
-    // V2 黄昏/晨光氛围微调：在 preset 之上叠加一层极轻的冷暖分工（只 lerp 颜色，≤6%），
-    // 主光/轮廓偏暖、补光偏冷 —— 强化「低角度暖阳 + 冷天空」的黄昏氛围。
-    // V3 极轻微增强（+1%，≤7%）：sun 暖 0.06→0.07、rim 暖 0.05→0.06、fill 冷 0.05→0.06，
-    //   把黄昏冷暖分工再推一档但仍在人眼敏感度下限附近，不推翻 V2 的冷暖分工结构。
-    // 只动颜色，不动强度/位置/阴影（P0 结构保持，零额外开销；阴影 mapSize 仍来自 quality）。
-    sun.color.lerp(new THREE.Color(0xffd9a8), 0.07);
-    this.rim.color.lerp(new THREE.Color(0xffd0a0), 0.06);
-    this.fill.color.lerp(new THREE.Color(0xa9c4e4), 0.06);
+    // R17 · 删除 V2/V3 硬编码"黄昏氛围"冷暖 tint（sun.lerp 0xffd9a8 @0.07 等 3 行）：
+    //  ① 单源纪律（本文件头注"颜色全部来自 preset"）—— 三处字面量绕过 preset 直改灯光色；
+    //  ② 语义失效 —— ACTIVE_ENV（R26 起）是云量 0.85 逆光**暴风天**，"低角度暖阳"不成立，
+    //     ≤7% 暖 tint 在阴天读作轻微脏色偏；
+    //  删除后灯光色 = preset 纯源。行为变化 ≈7% 色温内，真机 A/B 已核（R17 报告）。
+    //  如未来需要昼夜氛围，走 EnvPreset 字段（per-preset tint），勿再硬编码。
 
     // 阴影 texel 对齐的两个基向量（垂直于太阳方向）
     this.basisX.crossVectors(new THREE.Vector3(0, 1, 0), sunDirection).normalize();

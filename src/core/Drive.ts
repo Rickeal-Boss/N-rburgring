@@ -43,6 +43,11 @@ const LAND_SCRUB_PER_MS = 0.005;
 const LAND_SCRUB_MAX = 0.06;
 /** 仅腾空 ≥0.12s 的落地计刮擦（滤掉路肩/路缘高频微跳，防连续微落地把车拖死） */
 const LAND_SCRUB_MIN_AIR = 0.12;
+/** R17 · 减震不对称冲击期时长 s（落地/压石条注入帧起；覆盖 ζ_comp 快吸 + ζ_reb 首个回摆，
+ *  ω=8.5 下完整衰减 ~3/(ζω)≈0.8s，0.35s 只覆盖最不自然的初始阶段，余段回常态单值 ζ） */
+const SUSP_SHOCK_S = 0.35;
+/** R17 · kerb hop 注入冷却 s（离散「咚-咚」节律下限；120fps/60fps 皆至多 ~7Hz 冲击） */
+const KERB_HOP_COOLDOWN_S = 0.15;
 /* ── R8 · 上坡纵坡跟随速度不算「上抛」──（GT3 极端工况：上坡压路肩不再被弹飞）───────
  * 现象（R8 实测 s=12700，13% 上坡 100km/h 4° 斜压路缘）：上坡贴地时 step7 把垂直速度
  *   vy := vGround（≈ v·grade ≈ 3.5 m/s，正常的纵坡跟随）；横向跨到路缘落肩（8.4→8.85
@@ -243,6 +248,31 @@ export const DRIVE_MODEL = {
   /** 二阶悬挂（R156：ω=8.5 / ζ=0.45） */
   susOmega: 8.5,
   susZeta: 0.45,
+  /**
+   * R17 · 冲击期减震**压缩/回弹不对称**（真实筒特性：压缩 ζ≈0.35「快吸」、回弹 ζ≈0.7
+   * 「慢放」，0.45 为二者均值 ⇒ 常态逐位沿用旧值）。只在冲击期（suspShockTimer>0：
+   * 落地/压石条帧起 0.35s）按相位 `vel·(target−body)>0`（压缩）取 ζ_comp，否则 ζ_reb。
+   * 常态（timer≤0）仍单值 susZeta ⇒ 既有全部标定/契约零改动。
+   */
+  susZetaComp: 0.35,
+  susZetaReb: 0.7,
+  /**
+   * R17 · kerb hop（压路缘石条的低频体感）：前后轮**时序**压上/离开 0.15m 石条
+   * （KERB_LIP）时鼻尾弦角帧间突变速率 ⇒ landPitchKick 一次点头 + R126 撞墙晃动通道
+   * 小注入。旧实现只有 12/20/28Hz 常频 roadVibFor 高频嗡嗡 + 准静态 surfTilt（ω=8.5
+   * 滤成平滑侧倾），缺「咚-咚」离散冲击。
+   * 标定依据：kerb 分段段长 ~1.5m、横越 ~0.019s（40m/s）⇒ 弦角率尖峰 0.5~2 rad/s；
+   * 普通纵坡弦角率 ≈0.012 rad/s（3% 坡/100m 波长 × 40m/s），阈值余量 ~33×。
+   */
+  /** 弦角速率触发阈值 rad/s（rate 尖峰 0.5~2，普通坡 0.012 ⇒ 余量 30×+） */
+  kerbHopRateMin: 0.4,
+  /** 点头增益 rad per (rad/s)：rate 1.4 → kick 0.049 rad ≈2.8°（可感点头，钳 ±0.1） */
+  kerbHopK: 0.035,
+  /** 触发横向带 |lat|（kerb 内缘 7.0 − 车半宽余量：车心 6.0 时右轮已近石条） */
+  kerbHopLatMin: 6.0,
+  /** R126 晃动通道换算系数：等效前端点竖直冲击速度 = chordRate × CAR_HALF_LENGTH，
+   *  × pitchGain 换角速度，×0.35 收敛（与撞墙 gain 同源不同例，防连续段叠加过猛） */
+  kerbHopOscK: 0.35,
   /** 最终姿态限位（含路面坡度/横倾） */
   rollLimitRad: 0.16,
   pitchLimitRad: 0.2,
@@ -777,6 +807,15 @@ export class Drive {
   private lastSurfaceY = 0;
   /** R12 · 上一帧横向位置：bankKick 横坡跟随扣除用（latRate 差分；首帧 NaN ⇒ 0）。 */
   private latPrev = NaN;
+  /** R17 · kerb hop：上一帧路面弦俯仰角 rad（前后轮压石条时序差分；首帧 NaN ⇒ 0 差分）。 */
+  private lastRoadChordPitch = NaN;
+  /** R17 · kerb hop：上一帧左右轮迹高差 m（横向冲击差分；首帧 NaN ⇒ 0 差分）。 */
+  private lastDH = NaN;
+  /** R17 · kerb hop 注入冷却 s（防 kerb 平台上 dH 连续缓变帧反复注入累积过猛；
+   *  真实压石条是离散「咚-咚」，冷却后每 ~0.15s 至多一次冲击注入）。 */
+  private kerbHopCooldown = 0;
+  /** R17 · 减震冲击期计时 s（>0 时按压缩/回弹相位取不对称 ζ；常态 ζ 逐位不变）。 */
+  private suspShockTimer = 0;
   private landingTimer = 0;
   /** 首帧表面初始化标志（防 lastSurfaceY=0 导致 vGround 爆掉误腾空） */
   private surfaceInit = false;
@@ -925,6 +964,10 @@ export class Drive {
     this.absPhase = 0; // D · ABS 相位复位
     this.landPitchKick = 0; // C · 落地悬挂余韵复位
     this.bounceUsed = false; // C · 落地反弹标志复位
+    this.lastRoadChordPitch = NaN; // R17 · kerb hop 差分状态复位（首帧零差分）
+    this.lastDH = NaN; // R17 · kerb hop 横向差分状态复位
+    this.kerbHopCooldown = 0; // R17 · kerb hop 注入冷却复位
+    this.suspShockTimer = 0; // R17 · 减震冲击期复位
     this.onBodyPose?.(0, 0);
   }
 
@@ -1305,6 +1348,34 @@ export class Drive {
     const hR = surfaceHeight(s, lateral + HALF_TRACK_M);
     const surfaceY = (hL + hR) / 2;
     const surfTilt = Math.atan2(hR - hL, HALF_TRACK_M * 2); // 右高=+（step9 视觉 roll 取 +surfTilt）
+    // R17 · kerb hop 横向冲击：左右轮迹高差的帧间变化率尖峰（右轮横越石条内缘瞬间
+    //  dH 0→0.15+bank，60fps 下 ~1-2 帧完成 ⇒ dHRate ≈4.5 m/s；普通弯 dH 恒定 ≈0）。
+    //  注入 R126 撞墙晃动通道（impactRollOscVel，ω=8/ζ=0.5 ⇒ 一次清晰「哐当」回摆），
+    //  同 surfTilt 同号（右被顶起 → 朝右倾摆）；只贴地帧生效，腾空/首帧零差分。
+    //  ⚠ 零改 step7 垂直动力学（st.y/vy/airborne）与摩擦圆 —— 纯体感通道。
+    if (!this.airborne && this.surfaceInit) {
+      const dh = hR - hL;
+      this.kerbHopCooldown = Math.max(0, this.kerbHopCooldown - dt);
+      if (
+        Number.isFinite(this.lastDH) &&
+        dt > 0 &&
+        Math.abs(st.lateral) > D.kerbHopLatMin &&
+        this.kerbHopCooldown <= 0
+      ) {
+        const dhRate = (dh - this.lastDH) / dt;
+        if (Math.abs(dhRate) > D.kerbHopRateMin) {
+          // 单次注入钳 0.1 rad/s（撞墙单次量级 rollGain·av≈0.044~0.088）+ 冷却 0.15s，
+          //  防 kerb 平台/路肩剖面上 dH 连续缓变帧反复叠加（探针实测无冷却累积 0.957 rad/s 过猛）
+          const kick = clamp(FREE_BODY_IMPACT_OSC.rollGain * dhRate * D.kerbHopOscK, -0.1, 0.1);
+          this.impactRollOscVel += kick;
+          this.suspShockTimer = SUSP_SHOCK_S;
+          this.kerbHopCooldown = KERB_HOP_COOLDOWN_S;
+        }
+      }
+      this.lastDH = dh;
+    } else {
+      this.lastDH = NaN; // 腾空期清差分（落地帧不与腾空前状态差分）
+    }
     this.landingTimer = Math.max(0, this.landingTimer - dt);
     if (!this.surfaceInit) {
       // 首帧：直接贴地初始化（不计算 vGround，防 lastSurfaceY=0 爆掉）
@@ -1337,6 +1408,7 @@ export class Drive {
             st.speed = vNext;
           }
           this.landPitchKick = clamp(-this.vy * 0.02, -D.pitchLimitRad * 0.5, D.pitchLimitRad * 0.5);
+          this.suspShockTimer = SUSP_SHOCK_S; // R17 · 落地帧起减震不对称（快吸慢放）
           if (impactVy > 4 && !this.bounceUsed) {
             this.vy = impactVy * 0.18; // 反弹（向上）
             this.bounceUsed = true;
@@ -1586,6 +1658,32 @@ export class Drive {
       suspensionTarget(latAccel, D.rollMaxRad, D.rollRefMs2, 0.7, 7.0) * D.rollGain + surfTilt;
     // R14 · 路面弦俯仰提出局部变量，与路面横坡 surfTilt 一同传给 onBodyPose 供簧下轮基态补偿。
     const roadChordPitch = chordPitchFor(st.s, st.lateral, headingOffset);
+    // R17 · kerb hop 低频点头：前后轮**时序**压上/离开石条 ⇒ 弦角帧间突变速率尖峰。
+    //  注入 landPitchKick（同落地余韵通道，τ~0.25s 指数衰减，幅值钳 ±0.1 rad）+ R126
+    //  俯仰晃动小注入（等效前端点竖直冲击速度 = rate × 半臂换算）。只贴地 + 路缘带生效；
+    //  普通纵坡/横坡弦角率 ≈0.012 rad/s 低于阈值 30×+ 不触发（零改既有姿态标定）。
+    if (!this.airborne && Math.abs(st.lateral) > D.kerbHopLatMin && dt > 0) {
+      const prev = Number.isFinite(this.lastRoadChordPitch) ? this.lastRoadChordPitch : roadChordPitch;
+      const chordRate = (roadChordPitch - prev) / dt;
+      // ⚠ 不共享 kerbHopCooldown：landPitchKick 有 τ~0.25s 自衰减 + kick 钳 ±0.1 +
+      //  rate 阈值三重保险，kerb 分段 gap 的离散「咚-咚」重复注入正是期望节律
+      //  （探针实测稳态 kick ~0.038 rad ≈2.2° 点头，体感正确）。
+      if (Math.abs(chordRate) > D.kerbHopRateMin) {
+        this.landPitchKick = clamp(
+          this.landPitchKick + D.kerbHopK * chordRate,
+          -D.pitchLimitRad * 0.5,
+          D.pitchLimitRad * 0.5
+        );
+        this.impactPitchOscVel += clamp(
+          FREE_BODY_IMPACT_OSC.pitchGain * chordRate * CAR_HALF_LENGTH * D.kerbHopOscK,
+          -0.1,
+          0.1
+        );
+        this.suspShockTimer = SUSP_SHOCK_S;
+        this.kerbHopCooldown = KERB_HOP_COOLDOWN_S;
+      }
+    }
+    this.lastRoadChordPitch = roadChordPitch;
     const pitchTarget =
       suspensionTarget(st.accel, D.pitchMaxRad, D.pitchRefMs2, 0.7, 11.0) +
       // V101 · 前后轴路面弦俯仰（鼻尾 crest 下沉修复）：替代原「中心线坡度 atan(f.grade)」。
@@ -1601,12 +1699,19 @@ export class Drive {
       // C · 落地悬挂压缩余韵（复用 pitch 通道；指数衰减 τ~0.25s，幅值已 ≤ pitchLimitRad·0.5）
       this.landPitchKick;
     this.landPitchKick *= Math.exp(-4 * dt);
+    // R17 · 冲击期减震不对称（快吸慢放）：suspShockTimer>0（落地/压石条帧起 0.35s）时
+    //  按相位 vel·(target−body)>0（压缩行程）取 ζ_comp=0.35、回弹取 ζ_reb=0.7 —— 真实筒
+    //  特性；常态（timer≤0）单值 ζ=0.45 逐位不变 ⇒ 既有标定/契约零改动。
+    const shock = this.suspShockTimer > 0;
+    if (shock) this.suspShockTimer = Math.max(0, this.suspShockTimer - dt);
+    const pickZeta = (vel: number, target: number, body: number): number =>
+      !shock ? D.susZeta : vel * (target - body) > 0 ? D.susZetaComp : D.susZetaReb;
     [this.rollBody, this.rollVel] = stepSuspension(
       this.rollBody,
       this.rollVel,
       rollTarget,
       D.susOmega,
-      D.susZeta,
+      pickZeta(this.rollVel, rollTarget, this.rollBody),
       dt
     );
     [this.pitchBody, this.pitchVel] = stepSuspension(
@@ -1614,7 +1719,7 @@ export class Drive {
       this.pitchVel,
       pitchTarget,
       D.susOmega,
-      D.susZeta,
+      pickZeta(this.pitchVel, pitchTarget, this.pitchBody),
       dt
     );
     // R126 撞墙「被顶晃动」二阶自由振荡（目标=0 衰减；与 R156 常态二阶独立叠加）。
